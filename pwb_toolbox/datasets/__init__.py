@@ -3030,6 +3030,7 @@ from .options import OPTIONS_DAILY_DATASET, load_option_chain  # noqa: E402  (ne
 from .futures import (  # noqa: E402,F401  (needs the loaders above)
     FUTURES_DAILY_DATASET,
     add_futures,
+    contract_symbols,
     futures_specs,
     load_futures,
 )
