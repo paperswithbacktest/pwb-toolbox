@@ -25,7 +25,8 @@ What is not done here: the funding re-runs of ``run_strategy`` (a futures positi
 no notional; margins are posted from cash when ``margins`` gives them), the point-in-time
 universe guards, the era cut. The returned strategy carries ``log_data`` as usual,
 ``rollers`` (by root), ``futures_fees``, ``roll_fees``, ``forced_closes`` and
-``run_report["futures"]``.
+``run_report["futures"]``. ``futures_signal_closes`` gives the closes of the root feeds
+before the run, for signals computed outside the strategy.
 """
 from __future__ import annotations
 
@@ -226,22 +227,52 @@ class _FuturesLegs:
             roller.target(self._pwb_contracts.get(root, 0))
 
 
+def _options(futures_options):
+    options = dict(DEFAULT_OPTIONS)
+    unknown = set(futures_options or {}) - set(DEFAULT_OPTIONS)
+    if unknown:
+        raise ValueError(f"futures_options: unknown keys {sorted(unknown)}; known {sorted(DEFAULT_OPTIONS)}")
+    options.update(futures_options or {})
+    return options
+
+
+def _futures_daily(roots, start, options):
+    """The ``daily`` rows of the contracts a run loads, and the engine's table of them."""
+    from ..datasets import futures as fds
+
+    daily = fds.load_futures(roots, kind="daily", start=start, end=options["end"])
+    if options["ranks"] is not None:
+        keep = fds.contract_symbols(roots, options["ranks"], start=start, end=options["end"])
+        daily = daily[daily["symbol"].isin(keep)]
+    missing = sorted(set(roots) - set(daily["root"].unique()))
+    if missing:
+        raise ValueError(f"Futures-Daily-Price has no contract for roots {missing} in the window")
+    return daily, fds.engine_table(daily)
+
+
+def futures_signal_closes(roots, start_date=None, futures_options=None) -> pd.DataFrame:
+    """The closes of the feed ``run_strategy(..., futures=roots)`` names after each root
+    (date x root): the same contracts, roll rule and adjustment. For signals computed
+    before the run (monthly sorts, regressions) that must read the series the run holds."""
+    _, twf = _tw()
+    options = _options(futures_options)
+    roots = [roots] if isinstance(roots, str) else [str(r) for r in roots]
+    _, table = _futures_daily(roots, start_date, options)
+    rule = _rule(options)
+    out = {root: twf.continuous(table[table["root"] == root], rule=rule, adjust=options["adjust"],
+                                root=root)["close"] for root in roots}
+    return pd.DataFrame(out).sort_index()
+
+
 def _load_futures_legs(engine, roots, start, options):
     """Contracts (hidden feeds, spread commission) and one signal feed per root."""
     from ..datasets import futures as fds
 
     _, twf = _tw()
-    daily = fds.load_futures(roots, kind="daily", start=start, end=options["end"])
-    if options["ranks"] is not None:
-        keep = fds.contract_symbols(roots, options["ranks"], start=start, end=options["end"])
-        daily = daily[daily["symbol"].isin(keep)]
+    daily, table = _futures_daily(roots, start, options)
     found = sorted(daily["root"].unique())
-    missing = sorted(set(roots) - set(found))
-    if missing:
-        raise ValueError(f"Futures-Daily-Price has no contract for roots {missing} in the window")
     specs = fds.futures_specs(daily, margins=options["margins"],
                               maintenance_margins=options["maintenance_margins"])
-    table = fds.engine_table(daily)
     chains = twf.add_futures(engine, table, specs, roots=found, on_margin_call=options["on_margin_call"],
                              at_expiry=options["at_expiry"])
     spreads = _front_month_vintages()
@@ -300,11 +331,7 @@ def run_futures_strategy(indicator_cls, indicator_kwargs, strategy_cls, strategy
         raise RuntimeError(
             "futures= needs Tradewind (tradewind.futures): run with PWB_BACKTEST_ENGINE=tradewind "
             "or pwb_toolbox.engine.select('tradewind') before importing pwb_toolbox.backtesting")
-    options = dict(DEFAULT_OPTIONS)
-    unknown = set(futures_options or {}) - set(DEFAULT_OPTIONS)
-    if unknown:
-        raise ValueError(f"futures_options: unknown keys {sorted(unknown)}; known {sorted(DEFAULT_OPTIONS)}")
-    options.update(futures_options or {})
+    options = _options(futures_options)
     roots = [futures] if isinstance(futures, str) else [str(r) for r in futures]
     if not roots:
         raise ValueError("futures: name at least one root")
