@@ -127,3 +127,100 @@ def test_a_standard_card_trades_contracts_through_run_strategy():
     assert res["fees"] > first_buy
     assert res["report"]["contracts"] == {"GC": 4} and res["report"]["rolls"] == {"GC": 2}
     assert res["positions"] == {"GC": 0}
+
+
+RANKS_SCRIPT = r"""
+import json
+import pandas as pd
+import pwb_toolbox.backtesting as pwb_bt
+from pwb_toolbox.backtesting import commission as cm
+from pwb_toolbox.datasets import futures as fds
+
+# Crude: a contract every month (CL rolls through every month); the front trades most, so
+# the rule rolls a rank five days before its last trading date
+days = pd.bdate_range("2020-01-02", "2020-04-30")
+specs = (("CLG20", "2020-01-21", 2, 60.0), ("CLH20", "2020-02-20", 3, 61.0), ("CLJ20", "2020-03-20", 4, 62.0),
+         ("CLK20", "2020-04-21", 5, 63.0), ("CLM20", "2020-05-19", 6, 64.0), ("CLN20", "2020-06-22", 7, 65.0))
+rows = []
+for n, (sym, ltd, month, base) in enumerate(specs):
+    for i, d in enumerate(days):
+        if d > pd.Timestamp(ltd):
+            continue
+        px = base + 0.1 * i
+        rows.append(dict(date=d, root="CL", symbol=sym, delivery_year=2020, delivery_month=month,
+                         first_trade_date=pd.Timestamp("2019-01-02"), last_trade_date=pd.Timestamp(ltd),
+                         multiplier=1000.0, tick_size=0.01, exchange="NYMEX", venue="XNYM", currency="USD",
+                         open=px, high=px + 1, low=px - 1, close=px, settlement=px, volume=10000 - 1000 * n,
+                         settlement_suspect=False))
+daily = pd.DataFrame(rows)
+cont = daily.drop_duplicates("symbol").assign(rank=1, rolled=False)
+tables = {"daily": daily, "continuous": cont, "contracts": cont}
+
+def read(table, use_hf=False, start=None, end=None):
+    df = tables[table].copy()
+    if "date" in df and start is not None:
+        df = df[df["date"] >= pd.Timestamp(start)]
+    return df
+
+fds._read_table = read
+cm._FUTURES_CACHE = {"CL": {2020: 1e-4}}
+
+
+class Spread(pwb_bt.BaseStrategy):
+    params = (("indicator_cls", None), ("indicator_kwargs", {}))
+
+    def __init__(self):
+        super().__init__()
+        self.sizes = []
+
+    def next(self):
+        super().next()
+        near, far = self.getdatabyname("CL"), self.getdatabyname("CL_2")
+        if len(self) == 3:
+            self.order_target_size(near, 2)      # long the first month, short the second
+            self.order_target_size(far, -2)
+        if len(self) == 70:
+            self.close(near)
+            self.close(far)
+        self.sizes.append([self.getposition(near).size, self.getposition(far).size])
+
+
+s = pwb_bt.run_strategy(None, {}, Spread, {}, [], "1990-01-01", 1_000_000.0,
+                        futures=[{"root": "CL", "ranks": (1, 2)}])
+roller = s.rollers["CL"]
+closes = pwb_bt.futures_signal_closes([{"root": "CL", "ranks": (1, 2)}], "1990-01-01")
+print(json.dumps({
+    "names": [d._name for d in s.datas],
+    "rolls": [[r.leg, r.old, r.new, r.quantity] for r in roller.rolls],
+    "sizes": s.sizes,
+    "forced": s.forced_closes,
+    "report": s.run_report["futures"],
+    "signal_columns": list(closes.columns),
+    "far_above_near": bool((closes["CL_2"] > closes["CL"]).all()),
+}))
+"""
+
+
+@pytest.mark.skipif(not _tradewind_has_cycles(), reason="needs tradewind.futures with liquid cycles")
+def test_a_root_held_in_two_ranks_at_once():
+    from tradewind.futures import RollOnVolume
+
+    if "rank" not in getattr(RollOnVolume, "__dataclass_fields__", {}):
+        pytest.skip("needs tradewind.futures rank rules (spec/09 § 11)")
+    env = dict(os.environ, PWB_BACKTEST_ENGINE="tradewind", PWB_CHECKS="0")
+    out = subprocess.run([sys.executable, "-c", RANKS_SCRIPT], capture_output=True, text=True, env=env,
+                         timeout=120)
+    assert out.returncode == 0, out.stderr[-3000:]
+    res = json.loads(out.stdout.strip().splitlines()[-1])
+    # one feed per rank: the root's name for rank 1, "CL_2" for rank 2
+    assert res["names"] == ["CL", "CL_2"]
+    assert res["signal_columns"] == ["CL", "CL_2"] and res["far_above_near"]
+    # both ranks held at once, each as asked, and flat at the end
+    assert [2, -2] in res["sizes"] and res["sizes"][-1] == [0, 0]
+    # each rank rolled at every front roll, five days before the front's last trading date
+    rolls = res["rolls"]
+    assert [r[:3] for r in rolls[:2]] == [[1, "CLG20", "CLH20"], [2, "CLH20", "CLJ20"]]
+    assert [r[:3] for r in rolls if r[0] == 1] == [[1, "CLG20", "CLH20"], [1, "CLH20", "CLJ20"],
+                                                   [1, "CLJ20", "CLK20"]]
+    assert res["forced"] == 0
+    assert res["report"]["ranks"] == {"CL": [1, 2]}
