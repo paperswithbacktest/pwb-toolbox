@@ -264,12 +264,27 @@ def futures_signal_closes(roots, start_date=None, futures_options=None) -> pd.Da
     return pd.DataFrame(out).sort_index()
 
 
-def _load_futures_legs(engine, roots, start, options):
+def _on_sessions(frame: pd.DataFrame, sessions: pd.DatetimeIndex) -> pd.DataFrame:
+    """``frame`` on every session of the run: a session without a bar repeats the last
+    close (open, high and low at it, no volume), the sessions before the first bar take
+    the first one -- as ``run_strategy`` fills its panel, so every feed the strategy sees
+    has a bar on every session (``BaseStrategy`` dates its NAV on the first feed)."""
+    out = frame.reindex(sessions)
+    hole = out["close"].isna()
+    out["close"] = out["close"].ffill().bfill()
+    for col in ("open", "high", "low"):
+        if col in out:
+            out[col] = out[col].where(~hole, out["close"])
+    if "volume" in out:
+        out["volume"] = out["volume"].where(~hole, 0.0)
+    return out
+
+
+def _add_futures_legs(engine, roots, daily, table, sessions, options):
     """Contracts (hidden feeds, spread commission) and one signal feed per root."""
     from ..datasets import futures as fds
 
     _, twf = _tw()
-    daily, table = _futures_daily(roots, start, options)
     found = sorted(daily["root"].unique())
     specs = fds.futures_specs(daily, margins=options["margins"],
                               maintenance_margins=options["maintenance_margins"])
@@ -285,19 +300,16 @@ def _load_futures_legs(engine, roots, start, options):
             engine.broker.addcommissioninfo(
                 scheme(mult=specs[root].multiplier, schedule=spreads.get(root), data=feed), name=symbol)
         cont = twf.continuous(table[table["root"] == root], rule=rule, adjust=options["adjust"], root=root)
-        feed = twf.ContinuousData(dataname=cont[["open", "high", "low", "close", "volume"]].astype(float))
+        frame = _on_sessions(cont[["open", "high", "low", "close", "volume"]].astype(float), sessions)
+        feed = twf.ContinuousData(dataname=frame)
         feed._pwb_future_root = root
         engine.adddata(feed, name=root)
         legs[root] = {"chain": chain, "spec": specs[root], "feed": feed, "rule": rule,
                       "contracts": len(chain), "cost_years": sorted(spreads.get(root, {}))}
-    first = pd.Timestamp(daily["date"].min())
-    return legs, first
+    return legs
 
 
-def _add_other_symbols(engine, symbols, start, end, enable_impact):
-    """The non-futures symbols, loaded and charged as ``run_strategy`` does, from ``start``."""
-    from .backtest_engine import _apply_per_symbol_commissions
-    from .feeds import ArrayPandasData
+def _other_pivot(symbols, start, end):
     import pwb_toolbox.datasets as pwb_ds
 
     pivot = pwb_ds.get_pricing(symbol_list=symbols, fields=["open", "high", "low", "close"],
@@ -305,19 +317,27 @@ def _add_other_symbols(engine, symbols, start, end, enable_impact):
     pivot.attrs.pop("pwb_routes", None)
     if end is not None:
         pivot = pivot[pivot.index <= pd.Timestamp(end)]
+    return pivot[pivot.index >= start]
+
+
+def _add_other_symbols(engine, symbols, pivot, sessions, start, enable_impact):
+    """The non-futures symbols, charged as ``run_strategy`` charges them."""
+    from .backtest_engine import _apply_per_symbol_commissions
+    from .feeds import ArrayPandasData
+
     closes = pivot.xs("close", axis=1, level=1)
     present = closes.notna()
     active_years = {s: set(present.index[present[s]].year) for s in present.columns}
-    pivot = pivot.ffill().bfill()
     feeds = {}
     for symbol in pivot.columns.levels[0]:
         if symbol not in closes.columns:
             continue
-        data = ArrayPandasData(dataname=pivot[symbol].copy())
+        frame = _on_sessions(pivot[symbol].copy(), sessions)
+        data = ArrayPandasData(dataname=frame)
         engine.adddata(data, name=symbol)
         feeds[symbol] = data
     _apply_per_symbol_commissions(engine.broker, symbols, start.strftime("%Y-%m-%d"),
-                                  enable_impact=enable_impact, feeds=feeds, end_date=pivot.index.max(),
+                                  enable_impact=enable_impact, feeds=feeds, end_date=sessions.max(),
                                   active_years=active_years)
     return feeds
 
@@ -342,13 +362,19 @@ def run_futures_strategy(indicator_cls, indicator_kwargs, strategy_cls, strategy
     tw, twf = _tw()
     engine = tw.Engine(**{"stdstats": False, **(cerebro_kwargs or {})})
     engine.broker.setcash(cash)
-    legs, first = _load_futures_legs(engine, roots, start_date, options)
+    daily, table = _futures_daily(roots, start_date, options)
+    first = pd.Timestamp(daily["date"].min())
     start = max(pd.Timestamp(start_date), first)
-    other = _add_other_symbols(engine, symbols, start, options["end"], enable_impact) if symbols else {}
+    pivot = _other_pivot(symbols, start, options["end"]) if symbols else None
+    sessions = pd.DatetimeIndex(sorted(set(pd.to_datetime(table["date"]))))
+    if pivot is not None:
+        sessions = sessions.union(pivot.index)
+    sessions = sessions[sessions >= start]
+    legs = _add_futures_legs(engine, roots, daily, table, sessions, options)
+    other = _add_other_symbols(engine, symbols, pivot, sessions, start, enable_impact) if symbols else {}
     cls = type(strategy_cls.__name__, (_FuturesLegs, strategy_cls),
                {"_pwb_legs": legs, "__module__": strategy_cls.__module__})
-    days = pd.bdate_range(start, options["end"] or pd.Timestamp.today())
-    engine.addstrategy(cls, total_days=len(days), indicator_cls=indicator_cls,
+    engine.addstrategy(cls, total_days=len(sessions), indicator_cls=indicator_cls,
                        indicator_kwargs=indicator_kwargs, **(strategy_kwargs or {}))
     strategy = engine.run()[0]
     pbar = getattr(strategy, "pbar", None)
