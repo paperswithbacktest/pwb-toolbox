@@ -23,6 +23,7 @@ the chain each ``tradewind.futures.Roller`` rolls on)::
     front = load_futures("CL", kind="continuous", rank=1, adjust="ratio")
 
     chains = add_futures(engine, ["CL", "GC"], start="2018-01-01", margins={"CL": 6000, "GC": 9000})
+    # the contracts of ranks 1-2 only (default); ranks=None adds every listed month
     # in the strategy: self.roller = Roller(self, chains["CL"], RollOnVolume()); self.roller.target(1)
 
 A backtest trades the contracts (``add_futures`` and a ``Roller``), never the
@@ -247,9 +248,19 @@ def engine_table(daily: pd.DataFrame) -> pd.DataFrame:
     return t
 
 
+def contract_symbols(roots: Roots, ranks: Iterable[int] = (1, 2), start=None, end=None, use_hf: bool = False) -> set:
+    """The contracts the rolled series of ``roots`` hold at ``ranks`` (the ``continuous``
+    table, rolled on volume) over the window: the contracts a strategy rolling the first
+    nearby can hold, without the far months it never trades."""
+    ranks = [int(r) for r in ranks]
+    cont = load_futures(roots, kind="continuous", rank=ranks, start=start, end=end, use_hf=use_hf)
+    return set(cont["symbol"].astype(str))
+
+
 def add_futures(engine, roots: Roots, start=None, end=None, margins=None, maintenance_margins=None,
                 commission=0.0, continuous_adjust: Optional[str] = None, continuous_rule=None,
-                at_expiry: str = "raise", on_margin_call: str = "liquidate", use_hf: bool = False) -> dict:
+                at_expiry: str = "raise", on_margin_call: str = "liquidate", use_hf: bool = False,
+                ranks: Optional[Iterable[int]] = (1, 2)) -> dict:
     """Load the contracts of ``roots`` and add them to a Tradewind ``engine``.
 
     One ``FutureData`` per contract (its close is the settlement), the per-contract
@@ -260,12 +271,20 @@ def add_futures(engine, roots: Roots, start=None, end=None, margins=None, mainte
     ``RollOnVolume()``, the rule of the dataset's ``continuous`` table). ``at_expiry``:
     ``"raise"`` stops a run that holds a contract past its last trade date, ``"close"``
     closes it at its last settlement. See ``futures_specs`` for margins and commission.
+
+    ``ranks`` (default ``(1, 2)``): only the contracts the dataset's rolled series hold at
+    those ranks over the window are added (``contract_symbols``), each with all its
+    sessions -- the first nearby and the next, what a ``Roller`` on the front ever trades,
+    instead of every listed month of the root (CL: 118 contracts instead of 168 since 2017,
+    each one a feed). ``None`` adds every contract.
     """
     tw = _tradewind_futures()
     names = _as_roots(roots)
     if names is None:
         raise ValueError("name the roots to trade: every root of the table is ~17,000 feeds")
     daily = load_futures(names, kind="daily", start=start, end=end, use_hf=use_hf)
+    if ranks is not None:
+        daily = daily[daily["symbol"].isin(contract_symbols(names, ranks, start=start, end=end, use_hf=use_hf))]
     found = sorted(daily["root"].unique())
     if not found:
         raise ValueError(f"no sessions for roots {names} in the window")
