@@ -12,13 +12,14 @@ def _tables():
     days = pd.bdate_range("2020-01-01", "2020-01-31")
     rows = []
     for sym, ltd, base, vol in (("CLG20", "2020-01-21", 50.0, 1000), ("CLH20", "2020-02-20", 51.0, 10),
-                                ("GCG20", "2020-02-26", 1500.0, 100)):
+                                ("CLM20", "2020-05-19", 53.0, 1), ("GCG20", "2020-02-26", 1500.0, 100)):
         root = sym[:2]
+        month = "FGHJKMNQUVXZ".index(sym[2]) + 1
         for i, d in enumerate(days):
             if d > pd.Timestamp(ltd):
                 continue
             px = base + i
-            rows.append(dict(date=d, root=root, symbol=sym, delivery_year=2020, delivery_month=2,
+            rows.append(dict(date=d, root=root, symbol=sym, delivery_year=2020, delivery_month=month,
                              first_trade_date=pd.Timestamp("2019-01-02"), last_trade_date=pd.Timestamp(ltd),
                              multiplier=1000.0 if root == "CL" else 100.0, tick_size=0.01 if root == "CL" else 0.1,
                              exchange="NYMEX", venue="XNYM", currency="USD", open=px, high=px + 0.5, low=px - 0.5,
@@ -92,7 +93,7 @@ def test_engine_table_drops_suspect_settlements():
 def test_chain_and_specs(tables):
     tw = pytest.importorskip("tradewind.futures")
     chain = fut.load_futures("CL", kind="chain")
-    assert isinstance(chain, tw.FutureChain) and [c.symbol for c in chain] == ["CLG20", "CLH20"]
+    assert isinstance(chain, tw.FutureChain) and [c.symbol for c in chain] == ["CLG20", "CLH20", "CLM20"]
     assert chain.contract("CLG20").multiplier == 1000.0
     specs = fut.futures_specs(fut.load_futures(["CL", "GC"]), margins={"CL": 6000.0}, commission=2.5)
     assert specs["CL"].initial_margin == 6000.0 and specs["GC"].initial_margin == 0.0
@@ -121,6 +122,18 @@ def test_add_futures_trades_the_contracts_and_rolls_them(tables):
     assert len(rolls) == 1 and (rolls[0].old, rolls[0].new) == ("CLG20", "CLH20")
     with pytest.raises(ValueError, match="name the roots"):
         fut.add_futures(engine, None)
+
+
+def test_add_futures_keeps_the_ranks_it_is_asked_for(tables):
+    pytest.importorskip("tradewind.futures")
+    tw = pytest.importorskip("tradewind")
+    # CLM20 is listed but never held by the rolled series: not a feed by default
+    assert fut.contract_symbols("CL") == {"CLG20", "CLH20"}
+    chains = fut.add_futures(tw.Engine(), "CL")
+    assert [c.symbol for c in chains["CL"]] == ["CLG20", "CLH20"]
+    every = fut.add_futures(tw.Engine(), "CL", ranks=None)
+    assert [c.symbol for c in every["CL"]] == ["CLG20", "CLH20", "CLM20"]
+    assert fut.contract_symbols("CL", ranks=[2]) == set()
 
 
 def test_a_root_without_multiplier_has_no_chain_and_no_spec(tables, monkeypatch):
