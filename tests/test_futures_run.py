@@ -76,7 +76,10 @@ fills = []
 for roller in s.rollers.values():
     for r in roller.rolls:
         fills.append([r.old, r.new])
+closes = pwb_bt.futures_signal_closes(["GC"], "1990-01-01")
+feed = s.getdatabyname("GC")
 print(json.dumps({
+    "signal_matches_feed": bool(np.allclose(closes["GC"].to_numpy(), feed.close.array[:len(closes)])),
     "names": [d._name for d in s.datas],
     "rolls": fills,
     "sizes": s.sizes,
@@ -106,6 +109,7 @@ def test_a_standard_card_trades_contracts_through_run_strategy():
     res = json.loads(out.stdout.strip().splitlines()[-1])
     # the card sees one feed per root, never the contracts
     assert res["names"] == ["GC"]
+    assert res["signal_matches_feed"]          # futures_signal_closes is the root feed
     assert res["first"] == "2020-01-07"          # after the SMA(3) warm-up
     # 0.5 x 1e6 / (1506 x 100) = 3.3 -> 3 contracts, decided on bar 5 and held through the rolls
     assert max(res["sizes"]) == 3 and res["sizes"][-1] == 0
