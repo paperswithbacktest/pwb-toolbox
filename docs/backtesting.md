@@ -419,6 +419,12 @@ held past its last trading date stops the run), `margins`, `end`. This path does
 the funding re-runs nor the point-in-time guards. The strategy returned carries
 `rollers`, `futures_fees`, `roll_fees`, `forced_closes` and `run_report["futures"]`.
 
+A root named `{"root": "CL", "ranks": (1, 2)}` is held in each rank at once: feed `"CL"`
+for the first month, `"CL_2"` for the second (the same roll rule at rank 2,
+`tradewind.futures.RollOnVolume(rank=2)`), each traded and sized on its own contract, both
+rolled by one `Roller` with a leg per rank (orders netted per contract). For calendar
+spreads and gradual rolls; needs Tradewind with rank rules (spec/09 § 11).
+
 
 ## List of strategies
 
