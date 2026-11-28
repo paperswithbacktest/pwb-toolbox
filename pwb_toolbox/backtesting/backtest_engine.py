@@ -1627,6 +1627,8 @@ def run_strategy(
     orders on that feed become whole contracts held by a
     ``tradewind.futures.Roller`` (rolled on volume through the root's liquid
     cycle, each roll two orders paying the front-month half-spread of the year).
+    A root named ``{"root": "CL", "ranks": (1, 2)}`` is held in each rank at
+    once (feeds ``"CL"`` and ``"CL_2"``): calendar spreads, gradual rolls.
     ``futures_options`` tunes it (``roll``, ``days_before``, ``cycle``,
     ``ranks``, ``adjust``, ``at_expiry``, ``margins``, ``end``). That path skips
     the funding re-runs and the point-in-time guards below; see
