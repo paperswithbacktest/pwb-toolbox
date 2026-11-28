@@ -79,7 +79,11 @@ for roller in s.rollers.values():
 closes = pwb_bt.futures_signal_closes(["GC"], "1990-01-01")
 feed = s.getdatabyname("GC")
 print(json.dumps({
-    "signal_matches_feed": bool(np.allclose(closes["GC"].to_numpy(), feed.close.array[:len(closes)])),
+    "signal_matches_feed": bool(np.allclose(
+        closes["GC"].to_numpy(),
+        pd.Series(feed.close.array[:len(feed)],
+                  index=[pwb_bt.bt.num2date(x).date() for x in feed.datetime.array[:len(feed)]])
+        .reindex([d.date() for d in closes.index]).to_numpy())),
     "names": [d._name for d in s.datas],
     "rolls": fills,
     "sizes": s.sizes,
@@ -110,7 +114,7 @@ def test_a_standard_card_trades_contracts_through_run_strategy():
     # the card sees one feed per root, never the contracts
     assert res["names"] == ["GC"]
     assert res["signal_matches_feed"]          # futures_signal_closes is the root feed
-    assert res["first"] == "2020-01-07"          # after the SMA(3) warm-up
+    assert res["first"] == "2020-01-06"          # the SMA(3) is ready on the third session
     # 0.5 x 1e6 / (1506 x 100) = 3.3 -> 3 contracts, decided on bar 5 and held through the rolls
     assert max(res["sizes"]) == 3 and res["sizes"][-1] == 0
     # rolled on volume through the cycle only: February -> April -> June, never March
