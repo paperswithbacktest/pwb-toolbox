@@ -18,6 +18,17 @@ A card keeps its usual shape -- a ``BaseStrategy`` subclass, ``strategy = run_st
   not in it), rolls and forced closes included.
 
 ``self.getposition(root_feed)`` is the number of contracts held across the root's chain.
+
+**Several months of one root at once.** A root may be named as ``{"root": "CL", "ranks":
+(1, 2)}``: the strategy then holds a position in each rank, independently -- the second
+month against the first (a calendar spread, a curve trade), or the book moved from one to
+the other over several days (a gradual roll). The root keeps its feed ``"CL"`` for rank 1;
+rank ``k`` gets a feed ``"CL_k"``, the continuous series of the contract the same rule holds
+at that rank (``RollOnVolume(rank=k)``, Tradewind spec/09 § 11). Orders on each feed size
+and hold that rank's contracts; one ``Roller`` with a leg per rank rolls them together,
+netting the orders per contract. ``getposition`` of a rank's feed is the position in that
+rank's contract. The contracts of ranks 1 to ``max(ranks) + 1`` are loaded, so a rank
+always finds its contract around the front's roll.
 Other ``symbols`` are loaded and charged as ``run_strategy`` does for them, from the first
 futures session on: a futures book starts when its futures do (April 2017).
 
@@ -57,11 +68,24 @@ def _tw():
     return tw, twf
 
 
-def _rule(options):
+def _rule(options, rank: int = 1):
     _, twf = _tw()
     roll = options["roll"]
     if not isinstance(roll, str):
-        return roll
+        if rank == 1:
+            return roll
+        import dataclasses
+
+        return dataclasses.replace(roll, rank=rank)
+    if rank != 1:
+        kwargs = {"cycle": options["cycle"], "rank": rank}
+        if options["days_before"] is not None:
+            kwargs["days_before"] = int(options["days_before"])
+        if roll == "volume":
+            return twf.RollOnVolume(**kwargs)
+        if roll == "date":
+            return twf.RollOnDate(**kwargs)
+        raise ValueError(f"futures roll={roll!r}: 'volume', 'date' or a rule instance")
     kwargs = {"cycle": options["cycle"]}
     if options["days_before"] is not None:
         kwargs["days_before"] = int(options["days_before"])
@@ -70,6 +94,44 @@ def _rule(options):
     if roll == "date":
         return twf.RollOnDate(**kwargs)
     raise ValueError(f"futures roll={roll!r}: 'volume', 'date' or a rule instance")
+
+
+def _parse_futures(futures):
+    """``futures=`` as ``[(root, held ranks or None)]``: a root name holds one contract (the
+    rolled front), ``{"root": "CL", "ranks": (1, 2)}`` one per rank."""
+    if isinstance(futures, (str, dict)):
+        futures = [futures]
+    out = []
+    for entry in futures:
+        if isinstance(entry, dict):
+            unknown = set(entry) - {"root", "ranks"}
+            if unknown or "root" not in entry:
+                raise ValueError(f"futures entry {entry!r}: keys 'root' and 'ranks'")
+            ranks = entry.get("ranks")
+            ranks = (int(ranks),) if isinstance(ranks, int) else tuple(int(r) for r in (ranks or (1,)))
+            if not ranks or len(set(ranks)) != len(ranks) or min(ranks) < 1:
+                raise ValueError(f"futures entry {entry!r}: ranks are distinct whole numbers from 1")
+            out.append((str(entry["root"]), tuple(sorted(ranks))))
+        else:
+            out.append((str(entry), None))
+    names = [r for r, _ in out]
+    if len(set(names)) != len(names):
+        raise ValueError(f"futures: a root named twice in {names}")
+    return out
+
+
+def leg_feed_name(root: str, rank: int) -> str:
+    """The feed of ``root``'s rank ``rank``: the root's own name for rank 1, ``"CL_2"`` for
+    rank 2 of ``CL``."""
+    return root if rank == 1 else f"{root}_{rank}"
+
+
+def _needs_ranks():
+    _, twf = _tw()
+    fields = getattr(twf.RollOnVolume, "__dataclass_fields__", {})
+    if "rank" not in fields:
+        raise RuntimeError("holding several ranks of a root needs tradewind with rank rules "
+                           "(tradewind.futures.RollOnVolume(rank=...), spec/09 § 11)")
 
 
 def half_spread_for(schedule, year: int) -> float:
@@ -129,67 +191,82 @@ class _FuturesLegs:
         self._pwb_rollers = None
 
     # -- the root feeds ----------------------------------------------------------------------
-    def _pwb_root(self, data):
+    def _pwb_key(self, data):
+        """The ask key of a root feed: the root, or ``(root, rank)`` for a rank's feed of a
+        root held in several ranks; ``None`` for any other feed."""
         if data is None:
             data = self.datas[0] if self.datas else None
         elif isinstance(data, str):
             data = self.getdatabyname(data)
         root = getattr(data, "_pwb_future_root", None)
-        return root
+        if root is None:
+            return None
+        rank = getattr(data, "_pwb_future_rank", None)
+        return root if rank is None else (root, rank)
 
     def order_target_percent(self, data=None, target=0.0, **kwargs):
-        root = self._pwb_root(data)
+        root = self._pwb_key(data)
         if root is None:
             return super().order_target_percent(data=data, target=target, **kwargs)
         self._pwb_asks[root] = ("value", float(target) * self.broker.getvalue())
         return None
 
     def order_target_value(self, data=None, target=0.0, price=None, **kwargs):
-        root = self._pwb_root(data)
+        root = self._pwb_key(data)
         if root is None:
             return super().order_target_value(data=data, target=target, price=price, **kwargs)
         self._pwb_asks[root] = ("value", float(target))
         return None
 
     def order_target_size(self, data=None, target=0, **kwargs):
-        root = self._pwb_root(data)
+        root = self._pwb_key(data)
         if root is None:
             return super().order_target_size(data=data, target=target, **kwargs)
         self._pwb_asks[root] = ("size", int(round(target)))
         return None
 
-    def _pwb_delta(self, root, size):
+    def _pwb_delta(self, root, size):  # root: the ask key (root, or (root, rank))
         base = self._pwb_asks.get(root)
         held = self._pwb_contracts.get(root, 0) if base is None or base[0] != "size" else base[1]
         self._pwb_asks[root] = ("size", int(held + size))
 
     def buy(self, data=None, size=None, *args, **kwargs):
-        root = self._pwb_root(data)
+        root = self._pwb_key(data)
         if root is None:
             return super().buy(data, size, *args, **kwargs)
         self._pwb_delta(root, abs(size) if size is not None else 1)
         return None
 
     def sell(self, data=None, size=None, *args, **kwargs):
-        root = self._pwb_root(data)
+        root = self._pwb_key(data)
         if root is None:
             return super().sell(data, size, *args, **kwargs)
         self._pwb_delta(root, -(abs(size) if size is not None else 1))
         return None
 
     def close(self, data=None, size=None, **kwargs):
-        root = self._pwb_root(data)
+        root = self._pwb_key(data)
         if root is None:
             return super().close(data=data, size=size, **kwargs)
         self._pwb_asks[root] = ("size", 0)
         return None
 
     def getposition(self, data=None, broker=None):
-        root = self._pwb_root(data) if data is not None or self.datas else None
-        if root is None:
+        key = self._pwb_key(data) if data is not None or self.datas else None
+        if key is None:
             return super().getposition(data, broker)
         from tradewind.position import Position
 
+        if isinstance(key, tuple):
+            # one rank of a root held in several: the position in that rank's contract
+            root, rank = key
+            roller = (self._pwb_rollers or {}).get(root)
+            contract = roller.current_legs.get(rank) if roller is not None else None
+            if contract is None:
+                return Position(0, 0.0)
+            pos = self.broker.getposition(self._pwb_legs[root]["chain"].feeds[contract.symbol])
+            return Position(pos.size, pos.price)
+        root = key
         chain = self._pwb_legs[root]["chain"]
         size, price = 0, 0.0
         for c in chain.contracts:
@@ -207,9 +284,14 @@ class _FuturesLegs:
     def _pwb_futures_step(self):
         _, twf = _tw()
         if self._pwb_rollers is None:
-            self._pwb_rollers = {root: twf.Roller(self, leg["chain"], leg["rule"])
-                                 for root, leg in self._pwb_legs.items()}
+            self._pwb_rollers = {
+                root: (twf.Roller(self, leg["chain"], leg["rule"]) if leg.get("ranks") is None
+                       else twf.Roller(self, leg["chain"], legs=leg["rules"]))
+                for root, leg in self._pwb_legs.items()}
         for root, roller in self._pwb_rollers.items():
+            if self._pwb_legs[root].get("ranks") is not None:
+                self._pwb_ranks_step(root, roller)
+                continue
             ask = self._pwb_asks.pop(root, None)
             if ask is not None:
                 kind, x = ask
@@ -226,6 +308,30 @@ class _FuturesLegs:
                 self._pwb_contracts[root] = n
             roller.target(self._pwb_contracts.get(root, 0))
 
+    def _pwb_ranks_step(self, root, roller):
+        """A root held in several ranks: each rank's ask sized on that rank's contract, all
+        of them held through one ``Roller`` with a leg per rank."""
+        leg = self._pwb_legs[root]
+        mult = float(leg["spec"].multiplier)
+        active = roller.active_legs()
+        for rank in leg["ranks"]:
+            ask = self._pwb_asks.pop((root, rank), None)
+            if ask is None:
+                continue
+            kind, x = ask
+            key = (root, rank)
+            if kind == "size":
+                n = int(x)
+            else:
+                n = self._pwb_contracts.get(key, 0)
+                contract = active.get(rank)
+                feed = roller.chain.feeds.get(contract.symbol) if contract is not None else None
+                if feed is not None and len(feed):
+                    price = float(feed.close[0])
+                    n = 0 if not price > 0 else int(round(x / (price * mult)))
+            self._pwb_contracts[key] = n
+        roller.target({rank: self._pwb_contracts.get((root, rank), 0) for rank in leg["ranks"]})
+
 
 def _options(futures_options):
     options = dict(DEFAULT_OPTIONS)
@@ -236,13 +342,24 @@ def _options(futures_options):
     return options
 
 
-def _futures_daily(roots, start, options):
-    """The ``daily`` rows of the contracts a run loads, and the engine's table of them."""
+def _futures_daily(roots, start, options, held=None):
+    """The ``daily`` rows of the contracts a run loads, and the engine's table of them.
+    ``held``: ``{root: ranks}`` of the roots held in several ranks, which load the
+    contracts of ranks 1 to ``max(ranks) + 1`` as well."""
     from ..datasets import futures as fds
 
     daily = fds.load_futures(roots, kind="daily", start=start, end=options["end"])
-    if options["ranks"] is not None:
-        keep = fds.contract_symbols(roots, options["ranks"], start=start, end=options["end"])
+    held = held or {}
+    if options["ranks"] is not None or held:
+        keep = set()
+        plain = [r for r in roots if r not in held]
+        if plain and options["ranks"] is not None:
+            keep |= fds.contract_symbols(plain, options["ranks"], start=start, end=options["end"])
+        elif plain:
+            keep |= set(daily.loc[daily["root"].isin(plain), "symbol"].astype(str))
+        for root, ranks in held.items():
+            load = set(options["ranks"] or ()) | set(range(1, max(ranks) + 2))
+            keep |= fds.contract_symbols([root], sorted(load), start=start, end=options["end"])
         daily = daily[daily["symbol"].isin(keep)]
     missing = sorted(set(roots) - set(daily["root"].unique()))
     if missing:
@@ -256,11 +373,18 @@ def futures_signal_closes(roots, start_date=None, futures_options=None) -> pd.Da
     before the run (monthly sorts, regressions) that must read the series the run holds."""
     _, twf = _tw()
     options = _options(futures_options)
-    roots = [roots] if isinstance(roots, str) else [str(r) for r in roots]
-    _, table = _futures_daily(roots, start_date, options)
-    rule = _rule(options)
-    out = {root: twf.continuous(table[table["root"] == root], rule=rule, adjust=options["adjust"],
-                                root=root)["close"] for root in roots}
+    parsed = _parse_futures(roots)
+    held = {r: k for r, k in parsed if k is not None}
+    if held:
+        _needs_ranks()
+    names = [r for r, _ in parsed]
+    _, table = _futures_daily(names, start_date, options, held)
+    out = {}
+    for root, ranks in parsed:
+        for rank in (ranks or (1,)):
+            out[leg_feed_name(root, rank)] = twf.continuous(
+                table[table["root"] == root], rule=_rule(options, rank), adjust=options["adjust"],
+                root=root)["close"]
     return pd.DataFrame(out).sort_index()
 
 
@@ -280,7 +404,7 @@ def _on_sessions(frame: pd.DataFrame, sessions: pd.DatetimeIndex) -> pd.DataFram
     return out
 
 
-def _add_futures_legs(engine, roots, daily, table, sessions, options):
+def _add_futures_legs(engine, roots, daily, table, sessions, options, held=None):
     """Contracts (hidden feeds, spread commission) and one signal feed per root."""
     from ..datasets import futures as fds
 
@@ -299,12 +423,29 @@ def _add_futures_legs(engine, roots, daily, table, sessions, options):
         for symbol, feed in chain.feeds.items():
             engine.broker.addcommissioninfo(
                 scheme(mult=specs[root].multiplier, schedule=spreads.get(root), data=feed), name=symbol)
-        cont = twf.continuous(table[table["root"] == root], rule=rule, adjust=options["adjust"], root=root)
-        frame = _on_sessions(cont[["open", "high", "low", "close", "volume"]].astype(float), sessions)
-        feed = twf.ContinuousData(dataname=frame)
-        feed._pwb_future_root = root
-        engine.adddata(feed, name=root)
-        legs[root] = {"chain": chain, "spec": specs[root], "feed": feed, "rule": rule,
+        ranks = (held or {}).get(root)
+        if ranks is None:
+            cont = twf.continuous(table[table["root"] == root], rule=rule, adjust=options["adjust"], root=root)
+            frame = _on_sessions(cont[["open", "high", "low", "close", "volume"]].astype(float), sessions)
+            feed = twf.ContinuousData(dataname=frame)
+            feed._pwb_future_root = root
+            engine.adddata(feed, name=root)
+            legs[root] = {"chain": chain, "spec": specs[root], "feed": feed, "rule": rule,
+                          "contracts": len(chain), "cost_years": sorted(spreads.get(root, {}))}
+            continue
+        rules, feeds = {}, {}
+        for rank in ranks:
+            rules[rank] = _rule(options, rank)
+            cont = twf.continuous(table[table["root"] == root], rule=rules[rank], adjust=options["adjust"],
+                                  root=root)
+            frame = _on_sessions(cont[["open", "high", "low", "close", "volume"]].astype(float), sessions)
+            feed = twf.ContinuousData(dataname=frame)
+            feed._pwb_future_root = root
+            feed._pwb_future_rank = rank
+            engine.adddata(feed, name=leg_feed_name(root, rank))
+            feeds[rank] = feed
+        legs[root] = {"chain": chain, "spec": specs[root], "feed": feeds[ranks[0]], "feeds": feeds,
+                      "rule": rules[ranks[0]], "rules": rules, "ranks": ranks,
                       "contracts": len(chain), "cost_years": sorted(spreads.get(root, {}))}
     return legs
 
@@ -352,17 +493,21 @@ def run_futures_strategy(indicator_cls, indicator_kwargs, strategy_cls, strategy
             "futures= needs Tradewind (tradewind.futures): run with PWB_BACKTEST_ENGINE=tradewind "
             "or pwb_toolbox.engine.select('tradewind') before importing pwb_toolbox.backtesting")
     options = _options(futures_options)
-    roots = [futures] if isinstance(futures, str) else [str(r) for r in futures]
+    parsed = _parse_futures(futures)
+    roots = [r for r, _ in parsed]
+    held = {r: k for r, k in parsed if k is not None}
     if not roots:
         raise ValueError("futures: name at least one root")
+    if held:
+        _needs_ranks()
     symbols = [symbols] if isinstance(symbols, str) else list(symbols or [])
-    clash = sorted(set(roots) & set(symbols))
+    clash = sorted(({leg_feed_name(r, k) for r, ks in held.items() for k in ks} | set(roots)) & set(symbols))
     if clash:
         raise ValueError(f"{clash} named in both symbols and futures: a root's feed is its futures signal series")
     tw, twf = _tw()
     engine = tw.Engine(**{"stdstats": False, **(cerebro_kwargs or {})})
     engine.broker.setcash(cash)
-    daily, table = _futures_daily(roots, start_date, options)
+    daily, table = _futures_daily(roots, start_date, options, held)
     first = pd.Timestamp(daily["date"].min())
     start = max(pd.Timestamp(start_date), first)
     pivot = _other_pivot(symbols, start, options["end"]) if symbols else None
@@ -370,7 +515,7 @@ def run_futures_strategy(indicator_cls, indicator_kwargs, strategy_cls, strategy
     if pivot is not None:
         sessions = sessions.union(pivot.index)
     sessions = sessions[sessions >= start]
-    legs = _add_futures_legs(engine, roots, daily, table, sessions, options)
+    legs = _add_futures_legs(engine, roots, daily, table, sessions, options, held)
     other = _add_other_symbols(engine, symbols, pivot, sessions, start, enable_impact) if symbols else {}
     cls = type(strategy_cls.__name__, (_FuturesLegs, strategy_cls),
                {"_pwb_legs": legs, "__module__": strategy_cls.__module__})
@@ -406,6 +551,8 @@ def run_futures_strategy(indicator_cls, indicator_kwargs, strategy_cls, strategy
         "cost_years": {r: leg["cost_years"] for r, leg in legs.items()},
         "other_symbols": sorted(other),
     }
+    if held:
+        report["ranks"] = {r: list(k) for r, k in held.items()}
     strategy.run_report = {"futures": report, "underfunded": False, "exposure_cap": 1.0, "attempts": 1}
     print("Futures: " + ", ".join(
         f"{r} {report['contracts'][r]} contracts, {report['rolls'].get(r, 0)} rolls, fees {fees[r]:,.0f}"
