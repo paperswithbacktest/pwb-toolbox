@@ -1616,8 +1616,21 @@ def run_strategy(
     pit_exit=None,
     short_borrow_bps=None,
     engine=None,
+    futures=None,
+    futures_options=None,
 ):
     """Run a tactical asset allocation strategy with Backtrader (or Tradewind).
+
+    ``futures`` -- futures roots (``["GC", "BZ"]``) the strategy trades as real
+    contracts of ``Futures-Daily-Price``, on Tradewind only. Each root is one feed
+    named after it, the ratio-adjusted series of the contract held (signals);
+    orders on that feed become whole contracts held by a
+    ``tradewind.futures.Roller`` (rolled on volume through the root's liquid
+    cycle, each roll two orders paying the front-month half-spread of the year).
+    ``futures_options`` tunes it (``roll``, ``days_before``, ``cycle``,
+    ``ranks``, ``adjust``, ``at_expiry``, ``margins``, ``end``). That path skips
+    the funding re-runs and the point-in-time guards below; see
+    ``pwb_toolbox.backtesting.futures_run``.
 
     ``engine`` -- ``"backtrader"`` or ``"tradewind"``: the engine this run must be
     on. The package binds to one engine when it is imported
@@ -1766,6 +1779,14 @@ def run_strategy(
     strategy: one order, or one target, per name and bar.
     """
     _check_engine(engine)
+    if futures:
+        from .futures_run import run_futures_strategy
+
+        return run_futures_strategy(
+            indicator_cls, indicator_kwargs, strategy_cls, strategy_kwargs, symbols, start_date,
+            cash, futures, futures_options=futures_options, cerebro_kwargs=cerebro_kwargs,
+            enable_impact=enable_impact,
+        )
     if not 0 < max_leverage <= 1:
         raise ValueError(
             f"max_leverage={max_leverage}: it must be in (0, 1]. backtrader refuses "
