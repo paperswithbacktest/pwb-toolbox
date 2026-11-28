@@ -1,0 +1,135 @@
+"""load_futures / add_futures on a synthetic copy of the three Futures-Daily-Price tables."""
+import warnings
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from pwb_toolbox.datasets import futures as fut
+
+
+def _tables():
+    days = pd.bdate_range("2020-01-01", "2020-01-31")
+    rows = []
+    for sym, ltd, base, vol in (("CLG20", "2020-01-21", 50.0, 1000), ("CLH20", "2020-02-20", 51.0, 10),
+                                ("GCG20", "2020-02-26", 1500.0, 100)):
+        root = sym[:2]
+        for i, d in enumerate(days):
+            if d > pd.Timestamp(ltd):
+                continue
+            px = base + i
+            rows.append(dict(date=d, root=root, symbol=sym, delivery_year=2020, delivery_month=2,
+                             first_trade_date=pd.Timestamp("2019-01-02"), last_trade_date=pd.Timestamp(ltd),
+                             multiplier=1000.0 if root == "CL" else 100.0, tick_size=0.01 if root == "CL" else 0.1,
+                             exchange="NYMEX", venue="XNYM", currency="USD", open=px, high=px + 0.5, low=px - 0.5,
+                             close=px, settlement=px, volume=vol + (5000 if sym == "CLH20" and i >= 10 else 0),
+                             settlement_suspect=False))
+    daily = pd.DataFrame(rows)
+    daily.loc[(daily.symbol == "CLG20") & (daily.date == "2020-01-08"), ["settlement", "settlement_suspect"]] = (-37.63, True)
+    contracts = daily.drop_duplicates("symbol")[["root", "symbol", "delivery_year", "delivery_month", "first_trade_date",
+                                                  "last_trade_date", "multiplier", "tick_size", "exchange", "venue",
+                                                  "currency"]].reset_index(drop=True)
+    cont = daily[daily.root == "CL"].copy()
+    cont = cont[(cont.symbol == "CLG20") & (cont.date < "2020-01-15") | (cont.symbol == "CLH20") & (cont.date >= "2020-01-15")]
+    cont = cont.assign(rank=1, rolled=cont.date == pd.Timestamp("2020-01-15"))
+    for p in ("ratio_adj", "diff_adj"):
+        for c in ("open", "high", "low", "close"):
+            cont[f"{p}_{c}"] = cont[c] + (100 if p == "ratio_adj" else 200)
+    return {"daily": daily, "contracts": contracts, "continuous": cont}
+
+
+@pytest.fixture
+def tables(monkeypatch):
+    t = _tables()
+    calls = []
+
+    def read(table, use_hf=False, start=None, end=None):
+        calls.append((table, start, end))
+        df = t[table].copy()
+        if "date" in df and start is not None:
+            df = df[df["date"] >= pd.Timestamp(start)]
+        return df
+
+    monkeypatch.setattr(fut, "_read_table", read)
+    return calls
+
+
+def test_daily_is_filtered_by_root(tables):
+    df = fut.load_futures("CL", start="2020-01-10")
+    assert set(df["root"]) == {"CL"} and df["date"].min() >= pd.Timestamp("2020-01-10")
+    assert tables == [("daily", "2020-01-10", None)]
+    assert df["symbol"].dtype == object
+
+
+def test_contracts_and_an_unknown_root_warns(tables):
+    with pytest.warns(UserWarning, match="ZZ"):
+        df = fut.load_futures(["GC", "ZZ"], kind="contracts")
+    assert list(df["symbol"]) == ["GCG20"]
+
+
+def test_continuous_views(tables):
+    full = fut.load_futures("CL", kind="continuous")
+    assert "ratio_adj_close" in full and "diff_adj_close" in full
+    ratio = fut.load_futures("CL", kind="continuous", rank=1, adjust="ratio")
+    assert list(ratio.columns) == ["date", "root", "rank", "symbol", "last_trade_date", "rolled",
+                                   "open", "high", "low", "close", "volume"]
+    np.testing.assert_allclose(ratio["close"], full["ratio_adj_close"])
+    raw = fut.load_futures("CL", kind="continuous", adjust="none").set_index("date")
+    # the suspect settlement is replaced by the traded close
+    assert raw.loc["2020-01-08", "close"] == full.set_index("date").loc["2020-01-08", "close"]
+    with pytest.raises(ValueError, match="rank is 1 to 6"):
+        fut.load_futures("CL", kind="continuous", rank=7)
+    with pytest.raises(ValueError, match="kind='continuous' only"):
+        fut.load_futures("CL", rank=1)
+
+
+def test_engine_table_drops_suspect_settlements():
+    t = fut.engine_table(_tables()["daily"])
+    row = t[(t.symbol == "CLG20") & (t.date == "2020-01-08")].iloc[0]
+    assert np.isnan(row["settlement"]) and row["close"] > 0
+
+
+def test_chain_and_specs(tables):
+    tw = pytest.importorskip("tradewind.futures")
+    chain = fut.load_futures("CL", kind="chain")
+    assert isinstance(chain, tw.FutureChain) and [c.symbol for c in chain] == ["CLG20", "CLH20"]
+    assert chain.contract("CLG20").multiplier == 1000.0
+    specs = fut.futures_specs(fut.load_futures(["CL", "GC"]), margins={"CL": 6000.0}, commission=2.5)
+    assert specs["CL"].initial_margin == 6000.0 and specs["GC"].initial_margin == 0.0
+    assert specs["GC"].multiplier == 100.0 and specs["CL"].commission == 2.5
+
+
+def test_add_futures_trades_the_contracts_and_rolls_them(tables):
+    tw = pytest.importorskip("tradewind")
+    futures = pytest.importorskip("tradewind.futures")
+
+    class Long(tw.Strategy):
+        params = (("chain", None),)
+
+        def __init__(self):
+            self.roller = futures.Roller(self, self.p.chain, futures.RollOnVolume())
+
+        def next(self):
+            self.roller.target(1)
+
+    engine = tw.Engine()
+    chains = fut.add_futures(engine, "CL", margins={"CL": 5000.0}, commission=2.0)
+    engine.addstrategy(Long, chain=chains["CL"])
+    engine.broker.setcash(100_000.0)
+    strat = engine.run()[0]
+    rolls = strat.roller.rolls
+    assert len(rolls) == 1 and (rolls[0].old, rolls[0].new) == ("CLG20", "CLH20")
+    with pytest.raises(ValueError, match="name the roots"):
+        fut.add_futures(engine, None)
+
+
+def test_a_root_without_multiplier_has_no_chain_and_no_spec(tables, monkeypatch):
+    pytest.importorskip("tradewind.futures")
+    t = _tables()
+    c = t["contracts"].copy()
+    c.loc[c.root == "GC", "multiplier"] = np.nan
+    with pytest.warns(UserWarning, match="no known multiplier"):
+        chains = fut.chains_from_contracts(c)
+    assert set(chains) == {"CL"}
+    with pytest.raises(ValueError, match="no multiplier"):
+        fut.futures_specs(c[c.root == "GC"])

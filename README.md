@@ -39,6 +39,10 @@ on the exact revision of the dataset and the file, so what is read back is what 
 once by any strategy is read again from disk, without a request. Offline, degraded, or without a known revision (files
 listed by the subscriber API), it is neither read nor written.
 
+Futures: `load_futures("CL")` reads `Futures-Daily-Price` (one row per contract and session; `kind="contracts"`,
+`"continuous"` with `rank` and `adjust`, or `"chain"`), and `add_futures(engine, ["CL"], margins=...)` adds the
+contracts to a Tradewind engine for a `tradewind.futures.Roller`. See [docs/datasets.md](docs/datasets.md).
+
 ## Usage
 
 The `pwb-toolbox` package offers a range of functionalities for systematic trading analysis. Here are some examples of how to utilize the package:

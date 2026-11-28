@@ -166,6 +166,50 @@ The loader does not answer an empty frame for a reason it could name:
 - a file list whose names carry no month is sorted by the `date` statistics in each file's footer (one range request per file), with a warning;
 - a window the table does not cover, or chains with no row in it, return an empty frame with a warning that says which.
 
+## Futures: `load_futures` and `add_futures`
+
+`Futures-Daily-Price` holds every outright contract of CME, CBOT, NYMEX and COMEX since April 2017: one row per contract and session with its terms (`daily`), one row per contract (`contracts`), and continuous series of rank 1 to 6 per root rolled on volume (`continuous`). The layout is Tradewind's `tradewind.futures.future_table`, so a backtest holds real contracts and rolls them with real orders.
+
+```python
+from pwb_toolbox.datasets import add_futures, load_futures
+
+daily = load_futures("CL", start="2020-01-01")                        # one row per CL contract and session
+terms = load_futures(["CL", "GC"], kind="contracts")                  # last trade date, multiplier, tick, currency
+chain = load_futures("CL", kind="chain")                              # tradewind.futures.FutureChain, no feeds
+front = load_futures("CL", kind="continuous", rank=1, adjust="ratio") # open/high/low/close/volume, signals only
+curve = load_futures("CL", kind="continuous", rank=[1, 2])            # raw and both adjusted copies, two ranks
+```
+
+- `roots`: product codes (`"CL"`, `"ES"`, `"ZN"`), `None` for every root.
+- `kind`: `"daily"` (default), `"contracts"`, `"continuous"` or `"chain"` (needs `tradewind.futures`).
+- `rank`, `adjust` (`kind="continuous"` only): ranks 1 to 6; `adjust=None` keeps every column, `"ratio"`, `"difference"` or `"none"` returns that series as `open/high/low/close/volume`. Rank 1 is the contract `RollOnVolume(days_before=5)` holds, decided on the previous close; rank *k* is the (*k* - 1)-th listed contract after it.
+- `start`, `end`: a date window (`daily`, `continuous`).
+
+**Never trade an adjusted series.** An adjusted level was never quoted, and every one before the latest roll moves when a roll is added. Trade the contracts:
+
+```python
+import tradewind as tw
+from tradewind.futures import Roller, RollOnVolume
+from pwb_toolbox.datasets import add_futures
+
+class Long(tw.Strategy):
+    params = (("chain", None),)
+
+    def __init__(self):
+        self.roller = Roller(self, self.p.chain, RollOnVolume())
+
+    def next(self):
+        self.roller.target(1)          # one contract, rolled by two orders that each pay their cost
+
+engine = tw.Engine()
+chains = add_futures(engine, ["CL"], start="2018-01-01", margins={"CL": 6000}, commission=2.5)
+engine.addstrategy(Long, chain=chains["CL"])
+engine.broker.setcash(100_000)
+engine.run()
+```
+
+`add_futures` loads the `daily` rows of the roots, builds a `FutureSpec` per root from the terms (`futures_specs`: multiplier, tick, currency; margins and commission are yours to give, the dataset has none) and calls `tradewind.futures.add_futures`: one feed per contract, the expiries (`at_expiry="raise"` stops a run that holds a contract past its last trade date; `"close"` closes it), the margin model, and the chain each `Roller` rolls on. A settlement flagged `settlement_suspect` (another session's settlement, stamped a day early: `CLK20` reads -37.63 on 17 April 2020) is dropped, so that session settles on its traded close. `tradewind.futures` is on Tradewind's `main` after 0.0.2; the reads (`daily`, `contracts`, `continuous`) need no Tradewind.
+
 ## Kenneth French's Data Library: `load_french`
 
 The Fama-French factors, the momentum and reversal factors, the industry portfolios and the sorted portfolios of [Kenneth R. French's Data Library](https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/data_library.html) are loaded on the fly from the author's site. **They are not on the Hub and not behind the PWB API**: the library grants no redistribution right, so the zip is downloaded on your machine and kept in a local cache. Cite the library in anything you build on it.
