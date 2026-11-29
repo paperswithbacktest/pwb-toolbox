@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from dataclasses import dataclass
+from hashlib import sha256
 
 import numpy as np
 import pandas as pd
@@ -22,6 +24,44 @@ CHANNEL_WEIGHT = {
 }
 SHOCK_TYPES = {"demand_loss", "supply_disruption", "financial", "cost_shock"}
 FRESHNESS_DAYS = 550
+IMPUTED_SUPPLIER = 0.10
+IMPUTED_CUSTOMER = 0.05
+DAMPING = 0.5
+PATH_CAP = 0.60
+BOOTSTRAP_DRAWS = 200
+BOOTSTRAP_SEED = 29
+BOOTSTRAP_HALF_LIFE_DAYS = 365
+OWNERSHIP_NEIGHBORS = 10
+FAMILY = {
+    "geo": "Geography", "sector": "Sectors", "supplier": "SupplyChain",
+    "customer": "SupplyChain", "chain": "SupplyChain", "io": "InputOutput",
+    "comovement": "Ownership",
+}
+
+
+OUTPUT_COLUMNS = (
+    "entity_id", "channel", "state", "order", "edge_family", "raw_score",
+    "sign", "channel_rank", "score", "rank_p10", "rank_p90", "main_channel",
+    "path", "path_relations", "evidence", "evidence_known_at", "confidence", "weight_imputed",
+)
+
+
+def method_id(reference_digests, *, top_k, unknown_k):
+    """Hash canonical scoring parameters and the two reviewed reference tables."""
+    if set(reference_digests) != {"shock_aliases.tsv", "region_membership.tsv"}:
+        raise ValueError("both reviewed reference tables must be pinned")
+    if any(len(digest) != 64 or set(digest) - set("0123456789abcdef") for digest in reference_digests.values()):
+        raise ValueError("reference digests must be lowercase SHA-256")
+    payload = {
+        "channel_weights": CHANNEL_WEIGHT, "damping": DAMPING, "path_cap": PATH_CAP,
+        "path_cap_basis": "before_clipping", "freshness_days": FRESHNESS_DAYS,
+        "supplier_share": IMPUTED_SUPPLIER, "customer_share": IMPUTED_CUSTOMER,
+        "top_k": top_k, "unknown_k": unknown_k, "draws": BOOTSTRAP_DRAWS,
+        "seed": BOOTSTRAP_SEED, "half_life_days": BOOTSTRAP_HALF_LIFE_DAYS,
+        "neighbors": OWNERSHIP_NEIGHBORS, "io_reading": "strict", "tables": reference_digests,
+    }
+    data = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    return "shock:v1:" + sha256(data).hexdigest()[:8]
 
 
 @dataclass(frozen=True)
@@ -53,15 +93,18 @@ class Path:
     imputed: tuple[bool, ...]
     sign: int = -1
     supports: tuple[Edge, ...] = ()
+    adjustment: float = 1.0
+    driver: Path | None = None
 
     @property
     def magnitude(self) -> float:
-        return float(np.prod(self.weights))
+        driver = self.driver.magnitude if self.driver else 1.0
+        return float(np.prod(self.weights)) * self.adjustment * driver
 
     def prepend(self, entity: str, edge: Edge, weight: float, imputed: bool) -> Path:
         return Path(
             (entity, *self.nodes), (edge, *self.edges),
-            (weight, *self.weights), (imputed, *self.imputed), self.sign, self.supports,
+            (weight, *self.weights), (imputed, *self.imputed), self.sign, self.supports, self.adjustment, self.driver,
         )
 
 
@@ -131,10 +174,10 @@ def _first_order(shock, edges):
             covered[src].add("customer")
             if src == shock.node and shock.kind in ("demand_loss", "financial"):
                 imputed = edge.weight is None
-                weight = 0.10 if imputed else edge.weight
+                weight = IMPUTED_SUPPLIER if imputed else edge.weight
                 paths[dst, "supplier"].append(Path((dst, src), (edge,), (weight,), (imputed,)))
             if dst == shock.node and shock.kind in ("supply_disruption", "financial", "cost_shock"):
-                paths[src, "customer"].append(Path((src, dst), (edge,), (0.05,), (True,)))
+                paths[src, "customer"].append(Path((src, dst), (edge,), (IMPUTED_CUSTOMER,), (True,)))
 
     if shock.node_type == "company" and shock.kind == "financial":
         for edge in edges:
@@ -144,6 +187,39 @@ def _first_order(shock, edges):
                     Path((edge.src, edge.dst, shock.node), (edge, other), (1.0, 1.0), (False, False))
                 )
     return paths, covered
+
+
+def _add_geographic_fallback(paths, shock, edges, region_gdp, cutoff, day):
+    if region_gdp is None or shock.node_type != "country":
+        return
+    weights = region_gdp[region_gdp["country"] == shock.node].copy()
+    weights["known_at"] = pd.to_datetime(weights["known_at"], utc=True)
+    weights = weights[
+        (weights["known_at"] <= cutoff) & (weights["year"] == day.year - 1)
+        & weights["share"].between(0, 1)
+    ]
+    weights = _pit.latest_publication(weights, ["region"], cutoff)
+    if weights["region"].duplicated().any():
+        raise ValueError("ambiguous GDP share in the latest reviewed edition")
+    by_region = {row.region: row for row in weights.itertuples(index=False)}
+    fallback = defaultdict(list)
+    for edge in edges:
+        if edge.relation != "geo_exposure" or edge.weight is None or edge.dst not in by_region:
+            continue
+        if (edge.src, "geo") in paths:
+            continue
+        weight = by_region[edge.dst]
+        proof = Edge(shock.node, edge.dst, "region_gdp", float(weight.share),
+                     weight.known_at, 1.0, weight.source_doc, pd.Timestamp(year=weight.year, month=1, day=1))
+        fallback[edge.src].append((weight.share, Path(
+            (edge.src, edge.dst, shock.node), (edge,), (edge.weight,), (False,),
+            supports=(proof,), adjustment=float(weight.share),
+        )))
+    for entity, options in fallback.items():
+        # A higher GDP share identifies the finer nested region. Direct
+        # country exposure, when disclosed, already won above.
+        chosen = min(options, key=lambda option: (-option[0], option[1].nodes))
+        paths[entity, "geo"].append(chosen[1])
 
 
 def _add_chain(paths, shock, edges):
@@ -158,7 +234,7 @@ def _add_chain(paths, shock, edges):
             continue
         seed, target = (edge.src, edge.dst) if upstream else (edge.dst, edge.src)
         imputed = not upstream or edge.weight is None
-        weight = (0.10 if edge.weight is None else edge.weight) if upstream else 0.05
+        weight = (IMPUTED_SUPPLIER if edge.weight is None else edge.weight) if upstream else IMPUTED_CUSTOMER
         paths[target, "chain"].extend(
             path.prepend(target, edge, weight, imputed)
             for path in seeds[seed]
@@ -188,21 +264,65 @@ def _io_outputs(outputs, cutoff, period):
     }
 
 
-def _add_sector_io(paths, shock, edges, outputs, cutoff):
+def _sector_seed_paths(paths, shock, by_company, covered, revenues, cutoff, day):
+    if revenues is None:
+        return {}
+    rows = revenues.copy()
+    rows["known_at"] = pd.to_datetime(rows["known_at"], utc=True)
+    rows["period_end"] = pd.to_datetime(rows["period_end"])
+    rows = rows[rows["period_end"].between(day - pd.Timedelta(days=FRESHNESS_DAYS), day)]
+    rows = rows[rows["known_at"] <= cutoff]
+    latest = rows.groupby("entity_id")["period_end"].transform("max")
+    rows = _pit.latest_publication(rows[rows["period_end"] == latest], ["entity_id"], cutoff)
+    if rows["entity_id"].duplicated().any():
+        raise ValueError("ambiguous revenue observation in the latest reporting period")
+    principal = PRINCIPAL[shock.node_type]
+    by_sector = defaultdict(list)
+    for row in rows.itertuples(index=False):
+        company = row.entity_id
+        listing = by_company.get(company)
+        if (listing is None or not covered[company].intersection(principal)
+                or not np.isfinite(row.revenue) or row.revenue <= 0):
+            continue
+        amount = float(row.revenue)
+        evidence = Edge(company, company, "revenue", amount, row.known_at, 1.0, row.source_doc, row.period_end)
+        seeds = [path for channel in principal for path in paths.get((company, channel), ())]
+        by_sector[listing.dst].append((listing, evidence, seeds))
+    result = {}
+    for sector, members in by_sector.items():
+        denominator = sum(revenue.weight for _, revenue, _ in members)
+        result[sector] = [
+            (revenue.weight / denominator, path, (listing, revenue))
+            for listing, revenue, seeds in members
+            for path in seeds
+        ]
+    return result
+
+
+def _add_io(paths, shock, edges, covered, outputs, revenues, cutoff, day):
     upstream = shock.kind == "demand_loss"
-    if shock.node_type != "sector" or shock.kind == "financial":
+    if shock.kind == "financial":
         return
     inputs = [edge for edge in edges if edge.relation == "io_flow" and edge.weight]
     if not inputs:
         return
     output_by_sector = _io_outputs(outputs, cutoff, inputs[0].period) if upstream else {}
     by_sector = defaultdict(list)
+    industries = {node for edge in inputs for node in (edge.src, edge.dst)}
+    by_company = {}
     for edge in edges:
-        if edge.relation == "in_sector":
+        if edge.relation == "in_sector" and edge.dst in industries:
+            if edge.src in by_company:
+                raise ValueError("ambiguous BEA sector for a company")
+            by_company[edge.src] = edge
             by_sector[edge.dst].append(edge)
+    if shock.node_type == "sector":
+        signals = {shock.node: [(1.0, None, ())]}
+    else:
+        signals = _sector_seed_paths(paths, shock, by_company, covered, revenues, cutoff, day)
     for io in inputs:
         seed, target = (io.dst, io.src) if upstream else (io.src, io.dst)
-        if seed != shock.node or target == seed:
+        if target == seed or not signals.get(seed):
             continue
         weight = io.weight
         support = ()
@@ -214,10 +334,18 @@ def _add_sector_io(paths, shock, edges, outputs, cutoff):
                 continue
             weight *= support[0].weight / support[1].weight
         for listing in by_sector[target]:
-            paths[listing.src, "io"].append(Path(
-                (listing.src, target, seed), (listing, io), (1.0, weight),
-                (False, False), supports=support,
-            ))
+            for share, initial, origin in signals[seed]:
+                path = (listing.src, target, shock.node)
+                proof = (*support, *origin)
+                adjustment = share
+                if initial is not None:
+                    if listing.src in initial.nodes:
+                        continue
+                    proof += (*initial.edges, *initial.supports)
+                paths[listing.src, "io"].append(Path(
+                    path, (listing, io), (1.0, weight), (False, False),
+                    supports=proof, adjustment=adjustment, driver=initial,
+                ))
 
 
 def _add_comovement(paths, shock, edges, covered):
@@ -230,7 +358,7 @@ def _add_comovement(paths, shock, edges, covered):
     for target, pairs in neighbors.items():
         if target == shock.node or principal.intersection(covered[target]):
             continue
-        top = sorted(pairs, key=lambda pair: (-pair[1].weight, pair[0]))[:10]
+        top = sorted(pairs, key=lambda pair: (-pair[1].weight, pair[0]))[:OWNERSHIP_NEIGHBORS]
         total = sum(edge.weight for _, edge in top)
         for peer, edge in top:
             alternatives = [path for channel in principal
@@ -251,7 +379,7 @@ def _channel_scores(paths, values):
         total = sum(scores)
         if key[1] in ("chain", "io"):
             # Cap each contribution against the total before the cap, then damp.
-            total = 0.5 * sum(min(score, 0.60 * total) for score in scores)
+            total = DAMPING * sum(min(score, PATH_CAP * total) for score in scores)
         totals[key] = total
     return totals
 
@@ -280,6 +408,17 @@ def _rank(totals, coverage, entities):
     return rank, combined
 
 
+def _sample_path(path, accepted, multipliers):
+    value = path.adjustment
+    for edge, weight, imputed in zip(path.edges, path.weights, path.imputed):
+        if not accepted[edge]:
+            return 0.0
+        value *= weight * (multipliers[edge] if imputed else 1)
+    if path.driver:
+        value *= _sample_path(path.driver, accepted, multipliers)
+    return value
+
+
 def _bootstrap(paths, covered, scored, cutoff, draws, seed):
     if not scored:
         return {}
@@ -288,20 +427,14 @@ def _bootstrap(paths, covered, scored, cutoff, draws, seed):
     edges = sorted({edge for alternatives in paths.values() for path in alternatives for edge in path.edges},
                    key=lambda edge: (edge.src, edge.dst, edge.relation, edge.source_doc))
     for _ in range(draws):
-        ages = {edge: (cutoff - edge.known_at).total_seconds() / (365 * 86400) for edge in edges}
+        ages = {edge: (cutoff - edge.known_at).total_seconds() / (BOOTSTRAP_HALF_LIFE_DAYS * 86400) for edge in edges}
         accepted = {
             edge: rng.random() < edge.confidence * (2 ** -age if age > 1 else 1.0)
             for edge, age in ages.items()
         }
         multipliers = {edge: rng.uniform(0.5, 2) for edge in edges}
         values = {
-            key: [
-                float(np.prod([
-                    weight * accepted[edge] * (multipliers[edge] if imputed else 1)
-                    for edge, weight, imputed in zip(path.edges, path.weights, path.imputed)
-                ]))
-                for path in alternatives
-            ]
+            key: [_sample_path(path, accepted, multipliers) for path in alternatives]
             for key, alternatives in paths.items()
         }
         _, combined = _rank(_channel_scores(paths, values), covered, scored)
@@ -332,12 +465,16 @@ def _representative(alternatives):
     return min(alternatives, key=lambda path: (-path.magnitude, path.nodes), default=None)
 
 
-def score_shock(shock: Shock, edges: pd.DataFrame, universe, *, gross_output=None, draws=200, seed=29) -> pd.DataFrame:
+def score_shock(
+    shock: Shock, edges: pd.DataFrame, universe, *, gross_output=None, region_gdp=None, revenues=None,
+    draws=BOOTSTRAP_DRAWS, seed=BOOTSTRAP_SEED,
+) -> pd.DataFrame:
     """Score first-order routes and one supply-chain step in a dated universe.
 
-    Internal draft: IO supports sector shocks. Geographic fallback and
-    revenue-weighted non-sector IO seeds remain to be wired.
     The supplied universe must already be resolved at the requested date.
+    Non-sector IO uses disclosed direct exposures and dated issuer revenue.
+    ``region_gdp`` and ``revenues`` are optional dated inputs; a missing input
+    leaves that route unavailable.
     """
     if shock.node_type not in PRINCIPAL or shock.kind not in SHOCK_TYPES:
         raise ValueError("unsupported shock")
@@ -347,11 +484,12 @@ def score_shock(shock: Shock, edges: pd.DataFrame, universe, *, gross_output=Non
     event_day = _pit.world_dates([shock.event_date]).iloc[0]
     if day >= event_day:
         raise ValueError("as_of must be before the shock date")
-    companies = sorted(set(universe) - {shock.node})
+    companies = sorted(set(universe))
     selected = _usable_edges(edges, cutoff, day)
     paths, covered = _first_order(shock, selected)
+    _add_geographic_fallback(paths, shock, selected, region_gdp, cutoff, day)
     _add_chain(paths, shock, selected)
-    _add_sector_io(paths, shock, selected, gross_output, cutoff)
+    _add_io(paths, shock, selected, covered, gross_output, revenues, cutoff, day)
     _add_comovement(paths, shock, selected, covered)
     totals = _channel_scores(paths, {
         key: [path.magnitude for path in alternatives] for key, alternatives in paths.items()
@@ -375,8 +513,9 @@ def score_shock(shock: Shock, edges: pd.DataFrame, universe, *, gross_output=Non
             key = company, channel
             path = _representative(paths[key])
             result.append({
-                "entity_id": company, "channel": channel,
+                "entity_id": company, "channel": channel, "edge_family": FAMILY[channel],
                 "state": "exposed" if path else "not_exposed",
+                "order": 1 if channel in ("geo", "sector", "supplier", "customer") else 2,
                 "raw_score": totals.get(key, 0.0),
                 "channel_rank": ranks.get(key),
                 **_path_fields(path),
@@ -387,6 +526,44 @@ def score_shock(shock: Shock, edges: pd.DataFrame, universe, *, gross_output=Non
             "score": combined.get(company), "rank_p10": lower, "rank_p90": upper,
             "main_channel": main, **_path_fields(_representative(paths[company, main])),
         })
-    return pd.DataFrame(result).assign(
+    return pd.DataFrame(result, columns=OUTPUT_COLUMNS).assign(
         n_universe=len(companies), n_scored=len(scored), n_unknown=len(companies) - len(scored),
     )
+
+
+def build_shock_list(
+    shock: Shock, edges, universe, *, universe_name, reference_digests, run_at,
+    top_k, unknown_k, gross_output=None, region_gdp=None, revenues=None,
+):
+    """Build a unit list with full-universe ranks and separate unknown rows.
+
+    `universe` is an ordered sequence of entity IDs from the point-in-time
+    size ranking. `run_at` is a timezone-aware execution timestamp.
+    """
+    if universe_name not in {"liquid1000", "all"}:
+        raise ValueError("unsupported ranking universe")
+    if any(type(limit) is not int or limit < 0 for limit in (top_k, unknown_k)):
+        raise ValueError("list limits must be nonnegative integers")
+    run_at = pd.Timestamp(run_at)
+    cutoff, day = _pit.as_of_point(shock.as_of)
+    if pd.isna(run_at) or run_at.tzinfo is None or run_at < cutoff:
+        raise ValueError("run_at must be a timezone-aware timestamp at or after as_of")
+    ordered = list(dict.fromkeys(universe))
+    scores = score_shock(
+        shock, edges, ordered, gross_output=gross_output, region_gdp=region_gdp, revenues=revenues,
+    )
+    combined = scores[scores.channel == "combined"]
+    scored = combined[combined.state != "unknown"].sort_values(
+        ["score", "entity_id"], ascending=[False, True],
+    )
+    unknown = set(combined.loc[combined.state == "unknown", "entity_id"])
+    kept = list(scored.head(top_k).entity_id) + [entity for entity in ordered if entity in unknown][:unknown_k]
+    order = {entity: slot for slot, entity in enumerate(kept)}
+    output = scores[scores.entity_id.isin(kept)].copy()
+    output["_company_order"] = output.entity_id.map(order)
+    output = output.sort_values(["_company_order", "channel"]).drop(columns="_company_order")
+    return output.assign(
+        shock_node=shock.node, shock_node_type=shock.node_type, shock_type=shock.kind,
+        as_of=day.date(), universe=universe_name, known_at=run_at.tz_convert("UTC"),
+        method=method_id(reference_digests, top_k=top_k, unknown_k=unknown_k),
+    ).reset_index(drop=True)
