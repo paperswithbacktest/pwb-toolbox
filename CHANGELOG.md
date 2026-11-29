@@ -27,7 +27,7 @@ with 0.1.56.
   no variable any more: they run on the default engine.
 - Known gap, Tradewind only: the `execution` harness check stays `pass` on a strategy
   that calls `broker.set_coc(True)` (it reports `cheatOnClose: true` but counts no
-  same-bar fill); the NAV is the same as on backtrader. 31 catalogue strategies set
+  same-bar fill); the NAV is the same as on backtrader. 29 published catalogue strategies set
   cheat-on-close. `tests/test_harness_checks.py` marks the case `expectedFailure` on
   Tradewind.
 
