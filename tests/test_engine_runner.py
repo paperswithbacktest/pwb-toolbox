@@ -110,7 +110,7 @@ STRATEGY = textwrap.dedent(
 
 
 def _run(engine_name, script, extra_env=None):
-    env = {k: v for k, v in os.environ.items() if k != engine.ENV_VAR}
+    env = {k: v for k, v in os.environ.items() if k not in engine.ENV_VARS}
     env.update(TQDM_DISABLE="1", **(extra_env or {}))
     proc = subprocess.run(
         [sys.executable, "-m", "pwb_toolbox.engine", "--engine", engine_name, "--report", script],
@@ -182,7 +182,7 @@ class SameNavOnFloatPricesTest(SameNavToTheBitTest):
 
 
 def _subprocess(code, engine_name):
-    env = {k: v for k, v in os.environ.items() if k != engine.ENV_VAR}
+    env = {k: v for k, v in os.environ.items() if k not in engine.ENV_VARS}
     env[engine.ENV_VAR] = engine_name
     return subprocess.run(
         [sys.executable, "-c", code], env=env, capture_output=True, text=True, check=False

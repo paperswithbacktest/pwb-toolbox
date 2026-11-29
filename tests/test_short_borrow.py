@@ -28,6 +28,7 @@ import numpy as np
 from pwb_toolbox.backtesting import BaseStrategy
 from pwb_toolbox.backtesting import backtest_engine as be
 from pwb_toolbox.backtesting import checks
+from pwb_toolbox.backtesting import engine_name
 
 import _long_short_book as book
 import test_pit_hold_accounting as acc
@@ -42,6 +43,23 @@ def _hex(values):
     return [float(v).hex() for v in values]
 
 
+def _assert_reference(case, nav, key):
+    """The NAV against the stored reference, which backtrader wrote.
+
+    Bit for bit on backtrader. On Tradewind (the default since 0.1.56) within the
+    parity tolerance of tradewind spec/03, ``abs(a-b) <= 1e-9 * max(1, abs(b))``:
+    the book's marks land one ulp away on some bars (the marking residue spec/02
+    documents), which the campaign counts as identical-within-tolerance.
+    """
+    if engine_name() != "tradewind":
+        case.assertEqual(_hex(nav), REFERENCE[key])
+        return
+    ref = [float.fromhex(v) for v in REFERENCE[key]]
+    case.assertEqual(len(nav), len(ref))
+    worst = max(abs(float(a) - b) / max(1.0, abs(b)) for a, b in zip(nav, ref))
+    case.assertLessEqual(worst, 1e-9)
+
+
 def _quiet(fn, *args, **kwargs):
     with contextlib.redirect_stdout(io.StringIO()):
         return fn(*args, **kwargs)
@@ -50,20 +68,20 @@ def _quiet(fn, *args, **kwargs):
 class ZeroIsBitIdentical(unittest.TestCase):
     def test_plain_book_without_the_argument(self):
         strategy = _quiet(book.run_book)
-        self.assertEqual(_hex(book.nav(strategy)), REFERENCE["plain"])
+        _assert_reference(self, book.nav(strategy), "plain")
         self.assertEqual(strategy.borrow_cost, 0.0)
         self.assertFalse(strategy._pwb_borrow_added)
 
     def test_plain_book_at_zero(self):
         for bps in (0, 0.0):
             strategy = _quiet(book.run_book, short_borrow_bps=bps)
-            self.assertEqual(_hex(book.nav(strategy)), REFERENCE["plain"])
+            _assert_reference(self, book.nav(strategy), "plain")
             self.assertEqual(strategy.run_report["borrow"]["total"], 0.0)
 
     def test_environment_at_zero(self):
         with mock.patch.dict(os.environ, {"PWB_SHORT_BORROW_BPS": "0"}):
             strategy = _quiet(book.run_book)
-        self.assertEqual(_hex(book.nav(strategy)), REFERENCE["plain"])
+        _assert_reference(self, book.nav(strategy), "plain")
 
     def test_hold_book_short_outside_the_universe(self):
         case = type("Case", (acc._Base,), {"runTest": lambda self: None})()
@@ -73,7 +91,7 @@ class ZeroIsBitIdentical(unittest.TestCase):
                 with mock.patch.object(be, "run_strategy", _with(be.run_strategy, kwargs)):
                     strategy = _quiet(case._run, acc.ShortX)
                 self.assertTrue(strategy._pwb_ms_added)  # the marks went through the cash
-                self.assertEqual(_hex(book.nav(strategy)), REFERENCE["hold_short"])
+                _assert_reference(self, book.nav(strategy), "hold_short")
         finally:
             case.tearDown()
 

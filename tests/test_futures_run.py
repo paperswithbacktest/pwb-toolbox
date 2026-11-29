@@ -107,7 +107,7 @@ def _tradewind_has_cycles():
 
 @pytest.mark.skipif(not _tradewind_has_cycles(), reason="needs tradewind.futures with liquid cycles")
 def test_a_standard_card_trades_contracts_through_run_strategy():
-    env = dict(os.environ, PWB_BACKTEST_ENGINE="tradewind", PWB_CHECKS="0")
+    env = dict(os.environ, PWB_ENGINE="tradewind", PWB_BACKTEST_ENGINE="tradewind", PWB_CHECKS="0")
     out = subprocess.run([sys.executable, "-c", SCRIPT], capture_output=True, text=True, env=env, timeout=120)
     assert out.returncode == 0, out.stderr[-3000:]
     res = json.loads(out.stdout.strip().splitlines()[-1])
@@ -207,7 +207,7 @@ def test_a_root_held_in_two_ranks_at_once():
 
     if "rank" not in getattr(RollOnVolume, "__dataclass_fields__", {}):
         pytest.skip("needs tradewind.futures rank rules (spec/09 § 11)")
-    env = dict(os.environ, PWB_BACKTEST_ENGINE="tradewind", PWB_CHECKS="0")
+    env = dict(os.environ, PWB_ENGINE="tradewind", PWB_BACKTEST_ENGINE="tradewind", PWB_CHECKS="0")
     out = subprocess.run([sys.executable, "-c", RANKS_SCRIPT], capture_output=True, text=True, env=env,
                          timeout=120)
     assert out.returncode == 0, out.stderr[-3000:]

@@ -14,16 +14,17 @@ import unittest
 from pwb_toolbox import engine
 
 ENV = engine.ENV_VAR
+LEGACY = engine.LEGACY_ENV_VAR
 
 
 def _installed(name):
     return importlib.util.find_spec(name) is not None
 
 
-def _run(code, engine_name=None):
-    env = {k: v for k, v in os.environ.items() if k != ENV}
+def _run(code, engine_name=None, var=ENV):
+    env = {k: v for k, v in os.environ.items() if k not in engine.ENV_VARS}
     if engine_name is not None:
-        env[ENV] = engine_name
+        env[var] = engine_name
     proc = subprocess.run(
         [sys.executable, "-c", code], env=env, capture_output=True, text=True, check=False
     )
@@ -32,10 +33,12 @@ def _run(code, engine_name=None):
     return proc.stdout.strip()
 
 
+# The last two fields: what the name ``backtrader`` resolves to (the real package,
+# Tradewind through the alias, or nothing), and whether tradewind is imported.
 REPORT = (
     "import sys, pwb_toolbox.backtesting as b; "
     "print(b.engine_name(), b.bt.__name__, b.BaseStrategy.__mro__[1].__module__.split('.')[0], "
-    "'backtrader' in sys.modules, 'tradewind' in sys.modules)"
+    "getattr(sys.modules.get('backtrader'), '__name__', None), 'tradewind' in sys.modules)"
 )
 
 
@@ -46,20 +49,55 @@ class EngineSelectorTest(unittest.TestCase):
         self.assertEqual(engine._normalise(" Tradewind "), "tradewind")
         self.assertIn(engine.name(), engine.ENGINES)
 
+    @unittest.skipUnless(_installed("tradewind"), "tradewind not installed")
+    def test_default_is_tradewind_and_backtrader_is_its_alias(self):
+        # 0.1.56: Tradewind by default; the name backtrader resolves to it, the real
+        # package is never imported.
+        self.assertEqual(engine.DEFAULT, "tradewind")
+        self.assertEqual(_run(REPORT), "tradewind tradewind tradewind tradewind True")
+
     @unittest.skipUnless(_installed("backtrader"), "backtrader not installed")
-    def test_default_is_backtrader_and_tradewind_stays_unimported(self):
-        self.assertEqual(_run(REPORT), "backtrader backtrader backtrader True False")
+    def test_pwb_engine_backtrader_is_the_way_back(self):
+        self.assertEqual(
+            _run(REPORT, "backtrader"), "backtrader backtrader backtrader backtrader False"
+        )
+
+    @unittest.skipUnless(_installed("backtrader"), "backtrader not installed")
+    def test_legacy_variable_is_still_read(self):
+        self.assertEqual(
+            _run(REPORT, "backtrader", var=LEGACY),
+            "backtrader backtrader backtrader backtrader False",
+        )
+
+    @unittest.skipUnless(_installed("backtrader") and _installed("tradewind"), "both engines")
+    def test_pwb_engine_wins_over_the_legacy_variable(self):
+        env = {k: v for k, v in os.environ.items() if k not in engine.ENV_VARS}
+        env.update({ENV: "backtrader", LEGACY: "tradewind"})
+        proc = subprocess.run([sys.executable, "-c", REPORT], env=env, capture_output=True,
+                              text=True, check=False)
+        self.assertEqual(proc.stdout.strip(), "backtrader backtrader backtrader backtrader False",
+                         proc.stderr)
+
+    @unittest.skipUnless(_installed("backtrader") and _installed("tradewind"), "both engines")
+    def test_backtrader_imported_first_warns_instead_of_mixing_silently(self):
+        code = (
+            "import warnings; warnings.simplefilter('error', RuntimeWarning)\n"
+            "import backtrader\n"
+            "try:\n    import pwb_toolbox.backtesting\n"
+            "except RuntimeWarning as exc:\n    print('warned', 'PWB_ENGINE=backtrader' in str(exc))\n"
+        )
+        self.assertEqual(_run(code), "warned True")
 
     @unittest.skipUnless(_installed("tradewind"), "tradewind not installed")
     def test_environment_picks_tradewind_without_importing_backtrader(self):
         self.assertEqual(
-            _run(REPORT, "tradewind"), "tradewind tradewind tradewind False True"
+            _run(REPORT, "tradewind"), "tradewind tradewind tradewind tradewind True"
         )
 
-    @unittest.skipUnless(_installed("tradewind"), "tradewind not installed")
+    @unittest.skipUnless(_installed("backtrader"), "backtrader not installed")
     def test_select_before_import_wins_over_the_default(self):
-        code = "import pwb_toolbox.engine as e; e.select('tradewind'); " + REPORT
-        self.assertEqual(_run(code), "tradewind tradewind tradewind False True")
+        code = "import pwb_toolbox.engine as e; e.select('backtrader'); " + REPORT
+        self.assertEqual(_run(code), "backtrader backtrader backtrader backtrader False")
 
     @unittest.skipUnless(_installed("tradewind"), "tradewind not installed")
     def test_select_after_import_is_refused(self):
@@ -81,7 +119,8 @@ class EngineSelectorTest(unittest.TestCase):
     def test_unknown_engine_in_the_environment_is_an_error(self):
         proc = subprocess.run(
             [sys.executable, "-c", "import pwb_toolbox.backtesting"],
-            env={**os.environ, ENV: "zipline"}, capture_output=True, text=True, check=False,
+            env={**{k: v for k, v in os.environ.items() if k not in engine.ENV_VARS}, ENV: "zipline"},
+            capture_output=True, text=True, check=False,
         )
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("unknown backtest engine", proc.stderr)
