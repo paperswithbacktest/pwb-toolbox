@@ -3034,6 +3034,12 @@ from .futures import (  # noqa: E402,F401  (needs the loaders above)
     futures_specs,
     load_futures,
 )
+from .futures_chain import (  # noqa: E402,F401  (needs the loaders above)
+    costs_as_of,
+    load_futures_chain,
+    load_futures_contracts,
+    load_futures_costs,
+)
 from .french import (  # noqa: E402,F401  (Kenneth French's library, downloaded by the user)
     FRENCH_ALIASES,
     french_datasets,
