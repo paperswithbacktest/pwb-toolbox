@@ -490,7 +490,7 @@ def run_futures_strategy(indicator_cls, indicator_kwargs, strategy_cls, strategy
 
     if not is_tradewind():
         raise RuntimeError(
-            "futures= needs Tradewind (tradewind.futures): run with PWB_BACKTEST_ENGINE=tradewind "
+            "futures= needs Tradewind (tradewind.futures, the default engine): unset PWB_ENGINE=backtrader "
             "or pwb_toolbox.engine.select('tradewind') before importing pwb_toolbox.backtesting")
     options = _options(futures_options)
     parsed = _parse_futures(futures)
