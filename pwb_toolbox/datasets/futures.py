@@ -31,8 +31,8 @@ adjusted series: an adjusted level was never quoted, and every one before the
 latest roll moves when the next roll is added.
 
 Access is the same as ``load_dataset``: ``PWB_API_KEY`` or ``HF_ACCESS_TOKEN``.
-The Tradewind parts need a Tradewind with ``tradewind.futures`` (its ``main``
-after 0.0.2); the reads do not.
+The Tradewind parts need Tradewind 0.0.3 or later (``tradewind.futures``,
+extra ``pwb-toolbox[tradewind]``); the reads do not.
 """
 from __future__ import annotations
 
@@ -176,7 +176,7 @@ def _tradewind_futures():
     except ImportError as exc:  # tradewind missing, or a Tradewind without futures (<= 0.0.2)
         raise ImportError(
             "this needs tradewind.futures: install a Tradewind that has it "
-            "(pip install 'tradewind @ git+https://github.com/paperswithbacktest/tradewind')"
+            "(pip install 'tradewind>=0.0.3')"
         ) from exc
     return futures
 
