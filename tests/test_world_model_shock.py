@@ -1,7 +1,12 @@
 import pandas as pd
 import pytest
 
-from pwb_toolbox.world_model.propagate import Shock, score_shock
+from pwb_toolbox.world_model.propagate import (
+    Shock,
+    build_shock_list,
+    method_id,
+    score_shock,
+)
 
 
 def edge(src, dst, relation, *, weight=0.2, known_at="2024-04-05T14:00Z",
@@ -122,3 +127,67 @@ def test_sector_io_uses_dated_vintage_and_gross_output():
     assert "historical-table" in io.evidence
     assert out.loc[("producer", "combined"), "state"] == "exposed"
     assert ("company", "io") not in run(shock, rows, ["company", "producer"]).index
+
+
+def test_geography_fallback_prefers_direct_and_uses_only_dated_gdp():
+    shock = Shock("country", "country", "demand_loss", "2024-05-01", "2024-05-02")
+    rows = [
+        edge("direct", "country", "geo_exposure", weight=0.04),
+        edge("direct", "region", "geo_exposure", weight=0.6),
+        edge("fallback", "region", "geo_exposure", weight=0.5),
+        edge("fallback", "wide", "geo_exposure", weight=0.6),
+    ]
+    gdp = pd.DataFrame([
+        {"country": "country", "region": region, "year": 2023, "share": share,
+         "known_at": known, "source_doc": "gdp-vintage"}
+        for region, share, known in [("region", 0.2, "2024-02-01"),
+                                     ("wide", 0.1, "2024-02-01"),
+                                     ("wide", 0.5, "2024-05-03")]
+    ])
+    out = score_shock(shock, pd.DataFrame(rows), ["direct", "fallback"],
+                      region_gdp=gdp, draws=12).set_index(["entity_id", "channel"])
+    assert out.loc[("direct", "geo"), "raw_score"] == pytest.approx(0.04)
+    assert out.loc[("fallback", "geo"), "raw_score"] == pytest.approx(0.10)
+    assert "gdp-vintage" in out.loc[("fallback", "geo"), "evidence"]
+
+
+def test_contract_rows_are_trimmed_after_ranking_and_method_changes_with_reference():
+    shock = Shock("country", "country", "demand_loss", "2024-05-01", "2024-05-02")
+    refs = {"shock_aliases.tsv": "0" * 64, "region_membership.tsv": "1" * 64}
+    rows = [
+        edge("higher", "country", "geo_exposure", weight=0.5),
+        edge("lower", "country", "geo_exposure", weight=0.2),
+    ]
+    out = build_shock_list(shock, pd.DataFrame(rows),
+                           ["second", "higher", "first", "lower"], universe_name="liquid1000",
+                           reference_digests=refs, run_at="2024-05-02T07:15Z", top_k=1, unknown_k=1)
+    assert set(out.entity_id) == {"higher", "second"}
+    assert out.n_universe.eq(4).all() and out.n_scored.eq(2).all()
+    assert out.known_at.eq(pd.Timestamp("2024-05-02T07:15Z")).all()
+    frozen = method_id(refs, top_k=1, unknown_k=1)
+    assert out.method.eq(frozen).all()
+    assert method_id(dict(refs, **{"region_membership.tsv": "2" * 64}), top_k=1, unknown_k=1) != frozen
+
+
+def test_nonsector_io_uses_revenue_weighted_known_company_exposures():
+    rows = [
+        edge("a", "supplier-sector", "in_sector", valid_to=None),
+        edge("b", "supplier-sector", "in_sector", valid_to=None),
+        edge("unknown", "supplier-sector", "in_sector", valid_to=None),
+        edge("target", "buying-sector", "in_sector", valid_to=None),
+        edge("supplier-sector", "buying-sector", "io_flow", weight=0.2),
+        edge("a", "country", "geo_exposure", weight=0.5),
+        edge("b", "elsewhere", "geo_exposure", weight=0.1),
+    ]
+    revenue = pd.DataFrame([
+        {"entity_id": name, "period_end": "2023-12-31", "revenue": amount,
+         "known_at": known_at, "source_doc": "dated-revenue"}
+        for name, amount, known_at in [("a", 200, "2024-03-01"), ("b", 800, "2024-03-01"),
+                                       ("unknown", 400, "2024-03-01"), ("a", 400, "2024-06-01")]
+    ])
+    shock = Shock("country", "country", "supply_disruption", "2024-05-01", "2024-05-02")
+    out = score_shock(shock, pd.DataFrame(rows), ["a", "b", "target", "unknown"], revenues=revenue,
+                      draws=12).set_index(["entity_id", "channel"])
+    assert out.loc[("target", "io"), "raw_score"] == pytest.approx(0.5 * 200 / 1000 * 0.2 * 0.5 * 0.60)
+    assert "dated-revenue" in out.loc[("target", "io"), "evidence"]
+    assert out.loc[("target", "combined"), "state"] == "unknown"
