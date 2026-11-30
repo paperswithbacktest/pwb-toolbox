@@ -3,7 +3,24 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
-## 0.1.56 (unreleased)
+## 0.2.0 (unreleased): `pwb-toolbox` becomes `paperswithbacktest`, import `pwb`
+
+- The package is `pwb` (`pip install paperswithbacktest`); the code is the 0.1.56 code
+  under its new name (`git mv`, history kept). Engine, defaults and NAVs are unchanged:
+  Tradewind by default, `PWB_ENGINE=backtrader` to go back.
+- **Deprecation alias**: `pwb-toolbox` 0.2.0 (`compat/pwb-toolbox`, its own release, which
+  requires `paperswithbacktest>=0.2.0`) keeps `import pwb_toolbox` working. Every
+  `pwb_toolbox.<module>` is the very same module object as `pwb.<module>` (one
+  `BaseStrategy`, one engine choice, one cache); importing it warns once
+  (`DeprecationWarning`); `python -m pwb_toolbox.engine` still answers.
+- `pwb.backtesting.bt` is an import path with the engine's `feeds`, `indicators` and
+  `analyzers`: `from pwb.backtesting import bt`, `from pwb.backtesting.bt import
+  indicators as btind`. A strategy written that way names no engine and follows
+  `PWB_ENGINE` (the form the catalogue codemod writes, paperswithbacktest/tradewind#24).
+- Kept on purpose: the cache directory `~/.cache/pwb_toolbox/` (no re-download), the
+  `PWB_*` variables, the repository name.
+
+## 0.1.56
 
 **Tradewind is the default backtest engine.**
 

@@ -11,7 +11,7 @@ import unittest
 
 import pandas as pd
 
-from pwb_toolbox.world_model import WorldModel
+from pwb.world_model import WorldModel
 
 ROOT = os.path.expanduser(
     os.getenv("PWB_WORLD_MODEL_TEST_DIR", "~/dev/pwb/worldmodel-cache/out")

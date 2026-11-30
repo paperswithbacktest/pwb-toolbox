@@ -5,8 +5,8 @@ import io
 import unittest
 from pathlib import Path
 
-import pwb_toolbox.docs as docs
-from pwb_toolbox.docs.__main__ import main
+import pwb.docs as docs
+from pwb.docs.__main__ import main
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -17,7 +17,7 @@ class Shipped(unittest.TestCase):
         for name in docs.pages():
             self.assertEqual(
                 docs.read(name), (ROOT / "docs" / f"{name}.md").read_text(encoding="utf-8"),
-                f"pwb_toolbox/docs/{name}.md differs from docs/{name}.md: copy it over",
+                f"pwb/docs/{name}.md differs from docs/{name}.md: copy it over",
             )
 
     def test_command_prints_the_page(self):

@@ -6,7 +6,7 @@
 ```python
 from pathlib import Path
 import pandas as pd
-from pwb_toolbox import execution as pwb_exec
+from pwb import execution as pwb_exec
 
 STRATEGIES = {"my_strategy": {"path": "my_package.my_strategy", "weight": 1.0}}
 logs_dir = Path("logs")
@@ -58,7 +58,7 @@ ibc.disconnect()
 ```python
 from pathlib import Path
 import pandas as pd
-from pwb_toolbox import execution as pwb_exec
+from pwb import execution as pwb_exec
 
 STRATEGIES = {"my_strategy": {"path": "my_package.my_strategy", "weight": 1.0}}
 logs_dir = Path("logs")
@@ -110,7 +110,7 @@ cc.disconnect()
 
 ## Optimal Limit Order
 
-The module `pwb_toolbox.execution.optimal_limit_order` implements the optimal
+The module `pwb.execution.optimal_limit_order` implements the optimal
 limit‑order placement framework described in [Optimal Portfolio Liquidation with Limit Orders](https://arxiv.org/abs/1106.3279) by Guéant, Lehalle, and Tapia.
 
 

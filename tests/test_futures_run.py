@@ -1,7 +1,7 @@
 """``run_strategy(..., futures=[...])``: a card in the standard shape trading gold contracts.
 
 Synthetic Futures-Daily-Price tables and cost table, no download. Run in a subprocess on
-Tradewind (the engine is bound when ``pwb_toolbox.backtesting`` is imported). Skipped
+Tradewind (the engine is bound when ``pwb.backtesting`` is imported). Skipped
 unless ``tradewind.futures`` with liquid cycles is importable.
 """
 
@@ -17,9 +17,9 @@ SCRIPT = r"""
 import json
 import numpy as np
 import pandas as pd
-import pwb_toolbox.backtesting as pwb_bt
-from pwb_toolbox.backtesting import commission as cm
-from pwb_toolbox.datasets import futures as fds
+import pwb.backtesting as pwb_bt
+from pwb.backtesting import commission as cm
+from pwb.datasets import futures as fds
 
 # Gold: February and April are in the cycle (G J M Q V Z), March is a serial month that
 # trades more than February from the start -- a roll on every listed month would hold it.
@@ -132,9 +132,9 @@ def test_a_standard_card_trades_contracts_through_run_strategy():
 RANKS_SCRIPT = r"""
 import json
 import pandas as pd
-import pwb_toolbox.backtesting as pwb_bt
-from pwb_toolbox.backtesting import commission as cm
-from pwb_toolbox.datasets import futures as fds
+import pwb.backtesting as pwb_bt
+from pwb.backtesting import commission as cm
+from pwb.datasets import futures as fds
 
 # Crude: a contract every month (CL rolls through every month); the front trades most, so
 # the rule rolls a rank five days before its last trading date

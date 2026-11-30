@@ -24,7 +24,7 @@ import numpy as np
 import pandas as pd
 import requests
 
-from pwb_toolbox.datasets import french
+from pwb.datasets import french
 
 FIXTURES = Path(__file__).resolve().parent / "data" / "french"
 

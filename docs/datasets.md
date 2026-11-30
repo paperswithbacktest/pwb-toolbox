@@ -24,7 +24,7 @@
 Load daily stock price data for specific symbols using the load_dataset function. The first call retrieves data for Apple and Microsoft. The second call retrieves the same stocks but without price adjustments (`adjust=False`). The third call loads daily price data for the S&P 500 index:
 
 ```python
-import pwb_toolbox.datasets as pwb_ds
+import pwb.datasets as pwb_ds
 
 df = pwb_ds.load_dataset(
     "Stocks-Daily-Price",
@@ -46,7 +46,7 @@ df = pwb_ds.load_dataset(
 The `extend=True` argument instructs the function to return an extended historical data using indices, commodities, and bonds data.
 
 ```python
-import pwb_toolbox.datasets as pwb_ds
+import pwb.datasets as pwb_ds
 
 df = pwb_ds.load_dataset(
     "ETFs-Daily-Price",
@@ -58,7 +58,7 @@ df = pwb_ds.load_dataset(
 The argument `rate_to_price=False` specifies that bond yield rates should not be converted to price values in the returned data:
 
 ```python
-import pwb_toolbox.datasets as pwb_ds
+import pwb.datasets as pwb_ds
 
 df = pwb_ds.load_dataset(
     "Bonds-Daily-Price",
@@ -70,7 +70,7 @@ df = pwb_ds.load_dataset(
 The argument `to_usd=False` indicates that the data should not be converted to U.S. dollars, implying that it might be available in another currency.
 
 ```python
-import pwb_toolbox.datasets as pwb_ds
+import pwb.datasets as pwb_ds
 
 df = pwb_ds.load_dataset(
     "Indices-Daily-Price",
@@ -87,7 +87,7 @@ inverts it when the other spelling was asked for (`open`, `close` → `1/x`,
 `high` → `1/low`, `low` → `1/high`, volume unchanged).
 
 ```python
-import pwb_toolbox.datasets as pwb_ds
+import pwb.datasets as pwb_ds
 
 # Default to_usd=True: every pair comes back as dollars per unit of the other
 # currency, named XXXUSD, whichever spelling was asked for.
@@ -108,7 +108,7 @@ bounded to the matching rows, but every month is still downloaded. Pass a
 window and the columns you use:
 
 ```python
-import pwb_toolbox.datasets as pwb_ds
+import pwb.datasets as pwb_ds
 
 bars = pwb_ds.load_dataset(
     "Stocks-1Min-Price",
@@ -146,7 +146,7 @@ about to download every month.
 `Options-Daily-Price` holds every US-listed option contract that traded since June 2014, one row per contract and session (about 560 million rows, ~20 GB). It is not loaded with `load_dataset`, which downloads every shard before filtering and refuses this dataset. Use `load_option_chain`, which downloads only what it is asked for:
 
 ```python
-from pwb_toolbox.datasets import load_option_chain
+from pwb.datasets import load_option_chain
 
 chain = load_option_chain(
     ["SPY"], "2024-01-01", "2024-03-31",
@@ -171,7 +171,7 @@ The loader does not answer an empty frame for a reason it could name:
 `Futures-Daily-Price` holds every outright contract of CME, CBOT, NYMEX and COMEX since April 2017: one row per contract and session with its terms (`daily`), one row per contract (`contracts`), and continuous series of rank 1 to 6 per root rolled on volume (`continuous`). The layout is Tradewind's `tradewind.futures.future_table`, so a backtest holds real contracts and rolls them with real orders.
 
 ```python
-from pwb_toolbox.datasets import add_futures, load_futures
+from pwb.datasets import add_futures, load_futures
 
 daily = load_futures("CL", start="2020-01-01")                        # one row per CL contract and session
 terms = load_futures(["CL", "GC"], kind="contracts")                  # last trade date, multiplier, tick, currency
@@ -190,7 +190,7 @@ curve = load_futures("CL", kind="continuous", rank=[1, 2])            # raw and 
 ```python
 import tradewind as tw
 from tradewind.futures import Roller, RollOnVolume
-from pwb_toolbox.datasets import add_futures
+from pwb.datasets import add_futures
 
 class Long(tw.Strategy):
     params = (("chain", None),)
@@ -215,7 +215,7 @@ engine.run()
 The Fama-French factors, the momentum and reversal factors, the industry portfolios and the sorted portfolios of [Kenneth R. French's Data Library](https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/data_library.html) are loaded on the fly from the author's site. **They are not on the Hub and not behind the PWB API**: the library grants no redistribution right, so the zip is downloaded on your machine and kept in a local cache. Cite the library in anything you build on it.
 
 ```python
-from pwb_toolbox.datasets import load_french, load_french_blocks, french_datasets
+from pwb.datasets import load_french, load_french_blocks, french_datasets
 
 ff5 = load_french("ff5")                                  # monthly, decimal returns
 mom = load_french("mom", frequency="daily")
