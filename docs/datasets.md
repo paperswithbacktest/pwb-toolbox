@@ -210,6 +210,21 @@ engine.run()
 
 `add_futures` loads the `daily` rows of the roots, builds a `FutureSpec` per root from the terms (`futures_specs`: multiplier, tick, currency; margins and commission are yours to give, the dataset has none) and calls `tradewind.futures.add_futures`: one feed per contract, the expiries (`at_expiry="raise"` stops a run that holds a contract past its last trade date; `"close"` closes it), the margin model, and the chain each `Roller` rolls on. A settlement flagged `settlement_suspect` (another session's settlement, stamped a day early: `CLK20` reads -37.63 on 17 April 2020) is dropped, so that session settles on its traded close. Only the contracts the rolled series hold at `ranks=(1, 2)` (default) are added, each with all its sessions (`contract_symbols`); `ranks=None` adds every listed month. A strategy in the usual card shape trades futures through `run_strategy(..., futures=[...])` (see the backtesting page). `tradewind.futures` is on Tradewind's `main` after 0.0.2; the reads (`daily`, `contracts`, `continuous`) need no Tradewind.
 
+### Chains, listed contracts and costs, point in time: `load_futures_chain`, `load_futures_contracts`
+
+```python
+from pwb_toolbox.datasets import load_futures_chain, load_futures_contracts, load_futures_costs
+
+chain = load_futures_chain("CL", "2020-01-01", "2024-12-31", ranks=(1, 2), roll_rule="volume", adjustment="none")
+listed = load_futures_contracts("ES", as_of="2023-06-30")       # contracts whose first trade date is reached
+costs = load_futures_costs("rank")                              # a yearly cost table, available_from as a date
+```
+
+- `load_futures_chain` rebuilds each rank with a Tradewind rule (`"volume"`: `RollOnVolume()`, `"date"`: `RollOnDate()`, or a rule instance), decided at the previous close among the contracts already listed. Rank 2 is the next contract of the root's liquid cycle and rolls on the same bar as rank 1. One row per date, root and rank: `symbol`, `last_trade_date`, `rolled`, `open/high/low/close` (adjusted when `adjustment` is `"ratio"` or `"difference"`), `volume`, `adjustment`, `price` (raw settlement), `multiplier`, `maturity_rank` (rank among the root's contracts printing that session, serial months counted).
+- Costs per contract and session (`costs=`): `"rank"` (default) reads `Futures-Yearly-MaturityRankCostParams` at the contract's maturity rank, `"contract"` the contract's own row of `Futures-Yearly-TransactionCostParams`, `"front"` `Futures-Yearly-FrontMonthCostParams`; a missing row falls back to the next table. Columns `half_spread_bps`, `cost_basis`, `cost_year`, `cost_per_contract` (half the spread x price x multiplier, per contract and side). **A row is used only from its `available_from` date**: a 2023 session pays 2022 figures at best (`costs_as_of`). `spread=` picks the measure (`"spread_bps"`, `"spread_rth_bps"`, `"spread_med_bps"`, `"eff_spread_bps"`).
+- `load_futures_contracts` drops `first_session`, `last_session`, `n_sessions` and `total_volume`, known only once the contract stops trading (`realised=True` keeps them).
+- `dataset=` (or `PWB_FUTURES_DATASET`) reads another dataset with the same `daily` and `contracts` tables through the loader of `load_dataset`.
+
 ## Kenneth French's Data Library: `load_french`
 
 The Fama-French factors, the momentum and reversal factors, the industry portfolios and the sorted portfolios of [Kenneth R. French's Data Library](https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/data_library.html) are loaded on the fly from the author's site. **They are not on the Hub and not behind the PWB API**: the library grants no redistribution right, so the zip is downloaded on your machine and kept in a local cache. Cite the library in anything you build on it.
