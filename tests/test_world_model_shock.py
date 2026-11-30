@@ -191,3 +191,33 @@ def test_nonsector_io_uses_revenue_weighted_known_company_exposures():
     assert out.loc[("target", "io"), "raw_score"] == pytest.approx(0.5 * 200 / 1000 * 0.2 * 0.5 * 0.60)
     assert "dated-revenue" in out.loc[("target", "io"), "evidence"]
     assert out.loc[("target", "combined"), "state"] == "unknown"
+
+
+def test_io_includes_upstream_imputation_and_confidence_in_evidence():
+    rows = [
+        edge("buyer", "supplier", "customer_of", weight=None),
+        edge("supplier", "supplying-sector", "in_sector", valid_to=None),
+        edge("other", "upstream-sector", "in_sector", valid_to=None),
+        edge("upstream-sector", "supplying-sector", "io_flow",
+             weight=0.2, known_at="2024-04-05T14:00Z"),
+    ]
+    rows[0]["confidence"] = 0.4
+    rows[0]["source_doc"] = "transaction-source"
+    amounts = pd.DataFrame([
+        {"entity_id": sector, "period": "2023-01-01", "gross_output": value,
+         "known_at": "2024-04-05T14:00Z", "source_doc": "bea-output"}
+        for sector, value in [("upstream-sector", 100), ("supplying-sector", 200)]
+    ])
+    revenues = pd.DataFrame([
+        {"entity_id": "supplier", "period_end": "2023-12-31", "revenue": 1000,
+         "known_at": "2024-04-10T12:00Z", "source_doc": "annual-result"},
+    ])
+    shock = Shock("buyer", "company", "demand_loss", "2024-05-01", "2024-05-02")
+    result = score_shock(shock, pd.DataFrame(rows), ["supplier", "other"], gross_output=amounts,
+                         revenues=revenues, draws=12).set_index(["entity_id", "channel"])
+    row = result.loc[("other", "io")]
+    assert row.weight_imputed
+    assert row.confidence == pytest.approx(0.4)
+    assert row.evidence.count("transaction-source") == 1
+    assert row.evidence.count("bea-output") == 1
+    assert row.evidence_known_at == pd.Timestamp("2024-04-10T12:00Z")

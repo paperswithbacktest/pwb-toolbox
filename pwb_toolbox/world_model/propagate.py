@@ -101,6 +101,15 @@ class Path:
         driver = self.driver.magnitude if self.driver else 1.0
         return float(np.prod(self.weights)) * self.adjustment * driver
 
+    @property
+    def weighted_edges(self) -> tuple[Edge, ...]:
+        driver = self.driver.weighted_edges if self.driver else ()
+        return tuple(dict.fromkeys((*self.edges, *driver)))
+
+    @property
+    def uses_imputation(self) -> bool:
+        return any(self.imputed) or (self.driver is not None and self.driver.uses_imputation)
+
     def prepend(self, entity: str, edge: Edge, weight: float, imputed: bool) -> Path:
         return Path(
             (entity, *self.nodes), (edge, *self.edges),
@@ -424,10 +433,15 @@ def _bootstrap(paths, covered, scored, cutoff, draws, seed):
         return {}
     rng = np.random.default_rng(seed)
     observations = defaultdict(list)
-    edges = sorted({edge for alternatives in paths.values() for path in alternatives for edge in path.edges},
-                   key=lambda edge: (edge.src, edge.dst, edge.relation, edge.source_doc))
+    edges = sorted(
+        {edge for alternatives in paths.values() for path in alternatives for edge in path.weighted_edges},
+        key=lambda edge: (edge.src, edge.dst, edge.relation, edge.known_at, edge.source_doc),
+    )
+    ages = {
+        edge: (cutoff - edge.known_at).total_seconds() / (BOOTSTRAP_HALF_LIFE_DAYS * 86400)
+        for edge in edges
+    }
     for _ in range(draws):
-        ages = {edge: (cutoff - edge.known_at).total_seconds() / (BOOTSTRAP_HALF_LIFE_DAYS * 86400) for edge in edges}
         accepted = {
             edge: rng.random() < edge.confidence * (2 ** -age if age > 1 else 1.0)
             for edge, age in ages.items()
@@ -448,16 +462,16 @@ def _bootstrap(paths, covered, scored, cutoff, draws, seed):
 def _path_fields(path):
     if path is None:
         return {}
-    evidence = (*path.edges, *path.supports)
+    evidence = tuple(dict.fromkeys((*path.weighted_edges, *path.supports)))
     return {
         "sign": path.sign,
         "path": ">".join(path.nodes),
         "path_relations": ">".join(edge.relation for edge in path.edges),
         "order": len(path.edges),
-        "evidence": ";".join(edge.source_doc for edge in evidence)[:300],
+        "evidence": ";".join(dict.fromkeys(edge.source_doc for edge in evidence))[:300],
         "evidence_known_at": max(edge.known_at for edge in evidence),
-        "confidence": float(np.prod([edge.confidence for edge in path.edges])),
-        "weight_imputed": any(path.imputed),
+        "confidence": float(np.prod([edge.confidence for edge in path.weighted_edges])),
+        "weight_imputed": path.uses_imputation,
     }
 
 
