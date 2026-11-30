@@ -22,6 +22,7 @@ CHANNEL_WEIGHT = {
     "geo": 1, "sector": 1, "supplier": 1, "customer": 1,
     "io": 0.5, "chain": 0.5, "comovement": 0.25,
 }
+FIRST_ORDER_CHANNELS = frozenset({"geo", "sector", "supplier", "customer"})
 SHOCK_TYPES = {"demand_loss", "supply_disruption", "financial", "cost_shock"}
 FRESHNESS_DAYS = 550
 IMPUTED_SUPPLIER = 0.10
@@ -59,7 +60,8 @@ def method_id(reference_digests, *, top_k, unknown_k):
         "top_k": top_k, "unknown_k": unknown_k, "draws": BOOTSTRAP_DRAWS,
         "seed": BOOTSTRAP_SEED, "half_life_days": BOOTSTRAP_HALF_LIFE_DAYS,
         "neighbors": OWNERSHIP_NEIGHBORS, "io_reading": "strict",
-        "edge_selection": "period_then_publication", "tables": reference_digests,
+        "edge_selection": "period_then_publication", "as_of": "new_york_close_of_day",
+        "tables": reference_digests,
     }
     data = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
     return "shock:v1:" + sha256(data).hexdigest()[:8]
@@ -496,7 +498,8 @@ def score_shock(
         raise ValueError("unsupported shock")
     if not isinstance(draws, int) or draws < 1:
         raise ValueError("draws must be a positive integer")
-    cutoff, day = _pit.as_of_point(shock.as_of)
+    day = _pit.world_dates([shock.as_of]).iloc[0]
+    cutoff, _ = _pit.as_of_point(day)
     event_day = _pit.world_dates([shock.event_date]).iloc[0]
     if day >= event_day:
         raise ValueError("as_of must be before the shock date")
@@ -531,14 +534,15 @@ def score_shock(
             result.append({
                 "entity_id": company, "channel": channel, "edge_family": FAMILY[channel],
                 "state": "exposed" if path else "not_exposed",
-                "order": 1 if channel in ("geo", "sector", "supplier", "customer") else 2,
+                "order": 1 if channel in FIRST_ORDER_CHANNELS else 2,
                 "raw_score": totals.get(key, 0.0),
                 "channel_rank": ranks.get(key),
                 **_path_fields(path),
             })
         lower, upper = bands.get(company, (None, None))
+        main_order = None if main is None else (1 if main in FIRST_ORDER_CHANNELS else 2)
         result.append({
-            "entity_id": company, "channel": "combined", "state": state,
+            "entity_id": company, "channel": "combined", "order": main_order, "state": state,
             "score": combined.get(company), "rank_p10": lower, "rank_p90": upper,
             "main_channel": main, **_path_fields(_representative(paths[company, main])),
         })
@@ -561,7 +565,8 @@ def build_shock_list(
     if any(type(limit) is not int or limit < 0 for limit in (top_k, unknown_k)):
         raise ValueError("list limits must be nonnegative integers")
     run_at = pd.Timestamp(run_at)
-    cutoff, day = _pit.as_of_point(shock.as_of)
+    day = _pit.world_dates([shock.as_of]).iloc[0]
+    cutoff, _ = _pit.as_of_point(day)
     if pd.isna(run_at) or run_at.tzinfo is None or run_at < cutoff:
         raise ValueError("run_at must be a timezone-aware timestamp at or after as_of")
     ordered = list(dict.fromkeys(universe))

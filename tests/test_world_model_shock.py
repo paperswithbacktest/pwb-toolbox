@@ -247,3 +247,24 @@ def test_future_sector_interval_does_not_resurrect_replaced_publication():
     out = run(shock, rows, ["company"])
     assert ("company", "sector") not in out.index
     assert out.loc[("company", "combined"), "state"] == "unknown"
+
+
+def test_shock_list_uses_full_new_york_day_and_main_channel_order():
+    shock = Shock("country", "country", "demand_loss", "2024-05-01T12:00-04:00", "2024-05-02")
+    rows = [
+        edge("company", "country", "geo_exposure", known_at="2024-05-02T03:00Z"),
+        edge("elsewhere", "other", "geo_exposure"),
+    ]
+    refs = {"shock_aliases.tsv": "0" * 64, "region_membership.tsv": "1" * 64}
+    out = build_shock_list(shock, pd.DataFrame(rows), ["company", "elsewhere"],
+                           universe_name="all", reference_digests=refs,
+                           run_at="2024-05-02T04:15Z", top_k=2, unknown_k=0)
+    combined = out[out.channel == "combined"].set_index("entity_id")
+    assert combined.loc["company", "state"] == "exposed"
+    assert combined.loc["elsewhere", "state"] == "not_exposed"
+    assert combined.loc["elsewhere", "main_channel"] == "geo"
+    assert combined.loc["elsewhere", "order"] == 1
+    assert pd.isna(combined.loc["elsewhere", "evidence_known_at"])
+    with pytest.raises(ValueError, match="timestamp at or after as_of"):
+        build_shock_list(shock, pd.DataFrame(rows), ["company"], universe_name="all",
+                         reference_digests=refs, run_at="2024-05-01T18:00Z", top_k=1, unknown_k=0)
