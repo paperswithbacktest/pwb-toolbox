@@ -378,6 +378,54 @@ exceeds the price. A year the table has not measured takes the nearest measured 
 and says so (`source="extrapolated"`). The table is read once per process; there is no
 estimate to fall back to, so an unreachable table raises rather than trading for free.
 
+### Futures contracts
+
+`run_strategy(..., futures=["GC", "BZ"])` trades real contracts of `Futures-Daily-Price`
+(on Tradewind: `PWB_BACKTEST_ENGINE=tradewind`), and the card keeps its usual shape:
+
+```python
+class EmaCrossover(pwb_bt.BaseStrategy):
+    params = (("indicator_cls", None), ("indicator_kwargs", {}))
+
+    def __init__(self):
+        super().__init__()
+        self.cross = {d._name: bt.indicators.EMA(d.close, period=20) - bt.indicators.EMA(d.close, period=50)
+                      for d in self.datas}
+
+    def next(self):
+        super().next()
+        for d in self.datas:
+            self.order_target_percent(d, 0.45 if self.cross[d._name][0] > 0 else 0.0)
+
+strategy = pwb_bt.run_strategy(None, {}, EmaCrossover, {}, symbols=[], start_date="1990-01-01",
+                               cash=10_000_000, futures=["GC", "BZ"])
+```
+
+Each root is **one feed named after it**: the ratio-adjusted series of the contract the
+roll rule holds, for signals (it was never quoted: it is never traded). An order on that
+feed -- `order_target_percent`, `order_target_value`, `order_target_size`, `buy`, `sell`,
+`close` -- becomes a number of whole contracts (the notional `price x multiplier` of the
+contract held, to the nearest contract), held by a `tradewind.futures.Roller`: rolled on
+volume through the root's liquid cycle (gold: February, April, June, August, October,
+December; `tradewind.futures.LIQUID_CYCLES`), each roll two orders. Every futures fill
+pays the front-month half-spread of the root and of the bar's year
+(`Futures-Yearly-FrontMonthCostParams`, nearest year when one is missing, the floor for a
+root the table lacks). `self.getposition(feed).size` is the number of contracts held.
+The contracts are those the rolled series hold at ranks 1 and 2 (`add_futures(...,
+ranks=(1, 2))`), hidden from `self.datas`; other `symbols` trade as usual from the first
+futures session (April 2017). `futures_options` sets `roll` (`"volume"`, `"date"` or a
+rule), `days_before`, `cycle`, `ranks`, `adjust`, `at_expiry` (`"raise"`: a contract
+held past its last trading date stops the run), `margins`, `end`. This path does not run
+the funding re-runs nor the point-in-time guards. The strategy returned carries
+`rollers`, `futures_fees`, `roll_fees`, `forced_closes` and `run_report["futures"]`.
+
+A root named `{"root": "CL", "ranks": (1, 2)}` is held in each rank at once: feed `"CL"`
+for the first month, `"CL_2"` for the second (the same roll rule at rank 2,
+`tradewind.futures.RollOnVolume(rank=2)`), each traded and sized on its own contract, both
+rolled by one `Roller` with a leg per rank (orders netted per contract). For calendar
+spreads and gradual rolls; needs Tradewind with rank rules (spec/09 § 11).
+
+
 ## List of strategies
 
 Samples of Papers With Backtest strategies:

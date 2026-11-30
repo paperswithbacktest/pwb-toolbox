@@ -3027,6 +3027,13 @@ def get_pricing(
 
 
 from .options import OPTIONS_DAILY_DATASET, load_option_chain  # noqa: E402  (needs _hub_snapshot above)
+from .futures import (  # noqa: E402,F401  (needs the loaders above)
+    FUTURES_DAILY_DATASET,
+    add_futures,
+    contract_symbols,
+    futures_specs,
+    load_futures,
+)
 from .french import (  # noqa: E402,F401  (Kenneth French's library, downloaded by the user)
     FRENCH_ALIASES,
     french_datasets,

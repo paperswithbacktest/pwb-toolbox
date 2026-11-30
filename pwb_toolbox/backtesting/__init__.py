@@ -50,6 +50,7 @@ from .backtest_engine import (
     MARGIN_TOLERANCE,
     DEBIT_TOLERANCE,
 )
+from .futures_run import futures_signal_closes
 from .optimization_engine import optimize_strategy_ga
 from .indicators import CrossSectionalQuantileSignal, SigmoidLongCompositeIndicator
 from .portfolio import run_portfolio, generate_reports
