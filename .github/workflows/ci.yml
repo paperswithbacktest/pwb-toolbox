@@ -17,7 +17,7 @@ jobs:
         python-version: ["3.10", "3.12"]
     env:
       TQDM_DISABLE: "1"
-      TRADEWIND_REF: a77fde8a920cbab23527bd88f756d5894de23518
+      TRADEWIND_REF: v0.0.4
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
