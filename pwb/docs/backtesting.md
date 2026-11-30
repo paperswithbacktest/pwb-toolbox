@@ -425,6 +425,32 @@ for the first month, `"CL_2"` for the second (the same roll rule at rank 2,
 rolled by one `Roller` with a leg per rank (orders netted per contract). For calendar
 spreads and gradual rolls; needs Tradewind with rank rules (spec/09 § 11).
 
+#### Chains, listed contracts and costs, point in time
+
+For research outside `run_strategy`, `pwb.datasets` rebuilds what a strategy
+could know on each session:
+
+```python
+from pwb.datasets import load_futures_chain, load_futures_contracts
+
+chain = load_futures_chain("CL", "2020-01-01", "2024-12-31", ranks=(1, 2),
+                           roll_rule="volume", adjustment="none")
+listed = load_futures_contracts("ES", as_of="2023-06-30")
+```
+
+`load_futures_chain` gives one row per date and rank: the contract held (rolled by the
+same Tradewind rule a `Roller` trades, decided at the previous close, among contracts
+already listed), its prices (`adjustment="ratio"` or `"difference"` for signals; the raw
+settlement stays in `price`), its maturity rank on the session and its cost:
+`half_spread_bps` and `cost_per_contract` (currency per contract and side) from
+`Futures-Yearly-MaturityRankCostParams` (`costs="rank"`, default), the contract's own row
+of `Futures-Yearly-TransactionCostParams` (`costs="contract"`) or
+`Futures-Yearly-FrontMonthCostParams` (`costs="front"`), a missing row falling back to the
+next of these. A cost row is used only from its `available_from` date: a 2023 session pays
+the 2022 figures at best. `load_futures_contracts` lists the contracts whose first trade
+date is reached at `as_of`, without the columns only known afterwards (`last_session`,
+`n_sessions`, `total_volume`; `realised=True` keeps them).
+
 
 ## List of strategies
 

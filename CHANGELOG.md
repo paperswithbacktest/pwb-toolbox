@@ -5,8 +5,8 @@ with 0.1.56.
 
 ## 0.2.0 (unreleased): `pwb-toolbox` becomes `paperswithbacktest`, import `pwb`
 
-- The package is `pwb` (`pip install paperswithbacktest`); the code is the 0.1.56 code
-  under its new name (`git mv`, history kept). Engine, defaults and NAVs are unchanged:
+- The package is `pwb` (`pip install paperswithbacktest`); the code is the 0.1.57 code
+  (futures chains, `tradewind>=0.0.4`) under its new name (`git mv`, history kept). Engine, defaults and NAVs are unchanged:
   Tradewind by default, `PWB_ENGINE=backtrader` to go back.
 - **Deprecation alias**: `pwb-toolbox` 0.2.0 (`compat/pwb-toolbox`, its own release, which
   requires `paperswithbacktest>=0.2.0`) keeps `import pwb_toolbox` working. Every
@@ -20,7 +20,31 @@ with 0.1.56.
 - Kept on purpose: the cache directory `~/.cache/pwb_toolbox/` (no re-download), the
   `PWB_*` variables, the repository name.
 
-## 0.1.56
+## 0.1.57 (30 Nov 2026)
+
+**Futures chains, listed contracts and a cost per contract, point in time.** Requires
+`tradewind>=0.0.4` (its `RollOnVolume` steps on volume only from the nearest contract, the rule
+`load_futures_chain(roll_rule="volume")` rolls by).
+
+- `load_futures_chain(root, start, end, ranks=(1, 2), roll_rule="volume", adjustment="none")`:
+  the contract held at each rank of the chain, session by session, rolled by the Tradewind
+  rule a `Roller` trades (`"volume"`, `"date"` or a rule instance), decided at the previous
+  close among the contracts already listed; rank 2 is the next contract of the cycle and
+  rolls on the same bar as rank 1. On CL and ES (2019-01 to 2026-11, ranks 1 and 2) the
+  symbols held match the dataset's `continuous` table on every session.
+- Each row carries the cost of trading that contract that session: `half_spread_bps`,
+  `cost_basis`, `cost_year` and `cost_per_contract` (currency per contract and side), from
+  the maturity-rank table (default), the per-contract table or the front-month table, with
+  fallback in that order. A yearly cost row is never used before its `available_from` date.
+- `load_futures_contracts(root, start, end, as_of)`: the contracts listed at `as_of`, without
+  the columns only known once a contract has stopped trading (`realised=True` keeps them).
+- `load_futures_costs(basis)` and `costs_as_of(costs, rows, keys)`: the yearly cost tables
+  and their point-in-time lookup.
+- `dataset=` (or `PWB_FUTURES_DATASET`) reads the `daily` and `contracts` tables of another
+  dataset with the same layout, through the loader of `load_dataset`; a `daily` table without
+  terms takes the multiplier from its `contracts` table.
+
+## 0.1.56 (30 Nov 2026)
 
 **Tradewind is the default backtest engine.**
 
