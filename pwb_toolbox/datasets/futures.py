@@ -155,9 +155,9 @@ def load_futures(roots: Roots = None, kind: str = "daily", rank: Union[int, Iter
     if kind == "continuous":
         if rank is not None:
             ranks = [rank] if isinstance(rank, int) else [int(r) for r in rank]
-            bad = [r for r in ranks if not 1 <= r <= 6]
+            bad = [r for r in ranks if not 1 <= r <= MAX_CONTINUOUS_RANK]
             if bad:
-                raise ValueError(f"rank is 1 to 6, got {bad}")
+                raise ValueError(f"rank is 1 to {MAX_CONTINUOUS_RANK}, got {bad}")
             df = df[df["rank"].isin(ranks)]
         df = _continuous_view(df, adjust)
     df = df.reset_index(drop=True)
@@ -246,6 +246,10 @@ def engine_table(daily: pd.DataFrame) -> pd.DataFrame:
     if "settlement_suspect" in t.columns:
         t["settlement"] = t["settlement"].where(~t["settlement_suspect"].astype(bool))
     return t
+
+
+#: The deepest rank of the dataset's ``continuous`` table.
+MAX_CONTINUOUS_RANK = 6
 
 
 def contract_symbols(roots: Roots, ranks: Iterable[int] = (1, 2), start=None, end=None, use_hf: bool = False) -> set:
