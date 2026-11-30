@@ -3,9 +3,11 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
-## 0.1.57 (unreleased)
+## 0.1.57 (30 Nov 2026)
 
-**Futures chains, listed contracts and a cost per contract, point in time.**
+**Futures chains, listed contracts and a cost per contract, point in time.** Requires
+`tradewind>=0.0.4` (its `RollOnVolume` steps on volume only from the nearest contract, the rule
+`load_futures_chain(roll_rule="volume")` rolls by).
 
 - `load_futures_chain(root, start, end, ranks=(1, 2), roll_rule="volume", adjustment="none")`:
   the contract held at each rank of the chain, session by session, rolled by the Tradewind
@@ -25,7 +27,7 @@ with 0.1.56.
   dataset with the same layout, through the loader of `load_dataset`; a `daily` table without
   terms takes the multiplier from its `contracts` table.
 
-## 0.1.56 (unreleased)
+## 0.1.56 (30 Nov 2026)
 
 **Tradewind is the default backtest engine.**
 
