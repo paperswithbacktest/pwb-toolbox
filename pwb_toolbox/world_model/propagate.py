@@ -9,6 +9,7 @@ from hashlib import sha256
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 
 from . import _pit
 
@@ -551,6 +552,20 @@ def score_shock(
     )
 
 
+_LIST_DTYPES = {
+    "order": "Int8", "sign": "Int8",
+    "raw_score": "Float32", "channel_rank": "Float32", "score": "Float32", "confidence": "Float32",
+    "rank_p10": "Int32", "rank_p90": "Int32",
+    "n_universe": "Int32", "n_scored": "Int32", "n_unknown": "Int32",
+    "weight_imputed": "boolean", "as_of": pd.ArrowDtype(pa.date32()),
+    **dict.fromkeys(
+        ("entity_id", "channel", "state", "edge_family", "main_channel", "path", "path_relations", "evidence",
+         "shock_node", "shock_node_type", "shock_type", "universe", "method"),
+        pd.ArrowDtype(pa.string()),
+    ),
+}
+
+
 def build_shock_list(
     shock: Shock, edges, universe, *, universe_name, reference_digests, run_at,
     top_k, unknown_k, gross_output=None, region_gdp=None, revenues=None,
@@ -583,8 +598,9 @@ def build_shock_list(
     output = scores[scores.entity_id.isin(kept)].copy()
     output["_company_order"] = output.entity_id.map(order)
     output = output.sort_values(["_company_order", "channel"]).drop(columns="_company_order")
+    output["evidence_known_at"] = pd.to_datetime(output["evidence_known_at"], utc=True).astype("datetime64[us, UTC]")
+    output["known_at"] = pd.Series(run_at.tz_convert("UTC"), index=output.index, dtype="datetime64[us, UTC]")
     return output.assign(
         shock_node=shock.node, shock_node_type=shock.node_type, shock_type=shock.kind,
-        as_of=day.date(), universe=universe_name, known_at=run_at.tz_convert("UTC"),
-        method=method_id(reference_digests, top_k=top_k, unknown_k=unknown_k),
-    ).reset_index(drop=True)
+        as_of=day.date(), universe=universe_name, method=method_id(reference_digests, top_k=top_k, unknown_k=unknown_k),
+    ).astype(_LIST_DTYPES).reset_index(drop=True)

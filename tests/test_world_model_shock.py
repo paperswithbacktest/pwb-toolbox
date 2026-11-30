@@ -1,4 +1,5 @@
 import pandas as pd
+import pyarrow as pa
 import pytest
 
 from pwb_toolbox.world_model.propagate import (
@@ -164,6 +165,18 @@ def test_contract_rows_are_trimmed_after_ranking_and_method_changes_with_referen
     assert set(out.entity_id) == {"higher", "second"}
     assert out.n_universe.eq(4).all() and out.n_scored.eq(2).all()
     assert out.known_at.eq(pd.Timestamp("2024-05-02T07:15Z")).all()
+    expected = {"order": "Int8", "sign": "Int8", "rank_p10": "Int32", "n_unknown": "Int32",
+                "channel_rank": "Float32", "weight_imputed": "boolean",
+                "known_at": "datetime64[us, UTC]", "evidence_known_at": "datetime64[us, UTC]"}
+    assert out.dtypes.loc[list(expected)].astype(str).to_dict() == expected
+    unknown = out.loc[out.state == "unknown"].iloc[0]
+    assert pd.isna(unknown["order"]) and pd.isna(unknown["weight_imputed"])
+    empty = build_shock_list(shock, pd.DataFrame(rows), [], universe_name="liquid1000",
+                             reference_digests=refs, run_at="2024-05-02T07:15Z", top_k=1, unknown_k=1)
+    schema = pa.Table.from_pandas(empty, preserve_index=False).schema
+    assert schema.field("as_of").type == pa.date32()
+    assert schema.field("evidence").type == pa.string()
+    assert schema.field("evidence_known_at").type == pa.timestamp("us", tz="UTC")
     frozen = method_id(refs, top_k=1, unknown_k=1)
     assert out.method.eq(frozen).all()
     assert method_id(dict(refs, **{"region_membership.tsv": "2" * 64}), top_k=1, unknown_k=1) != frozen
