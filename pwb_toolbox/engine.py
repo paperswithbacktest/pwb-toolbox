@@ -1,30 +1,33 @@
-"""Which engine runs the backtests: backtrader, or Tradewind.
+"""Which engine runs the backtests: Tradewind, or backtrader.
 
 ``pwb_toolbox.backtesting`` is written against the backtrader API, and Tradewind
 (``pip install tradewind``) implements that same API under the Apache 2.0 licence.
 Every module of the backtesting package takes its ``bt`` from here instead of
-importing backtrader itself, so the choice is made once, in one place, and the
+importing an engine itself, so the choice is made once, in one place, and the
 engine that was not chosen is never imported.
 
 How to choose, in order of precedence:
 
-1. ``pwb_toolbox.engine.select("tradewind")`` **before** ``pwb_toolbox.backtesting``
+1. ``pwb_toolbox.engine.select("backtrader")`` **before** ``pwb_toolbox.backtesting``
    is imported. The base classes (``BaseStrategy`` is a ``bt.Strategy``) are bound
    at import time, so a choice made after that is refused rather than half applied.
-2. The environment variable ``PWB_BACKTEST_ENGINE`` (``backtrader`` or ``tradewind``),
-   which is how a whole campaign switches without touching a single strategy.
-3. The default, ``backtrader``.
+2. The environment variable ``PWB_ENGINE`` (``tradewind`` or ``backtrader``), which is
+   how a whole run switches without touching a single strategy. ``PWB_BACKTEST_ENGINE``,
+   its name before 0.1.56, is still read when ``PWB_ENGINE`` is not set.
+3. The default, ``tradewind`` (since 0.1.56; backtrader before).
 
-The default stays backtrader until Tradewind has reproduced the campaign's 4 200
-reference NAVs; the server run is not changed by this module's existence.
+Tradewind became the default once it had reproduced the catalogue's reference NAVs
+(parity campaign on 0.1.54, tradewind 0.0.3). ``PWB_ENGINE=backtrader`` is the way
+back, for one month after 0.1.56: backtrader stays installed with pwb-toolbox until
+then.
 
 Code that names ``backtrader`` itself -- the papers harness (``backtester.py``)
 and the ~150 ``strategy.py`` that ``import backtrader as bt`` -- would build a
 backtrader ``Cerebro`` around a Tradewind ``BaseStrategy``. :func:`use` (or the
 runner below) makes the name ``backtrader`` resolve to Tradewind for this process,
 so such code runs unchanged on the chosen engine; with backtrader chosen it does
-nothing. It is what the grand remeasure's parity runs did by hand
-(``measure_one_nav_tw*.py``), moved here so a campaign switches with one flag::
+nothing. Importing ``pwb_toolbox.backtesting`` on Tradewind installs that alias too
+when nothing has imported backtrader yet. The runner switches a campaign with one flag::
 
     python -m pwb_toolbox.engine --engine tradewind [--report] script.py [args ...]
 
@@ -38,11 +41,14 @@ from __future__ import annotations
 import importlib
 import os
 
-ENV_VAR = "PWB_BACKTEST_ENGINE"
+ENV_VAR = "PWB_ENGINE"
+# Read when PWB_ENGINE is not set: the variable's name from 0.1.43 to 0.1.55.
+LEGACY_ENV_VAR = "PWB_BACKTEST_ENGINE"
+ENV_VARS = (ENV_VAR, LEGACY_ENV_VAR)
 BACKTRADER = "backtrader"
 TRADEWIND = "tradewind"
 ENGINES = (BACKTRADER, TRADEWIND)
-DEFAULT = BACKTRADER
+DEFAULT = TRADEWIND
 
 _selected: str | None = None  # an explicit select(), not yet loaded
 _loaded: tuple[str, object] | None = None  # (name, module) once resolved
@@ -81,7 +87,16 @@ def name() -> str:
         return _loaded[0]
     if _selected is not None:
         return _selected
-    return _normalise(os.getenv(ENV_VAR, DEFAULT) or DEFAULT)
+    return _normalise(_from_environment() or DEFAULT)
+
+
+def _from_environment() -> str | None:
+    """``PWB_ENGINE``, else ``PWB_BACKTEST_ENGINE``, else ``None`` (empty counts as unset)."""
+    for var in ENV_VARS:
+        value = (os.getenv(var) or "").strip()
+        if value:
+            return value
+    return None
 
 
 def load():
@@ -167,6 +182,35 @@ def use(engine: str | None = None, alias: bool = True):
     return load()
 
 
+def bind():
+    """Load the engine for ``pwb_toolbox.backtesting`` and return ``bt``.
+
+    On Tradewind (the default) it also installs the ``backtrader`` alias, as the
+    parity runs did, so a strategy that does ``import backtrader as bt`` *after*
+    importing pwb_toolbox runs on the same engine as ``BaseStrategy``. When the
+    real backtrader was imported first, the alias is refused; the run would mix
+    the two engines' classes, so this warns with the two ways out instead of
+    failing later inside ``Cerebro``.
+    """
+    import sys
+    import warnings
+
+    bt = load()
+    if _loaded[0] != TRADEWIND:
+        return bt
+    current = sys.modules.get("backtrader")
+    if current is None or current is bt:
+        return alias_backtrader()
+    warnings.warn(
+        "backtrader was imported before pwb_toolbox.backtesting, which runs on Tradewind "
+        f"(the default since 0.1.56): call pwb_toolbox.engine.use() before importing "
+        f"backtrader, or set {ENV_VAR}=backtrader to stay on backtrader",
+        RuntimeWarning,
+        stacklevel=3,
+    )
+    return bt
+
+
 def check(engine: str | None) -> str:
     """The engine in force, after checking it is ``engine`` when one is named.
 
@@ -224,8 +268,10 @@ def main(argv=None) -> int:
     ns = parser.parse_args(argv)
 
     if ns.engine is not None:
-        # Child processes the script starts inherit the choice.
-        os.environ[ENV_VAR] = ns.engine
+        # Child processes the script starts inherit the choice (both names, so an
+        # inherited legacy variable cannot contradict it).
+        for var in ENV_VARS:
+            os.environ[var] = ns.engine
     use(ns.engine)
     if ns.report:
         import atexit

@@ -13,7 +13,7 @@ import pwb_toolbox.datasets as pwb_ds
 from ..engine import check as _check_engine
 from ..engine import load as _load_engine
 
-bt = _load_engine()  # backtrader by default, Tradewind on request; see pwb_toolbox.engine
+bt = _load_engine()  # Tradewind by default, backtrader on request; see pwb_toolbox.engine
 from . import checks as _checks
 from . import lookahead as _lookahead
 from .feeds import ArrayPandasData
@@ -1636,7 +1636,7 @@ def run_strategy(
 
     ``engine`` -- ``"backtrader"`` or ``"tradewind"``: the engine this run must be
     on. The package binds to one engine when it is imported
-    (``pwb_toolbox.engine``: ``PWB_BACKTEST_ENGINE``, ``engine.use()``, or
+    (``pwb_toolbox.engine``: ``PWB_ENGINE``, ``engine.use()``, or
     ``python -m pwb_toolbox.engine --engine NAME script.py``), so a run cannot
     switch; naming the other one raises ``RuntimeError`` instead of returning a
     NAV from the wrong engine. ``None`` (default) runs on the engine in force.

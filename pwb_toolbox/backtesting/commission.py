@@ -63,7 +63,7 @@ from ..datasets import get_pricing, superset_reads
 from ..datasets import prepared_cache as _prepared
 from ..engine import load as _load_engine
 
-bt = _load_engine()  # backtrader by default, Tradewind on request; see pwb_toolbox.engine
+bt = _load_engine()  # Tradewind by default, backtrader on request; see pwb_toolbox.engine
 
 _MIN_OBS = 5  # need at least this many returns to attempt Roll
 _EPS = 1e-12

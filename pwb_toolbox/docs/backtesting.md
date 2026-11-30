@@ -4,13 +4,13 @@ This page ships with the package: `python -m pwb_toolbox.docs backtesting` print
 
 ## Choosing the engine
 
-Every class in `pwb_toolbox.backtesting` is built on one engine, bound when the package is imported: backtrader by default, or [Tradewind](https://github.com/paperswithbacktest/tradewind), the Apache 2.0 engine compatible with the backtrader API. Choose before the import, by precedence:
+Every class in `pwb_toolbox.backtesting` is built on one engine, bound when the package is imported: [Tradewind](https://github.com/paperswithbacktest/tradewind), the Apache 2.0 engine compatible with the backtrader API, by default since 0.1.56, or backtrader. Choose before the import, by precedence:
 
-1. `pwb_toolbox.engine.select("tradewind")` in code;
-2. `PWB_BACKTEST_ENGINE=tradewind` (or `backtrader`) in the environment, which switches a whole campaign without touching a strategy;
-3. the default, `backtrader`.
+1. `pwb_toolbox.engine.select("backtrader")` in code;
+2. `PWB_ENGINE=backtrader` (or `tradewind`) in the environment, which switches a whole run without touching a strategy (`PWB_BACKTEST_ENGINE`, the name before 0.1.56, is read when `PWB_ENGINE` is not set);
+3. the default, `tradewind`.
 
-The engine that was not chosen is never imported (`pip install pwb-toolbox[tradewind]` pulls Tradewind in). A strategy that needs the engine module takes it from the package, `from pwb_toolbox.backtesting import bt`, and runs on whichever was chosen; `pwb_toolbox.backtesting.engine_name()` says which. Selecting after the import raises, rather than leaving half the classes on each engine.
+`PWB_ENGINE=backtrader` is the way back for one month after 0.1.56; backtrader stays installed with the package until then. The engine that was not chosen is never imported. On Tradewind, importing `pwb_toolbox.backtesting` also makes the name `backtrader` resolve to Tradewind, so a strategy that does `import backtrader as bt` afterwards runs on the same engine; if backtrader was imported first, a warning says so (call `pwb_toolbox.engine.use()` first, or set `PWB_ENGINE=backtrader`). A strategy that needs the engine module takes it from the package, `from pwb_toolbox.backtesting import bt`, and runs on whichever was chosen; `pwb_toolbox.backtesting.engine_name()` says which. Selecting after the import raises, rather than leaving half the classes on each engine.
 
 ## Example of trading strategy
 
@@ -381,7 +381,7 @@ estimate to fall back to, so an unreachable table raises rather than trading for
 ### Futures contracts
 
 `run_strategy(..., futures=["GC", "BZ"])` trades real contracts of `Futures-Daily-Price`
-(on Tradewind: `PWB_BACKTEST_ENGINE=tradewind`), and the card keeps its usual shape:
+(Tradewind only, the default engine), and the card keeps its usual shape:
 
 ```python
 class EmaCrossover(pwb_bt.BaseStrategy):

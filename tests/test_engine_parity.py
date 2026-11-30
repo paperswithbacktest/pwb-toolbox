@@ -101,7 +101,8 @@ print(json.dumps({
 
 
 def _run(engine_name):
-    env = {**os.environ, engine.ENV_VAR: engine_name, "TQDM_DISABLE": "1"}
+    env = {**{k: v for k, v in os.environ.items() if k not in engine.ENV_VARS},
+           engine.ENV_VAR: engine_name, "TQDM_DISABLE": "1"}
     proc = subprocess.run(
         [sys.executable, "-c", SCRIPT], env=env, capture_output=True, text=True, check=False
     )

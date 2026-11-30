@@ -1,11 +1,12 @@
-from ..engine import load as _load_engine
+from ..engine import bind as _bind_engine
 from ..engine import name as engine_name
 
-# The engine every class below is built on: backtrader by default, Tradewind when
-# ``pwb_toolbox.engine.select("tradewind")`` or ``PWB_BACKTEST_ENGINE=tradewind``
-# said so before this import. A strategy that needs ``bt`` takes it from here
+# The engine every class below is built on: Tradewind by default, backtrader when
+# ``pwb_toolbox.engine.select("backtrader")`` or ``PWB_ENGINE=backtrader`` said so
+# before this import. A strategy that needs ``bt`` takes it from here
 # (``from pwb_toolbox.backtesting import bt``) and runs on whichever was chosen.
-bt = _load_engine()
+# On Tradewind the name ``backtrader`` is aliased to it (pwb_toolbox.engine.bind).
+bt = _bind_engine()
 
 from .base_strategy import BaseStrategy
 from .commission import (
