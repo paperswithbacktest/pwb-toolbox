@@ -32,3 +32,14 @@ méthode à partir des paramètres et des deux tables de référence relues.
 Les preuves des replis géographiques et des amorces sectorielles incluent
 les pièces qui justifient les coefficients utilisés. Le gel des paramètres
 et le câblage des entrées réelles dans le lot L6 restent à faire.
+
+
+Le champ `order` sert au filtre du lecteur et suit le canal. Le champ
+`path_hops` compte séparément les étapes du chemin affiché. Pour un choc
+financier, deux entreprises du même secteur ont un chemin à deux étapes
+et un canal de premier ordre. La révision d'un secteur est lue par
+entreprise et début d'intervalle, puis la date détermine l'intervalle actif.
+Le plafond de 60 % et l'amortissement s'appliquent à la chaîne, à
+l'entrées-sorties et au comouvement. Un chemin sectoriel financier reste
+visible pour une société sans donnée client–fournisseur. Son état
+combiné reste inconnu et elle ne reçoit aucun rang.

@@ -30,6 +30,7 @@ IMPUTED_SUPPLIER = 0.10
 IMPUTED_CUSTOMER = 0.05
 DAMPING = 0.5
 PATH_CAP = 0.60
+CAPPED_CHANNELS = ("chain", "io", "comovement")
 BOOTSTRAP_DRAWS = 200
 BOOTSTRAP_SEED = 29
 BOOTSTRAP_HALF_LIFE_DAYS = 365
@@ -44,7 +45,7 @@ FAMILY = {
 OUTPUT_COLUMNS = (
     "entity_id", "channel", "state", "order", "edge_family", "raw_score",
     "sign", "channel_rank", "score", "rank_p10", "rank_p90", "main_channel",
-    "path", "path_relations", "evidence", "evidence_known_at", "confidence", "weight_imputed",
+    "path", "path_hops", "path_relations", "evidence", "evidence_known_at", "confidence", "weight_imputed",
 )
 
 
@@ -56,7 +57,8 @@ def method_id(reference_digests, *, top_k, unknown_k):
         raise ValueError("reference digests must be lowercase SHA-256")
     payload = {
         "channel_weights": CHANNEL_WEIGHT, "damping": DAMPING, "path_cap": PATH_CAP,
-        "path_cap_basis": "before_clipping", "freshness_days": FRESHNESS_DAYS,
+        "path_cap_basis": "before_clipping", "capped_channels": CAPPED_CHANNELS,
+        "freshness_days": FRESHNESS_DAYS,
         "supplier_share": IMPUTED_SUPPLIER, "customer_share": IMPUTED_CUSTOMER,
         "top_k": top_k, "unknown_k": unknown_k, "draws": BOOTSTRAP_DRAWS,
         "seed": BOOTSTRAP_SEED, "half_life_days": BOOTSTRAP_HALF_LIFE_DAYS,
@@ -124,8 +126,13 @@ class Path:
 def _usable_edges(edges: pd.DataFrame, cutoff, day) -> list[Edge]:
     rows = _pit.typed(edges)
     interval = rows[rows["relation"] == "in_sector"]
+    interval = _pit.view(interval, ["src", "valid_from"], cutoff, day)
+    if not interval.empty:
+        newest = interval.groupby("src")["valid_from"].transform("max")
+        interval = interval[interval["valid_from"].eq(newest)]
+        if interval.groupby("src")["dst"].nunique().gt(1).any():
+            raise ValueError("ambiguous sectors in the latest available interval")
     keys = ["src", "dst", "relation", "method"]
-    interval = _pit.view(interval, keys, cutoff, day)
     rows = rows[rows["valid_from"] <= day]
     window = rows[rows["relation"].isin(("geo_exposure", "customer_of", "common_owner"))]
     window = _pit.latest_period(window, keys, cutoff)
@@ -391,7 +398,7 @@ def _channel_scores(paths, values):
             continue
         scores = values[key]
         total = sum(scores)
-        if key[1] in ("chain", "io"):
+        if key[1] in CAPPED_CHANNELS:
             # Cap each contribution against the total before the cap, then damp.
             total = DAMPING * sum(min(score, PATH_CAP * total) for score in scores)
         totals[key] = total
@@ -472,7 +479,7 @@ def _path_fields(path):
         "sign": path.sign,
         "path": ">".join(path.nodes),
         "path_relations": ">".join(edge.relation for edge in path.edges),
-        "order": len(path.edges),
+        "path_hops": len(path.nodes) - 1,
         "evidence": ";".join(dict.fromkeys(edge.source_doc for edge in evidence))[:300],
         "evidence_known_at": max(edge.known_at for edge in evidence),
         "confidence": float(np.prod([edge.confidence for edge in path.weighted_edges])),
@@ -523,7 +530,7 @@ def score_shock(
                       if channel in covered[company] or (company, channel) in totals]
         state = "unknown"
         if company in scored:
-            state = "exposed" if any((company, channel) in totals for channel in PRINCIPAL[shock.node_type]) else "not_exposed"
+            state = "exposed" if any((company, channel) in totals for channel in FIRST_ORDER_CHANNELS) else "not_exposed"
         main = max(
             (channel for channel in applicable if (company, channel) in ranks),
             key=lambda channel: CHANNEL_WEIGHT[channel] * ranks[company, channel],
@@ -553,7 +560,7 @@ def score_shock(
 
 
 _LIST_DTYPES = {
-    "order": "Int8", "sign": "Int8",
+    "order": "Int8", "path_hops": "Int8", "sign": "Int8",
     "raw_score": "Float32", "channel_rank": "Float32", "score": "Float32", "confidence": "Float32",
     "rank_p10": "Int32", "rank_p90": "Int32",
     "n_universe": "Int32", "n_scored": "Int32", "n_unknown": "Int32",

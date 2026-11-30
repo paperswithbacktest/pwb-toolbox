@@ -99,7 +99,7 @@ def test_comovement_remains_separate_for_unknown_company():
     ]
     out = run(shock, rows, ["peer", "other", "unexposed"])
     first = out.loc[("other", "comovement")]
-    assert first.raw_score == pytest.approx(0.05)
+    assert first.raw_score == pytest.approx(0.05 * 0.5 * 0.60)
     assert first.path == "other>peer>node"
     assert first.path_relations == "common_owner>customer_of"
     assert pd.isna(first.channel_rank)
@@ -250,16 +250,49 @@ def test_recent_period_wins_over_a_later_correction_from_another_method():
     assert geo.evidence == current["source_doc"]
 
 
-def test_future_sector_interval_does_not_resurrect_replaced_publication():
-    shock = Shock("sector", "sector", "demand_loss", "2024-05-01", "2024-05-02")
+def test_sector_revision_replaces_destination_in_same_interval():
     rows = [
-        edge("company", "sector", "in_sector", valid_to=None),
-        edge("company", "sector", "in_sector", known_at="2024-04-25T14:00Z",
+        edge("company", "obsolete", "in_sector", valid_to=None),
+        edge("company", "current", "in_sector", known_at="2024-04-25T14:00Z", valid_to=None),
+        edge("company", "future", "in_sector", known_at="2024-04-28T14:00Z",
              valid_from="2024-06-01", valid_to=None),
     ]
+    for sector, state in (("obsolete", "not_exposed"), ("current", "exposed"), ("future", "not_exposed")):
+        shock = Shock(sector, "sector", "demand_loss", "2024-05-01", "2024-05-02")
+        out = run(shock, rows, ["company"])
+        assert out.loc[("company", "sector"), "state"] == state
+
+
+def test_financial_sector_channel_is_first_order_with_two_path_hops():
+    shock = Shock("node", "company", "financial", "2024-05-01", "2024-05-02")
+    rows = [
+        edge("company", "industry", "in_sector", valid_to=None),
+        edge("node", "industry", "in_sector", valid_to=None),
+        edge("company", "unrelated", "customer_of"),
+    ]
     out = run(shock, rows, ["company"])
-    assert ("company", "sector") not in out.index
-    assert out.loc[("company", "combined"), "state"] == "unknown"
+    for channel in ("sector", "combined"):
+        record = out.loc[("company", channel)]
+        assert record.order == 1
+        assert record.path_hops == 2
+        assert record.path_relations == "in_sector>in_sector"
+    assert out.loc[("company", "combined"), "state"] == "exposed"
+    sector_only = run(shock, rows[:2], ["company"])
+    assert sector_only.loc[("company", "combined"), "state"] == "unknown"
+    assert pd.isna(sector_only.loc[("company", "sector"), "channel_rank"])
+
+
+def test_comovement_applies_cap_and_damping_to_one_neighbor():
+    shock = Shock("node", "company", "financial", "2024-05-01", "2024-05-02")
+    rows = [
+        edge("node", "peer", "customer_of", weight=0.2),
+        edge("other", "peer", "common_owner", weight=0.5),
+    ]
+    out = run(shock, rows, ["peer", "other"])
+    move = out.loc[("other", "comovement")]
+    assert move.raw_score == pytest.approx(0.2 * 0.60 * 0.5)
+    assert move.order == 2
+    assert pd.isna(move.channel_rank)
 
 
 def test_shock_list_uses_full_new_york_day_and_main_channel_order():
