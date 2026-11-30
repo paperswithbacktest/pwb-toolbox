@@ -37,6 +37,7 @@ df = pwb_ds.load_dataset("Stocks-Daily-Price")
 
 datasets
 world_model
+world_model_shock
 backtesting
 execution
 ```
