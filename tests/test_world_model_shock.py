@@ -221,3 +221,29 @@ def test_io_includes_upstream_imputation_and_confidence_in_evidence():
     assert row.evidence.count("transaction-source") == 1
     assert row.evidence.count("bea-output") == 1
     assert row.evidence_known_at == pd.Timestamp("2024-04-10T12:00Z")
+
+
+def test_recent_period_wins_over_a_later_correction_from_another_method():
+    shock = Shock("country", "country", "demand_loss", "2024-06-01", "2024-06-02")
+    old = edge("company", "country", "geo_exposure", weight=0.10,
+               known_at="2024-05-15T14:00Z", valid_from="2022-07-01", valid_to="2023-07-01")
+    current = edge("company", "country", "geo_exposure", weight=0.30,
+                   valid_from="2023-01-01", valid_to="2024-01-01")
+    future_revision = dict(current, weight=0.90, known_at=pd.Timestamp("2024-06-02T14:00Z"))
+    old.update(method="other", source_doc="correction-ancienne")
+    out = run(shock, [old, current, future_revision], ["company"])
+    geo = out.loc[("company", "geo")]
+    assert geo.raw_score == pytest.approx(0.30)
+    assert geo.evidence == current["source_doc"]
+
+
+def test_future_sector_interval_does_not_resurrect_replaced_publication():
+    shock = Shock("sector", "sector", "demand_loss", "2024-05-01", "2024-05-02")
+    rows = [
+        edge("company", "sector", "in_sector", valid_to=None),
+        edge("company", "sector", "in_sector", known_at="2024-04-25T14:00Z",
+             valid_from="2024-06-01", valid_to=None),
+    ]
+    out = run(shock, rows, ["company"])
+    assert ("company", "sector") not in out.index
+    assert out.loc[("company", "combined"), "state"] == "unknown"

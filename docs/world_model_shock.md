@@ -5,7 +5,10 @@ sur des entrées locales. Le contrat de sortie est défini dans
 [data-api #188](https://github.com/paperswithbacktest/data-api/pull/188).
 Le calcul reçoit un univers déjà résolu à la date d'observation et vérifie
 que cette date précède la date du choc. Les preuves sont filtrées à la fin
-de journée de New York.
+de journée de New York. Pour les fenêtres, le calcul choisit d'abord la
+période de référence la plus récente, puis sa publication connue, même
+lorsque plusieurs méthodes documentent la même relation. Pour un secteur,
+il applique l'intervalle à la dernière publication connue de la relation.
 
 Le calcul couvre les relations géographiques directes, secteurs, clients
 et fournisseurs, un pas de chaîne, le comouvement et le canal entrées-sorties.
@@ -26,6 +29,6 @@ représenter au plus 60 % de sa propre somme finale.
 inconnues après calcul sur l'univers complet. Il produit un identifiant de
 méthode à partir des paramètres et des deux tables de référence relues.
 
-Le brouillon attend le gel des paramètres, la mise en forme des preuves
-pour les replis géographiques et les amorces sectorielles, et le câblage
-des entrées réelles dans le lot L6.
+Les preuves des replis géographiques et des amorces sectorielles incluent
+les pièces qui justifient les coefficients utilisés. Le gel des paramètres
+et le câblage des entrées réelles dans le lot L6 restent à faire.

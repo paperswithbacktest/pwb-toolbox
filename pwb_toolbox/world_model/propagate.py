@@ -58,7 +58,8 @@ def method_id(reference_digests, *, top_k, unknown_k):
         "supplier_share": IMPUTED_SUPPLIER, "customer_share": IMPUTED_CUSTOMER,
         "top_k": top_k, "unknown_k": unknown_k, "draws": BOOTSTRAP_DRAWS,
         "seed": BOOTSTRAP_SEED, "half_life_days": BOOTSTRAP_HALF_LIFE_DAYS,
-        "neighbors": OWNERSHIP_NEIGHBORS, "io_reading": "strict", "tables": reference_digests,
+        "neighbors": OWNERSHIP_NEIGHBORS, "io_reading": "strict",
+        "edge_selection": "period_then_publication", "tables": reference_digests,
     }
     data = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
     return "shock:v1:" + sha256(data).hexdigest()[:8]
@@ -119,10 +120,10 @@ class Path:
 
 def _usable_edges(edges: pd.DataFrame, cutoff, day) -> list[Edge]:
     rows = _pit.typed(edges)
-    rows = rows[rows["valid_from"] <= day]
     interval = rows[rows["relation"] == "in_sector"]
     keys = ["src", "dst", "relation", "method"]
     interval = _pit.view(interval, keys, cutoff, day)
+    rows = rows[rows["valid_from"] <= day]
     window = rows[rows["relation"].isin(("geo_exposure", "customer_of", "common_owner"))]
     window = _pit.latest_period(window, keys, cutoff)
     fiscal_close = window["valid_to"] - pd.Timedelta(days=1)
@@ -147,9 +148,10 @@ def _usable_edges(edges: pd.DataFrame, cutoff, day) -> list[Edge]:
     ):
         raise ValueError("shock exposure requires valid weights, confidences and evidence")
     # Parallel extraction methods cannot cause a company to be counted twice.
-    # Choose the latest observation, then the strongest evidence, deterministically.
+    # Compare reference periods before publication times for windowed families.
     distinct = {}
     for edge in sorted(values, key=lambda value: (
+        value.period if value.relation != "in_sector" else pd.Timestamp.min,
         value.known_at, value.confidence, value.source_doc,
         -1 if value.weight is None else value.weight,
     )):
