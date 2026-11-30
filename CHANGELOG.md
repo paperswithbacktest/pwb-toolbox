@@ -3,6 +3,13 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
+## Unreleased
+
+- `run_strategy(futures=[{"root": ..., "ranks": (..., 6)}])`: a root held down to rank 6, the
+  deepest rank of Futures-Daily-Price's `continuous` table, failed before the run with
+  `ValueError: rank is 1 to 6, got [7]` (each held rank also loads the contract it rolls into,
+  the next rank's). Past rank 5 the root now keeps every listed contract.
+
 ## 0.1.57 (30 Nov 2026)
 
 **Futures chains, listed contracts and a cost per contract, point in time.** Requires
