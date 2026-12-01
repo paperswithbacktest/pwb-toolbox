@@ -19,6 +19,10 @@ with 0.1.56.
   `PWB_ENGINE` (the form the catalogue codemod writes, paperswithbacktest/tradewind#24).
 - Kept on purpose: the cache directory `~/.cache/pwb_toolbox/` (no re-download), the
   `PWB_*` variables, the repository name.
+- From `main` since 0.1.57: `run_strategy(futures=[{"root": ..., "ranks": (..., 6)}])` no longer
+  fails with `ValueError: rank is 1 to 6, got [7]` (#104): past rank 5 the root keeps every
+  listed contract; `pwb.world_model.propagate`, the point-in-time propagation of shocks (#100,
+  `docs/world_model_shock.md`).
 
 ## 0.1.57 (30 Nov 2026)
 

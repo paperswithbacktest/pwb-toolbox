@@ -345,7 +345,8 @@ def _options(futures_options):
 def _futures_daily(roots, start, options, held=None):
     """The ``daily`` rows of the contracts a run loads, and the engine's table of them.
     ``held``: ``{root: ranks}`` of the roots held in several ranks, which load the
-    contracts of ranks 1 to ``max(ranks) + 1`` as well."""
+    contracts of ranks 1 to ``max(ranks) + 1`` as well (every listed contract of the root
+    when that passes the deepest rank of the ``continuous`` table)."""
     from ..datasets import futures as fds
 
     daily = fds.load_futures(roots, kind="daily", start=start, end=options["end"])
@@ -358,6 +359,12 @@ def _futures_daily(roots, start, options, held=None):
         elif plain:
             keep |= set(daily.loc[daily["root"].isin(plain), "symbol"].astype(str))
         for root, ranks in held.items():
+            # a held rank needs the contract it rolls into: the next rank's. Past the deepest
+            # rank of the ``continuous`` table that contract has no rank there, so the root
+            # keeps every listed contract instead (holding rank 6 asked for rank 7 and failed).
+            if max(ranks) + 1 > fds.MAX_CONTINUOUS_RANK:
+                keep |= set(daily.loc[daily["root"] == root, "symbol"].astype(str))
+                continue
             load = set(options["ranks"] or ()) | set(range(1, max(ranks) + 2))
             keep |= fds.contract_symbols([root], sorted(load), start=start, end=options["end"])
         daily = daily[daily["symbol"].isin(keep)]
