@@ -24,7 +24,7 @@ huggingface-cli login
 ## Quick start
 
 ```python
-import pwb_toolbox.datasets as pwb_ds
+import pwb.datasets as pwb_ds
 
 df = pwb_ds.get_pricing(["AAPL", "MSFT", "GOOGL"])
 df = pwb_ds.load_dataset("Stocks-Daily-Price")

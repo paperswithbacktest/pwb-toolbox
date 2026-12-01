@@ -3,12 +3,26 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
-## Unreleased
+## 0.2.0 (unreleased): `pwb-toolbox` becomes `paperswithbacktest`, import `pwb`
 
-- `run_strategy(futures=[{"root": ..., "ranks": (..., 6)}])`: a root held down to rank 6, the
-  deepest rank of Futures-Daily-Price's `continuous` table, failed before the run with
-  `ValueError: rank is 1 to 6, got [7]` (each held rank also loads the contract it rolls into,
-  the next rank's). Past rank 5 the root now keeps every listed contract.
+- The package is `pwb` (`pip install paperswithbacktest`); the code is the 0.1.57 code
+  (futures chains, `tradewind>=0.0.4`) under its new name (`git mv`, history kept). Engine, defaults and NAVs are unchanged:
+  Tradewind by default, `PWB_ENGINE=backtrader` to go back.
+- **Deprecation alias**: `pwb-toolbox` 0.2.0 (`compat/pwb-toolbox`, its own release, which
+  requires `paperswithbacktest>=0.2.0`) keeps `import pwb_toolbox` working. Every
+  `pwb_toolbox.<module>` is the very same module object as `pwb.<module>` (one
+  `BaseStrategy`, one engine choice, one cache); importing it warns once
+  (`DeprecationWarning`); `python -m pwb_toolbox.engine` still answers.
+- `pwb.backtesting.bt` is an import path with the engine's `feeds`, `indicators` and
+  `analyzers`: `from pwb.backtesting import bt`, `from pwb.backtesting.bt import
+  indicators as btind`. A strategy written that way names no engine and follows
+  `PWB_ENGINE` (the form the catalogue codemod writes, paperswithbacktest/tradewind#24).
+- Kept on purpose: the cache directory `~/.cache/pwb_toolbox/` (no re-download), the
+  `PWB_*` variables, the repository name.
+- From `main` since 0.1.57: `run_strategy(futures=[{"root": ..., "ranks": (..., 6)}])` no longer
+  fails with `ValueError: rank is 1 to 6, got [7]` (#104): past rank 5 the root keeps every
+  listed contract; `pwb.world_model.propagate`, the point-in-time propagation of shocks (#100,
+  `docs/world_model_shock.md`).
 
 ## 0.1.57 (30 Nov 2026)
 

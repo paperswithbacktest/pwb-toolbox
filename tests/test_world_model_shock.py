@@ -2,7 +2,7 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 
-from pwb_toolbox.world_model.propagate import (
+from pwb.world_model.propagate import (
     Shock,
     build_shock_list,
     method_id,

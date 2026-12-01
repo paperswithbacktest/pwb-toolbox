@@ -1,6 +1,6 @@
 # Calcul des expositions WM9
 
-Le module `pwb_toolbox.world_model.propagate` calcule une exposition unitaire
+Le module `pwb.world_model.propagate` calcule une exposition unitaire
 sur des entrées locales. Le contrat de sortie est défini dans
 [data-api #188](https://github.com/paperswithbacktest/data-api/pull/188).
 Le calcul reçoit un univers déjà résolu à la date d'observation et vérifie

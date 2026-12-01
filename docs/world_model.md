@@ -1,6 +1,6 @@
 # World Model
 
-`pwb_toolbox.world_model` reads the PWB World Model — companies, their
+`pwb.world_model` reads the PWB World Model — companies, their
 identifiers over time, and the relations between them — **as it was knowable
 at a date**. The tables are private datasets on the Hugging Face Hub:
 
@@ -41,7 +41,7 @@ closed or corrected.
 ## Resolving a ticker
 
 ```python
-from pwb_toolbox import world_model as wm
+from pwb import world_model as wm
 
 wm.resolve("GOOGL", "2024-01-02")                # -> "E..." or None
 wm.resolve("GOOGL", "2024-01-02", details=True)  # entity_id, cik, name, source, confidence, interval

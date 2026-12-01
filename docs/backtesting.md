@@ -1,16 +1,16 @@
 # Backtesting
 
-This page ships with the package: `python -m pwb_toolbox.docs backtesting` prints it.
+This page ships with the package: `python -m pwb.docs backtesting` prints it.
 
 ## Choosing the engine
 
-Every class in `pwb_toolbox.backtesting` is built on one engine, bound when the package is imported: [Tradewind](https://github.com/paperswithbacktest/tradewind), the Apache 2.0 engine compatible with the backtrader API, by default since 0.1.56, or backtrader. Choose before the import, by precedence:
+Every class in `pwb.backtesting` is built on one engine, bound when the package is imported: [Tradewind](https://github.com/paperswithbacktest/tradewind), the Apache 2.0 engine compatible with the backtrader API, by default since 0.1.56, or backtrader. Choose before the import, by precedence:
 
-1. `pwb_toolbox.engine.select("backtrader")` in code;
+1. `pwb.engine.select("backtrader")` in code;
 2. `PWB_ENGINE=backtrader` (or `tradewind`) in the environment, which switches a whole run without touching a strategy (`PWB_BACKTEST_ENGINE`, the name before 0.1.56, is read when `PWB_ENGINE` is not set);
 3. the default, `tradewind`.
 
-`PWB_ENGINE=backtrader` is the way back for one month after 0.1.56; backtrader stays installed with the package until then. The engine that was not chosen is never imported. On Tradewind, importing `pwb_toolbox.backtesting` also makes the name `backtrader` resolve to Tradewind, so a strategy that does `import backtrader as bt` afterwards runs on the same engine; if backtrader was imported first, a warning says so (call `pwb_toolbox.engine.use()` first, or set `PWB_ENGINE=backtrader`). A strategy that needs the engine module takes it from the package, `from pwb_toolbox.backtesting import bt`, and runs on whichever was chosen; `pwb_toolbox.backtesting.engine_name()` says which. Selecting after the import raises, rather than leaving half the classes on each engine.
+`PWB_ENGINE=backtrader` is the way back for one month after 0.1.56; backtrader stays installed with the package until then. The engine that was not chosen is never imported. On Tradewind, importing `pwb.backtesting` also makes the name `backtrader` resolve to Tradewind, so a strategy that does `import backtrader as bt` afterwards runs on the same engine; if backtrader was imported first, a warning says so (call `pwb.engine.use()` first, or set `PWB_ENGINE=backtrader`). A strategy that needs the engine module takes it from the package, `from pwb.backtesting import bt`, and runs on whichever was chosen; `pwb.backtesting.engine_name()` says which. Selecting after the import raises, rather than leaving half the classes on each engine.
 
 ## Example of trading strategy
 
@@ -21,8 +21,8 @@ Every class in `pwb_toolbox.backtesting` is built on one engine, bound when the 
 ```python
 import numpy as np
 import backtrader as bt
-import pwb_toolbox.backtesting as pwb_bt
-import pwb_toolbox.datasets as pwb_ds
+import pwb.backtesting as pwb_bt
+import pwb.datasets as pwb_ds
 
 
 # ────────────────────────────────────────────────────────────────
@@ -259,7 +259,7 @@ equal weight, gross exposure `leverage`. Momentum 12-1 by deciles on the S&P 500
 point in time, with a 50 bp/yr borrow on the short leg:
 
 ```python
-from pwb_toolbox.backtesting import (
+from pwb.backtesting import (
     CrossSectionalQuantileSignal,
     MonthlyLongShortQuantilePortfolio,
     run_strategy,
@@ -333,9 +333,9 @@ one `Checks: lookahead pass, universe pass, execution pass, costs pass (3 ms)` l
 | `execution` | an order filled on the bar whose data produced it (cheat-on-close, cheat-on-open) | nothing was filled; or an `order_target_*` sent on a name that already had an open order on the same bar (see below) |
 | `costs` | more than 20 % of the traded value of stocks and ETFs charged the default floor instead of a measured spread | more than 5 % of it; or a flat commission set by the strategy; or a book that held short positions with `short_borrow_bps=0` ("short leg carries no borrow cost") |
 
-The rules and thresholds are in `pwb_toolbox/backtesting/checks.py`; the look-ahead
-analysis is `pwb_toolbox/backtesting/lookahead.py` (also `python -m
-pwb_toolbox.backtesting.lookahead strategy.py`). A check never stops a backtest: one
+The rules and thresholds are in `pwb/backtesting/checks.py`; the look-ahead
+analysis is `pwb/backtesting/lookahead.py` (also `python -m
+pwb.backtesting.lookahead strategy.py`). A check never stops a backtest: one
 that cannot run is reported as `warn` with the reason. `PWB_HARNESS_CHECKS=0` in the
 environment switches them off. When the book held short positions, the `costs`
 detail carries `shortBorrowBps`, `shortBorrowCost`, `shortBorrowStartNavShare` and
@@ -362,7 +362,7 @@ close. The cost of a fill is half the quoted spread, in dollars, from
 `Options-Yearly-TransactionCostParams`:
 
 ```python
-from pwb_toolbox.backtesting import options_half_spread, options_cost_breakdown, option_volume_tier
+from pwb.backtesting import options_half_spread, options_cost_breakdown, option_volume_tier
 
 tier = option_volume_tier(mean_daily_option_volume)          # 0 (<1k contracts) to 4 (>1M)
 otm = strike / spot if call else spot / strike
@@ -427,11 +427,11 @@ spreads and gradual rolls; needs Tradewind with rank rules (spec/09 § 11).
 
 #### Chains, listed contracts and costs, point in time
 
-For research outside `run_strategy`, `pwb_toolbox.datasets` rebuilds what a strategy
+For research outside `run_strategy`, `pwb.datasets` rebuilds what a strategy
 could know on each session:
 
 ```python
-from pwb_toolbox.datasets import load_futures_chain, load_futures_contracts
+from pwb.datasets import load_futures_chain, load_futures_contracts
 
 chain = load_futures_chain("CL", "2020-01-01", "2024-12-31", ranks=(1, 2),
                            roll_rule="volume", adjustment="none")
@@ -607,7 +607,7 @@ The backtesting package is composed of a few focused modules:
 - `universe` – helpers for building trading universes (e.g. most liquid symbols).
 
 
-`pwb_toolbox.backtesting.strategies` ships a collection of portfolio templates
+`pwb.backtesting.strategies` ships a collection of portfolio templates
 with different rebalancing rules and signal expectations:
 
 - **DailyEqualWeightPortfolio** – holds all assets with a long signal and

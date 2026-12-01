@@ -16,9 +16,9 @@ import unittest
 
 import numpy as np
 
-from pwb_toolbox.backtesting import BaseStrategy
-from pwb_toolbox.backtesting import backtest_engine as be
-from pwb_toolbox.backtesting import checks
+from pwb.backtesting import BaseStrategy
+from pwb.backtesting import backtest_engine as be
+from pwb.backtesting import checks
 
 from _synthetic import offline, panel
 

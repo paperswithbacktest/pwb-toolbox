@@ -1,4 +1,4 @@
-"""The disk cache of prepared data (``pwb_toolbox.datasets.prepared_cache``).
+"""The disk cache of prepared data (``pwb.datasets.prepared_cache``).
 
 What it must guarantee: a hit returns, bit for bit, what the computation
 returns; a new revision of a dataset, a new version of the code or a degraded
@@ -19,9 +19,9 @@ from unittest import mock
 import numpy as np
 import pandas as pd
 
-import pwb_toolbox.backtesting.commission as commission
-import pwb_toolbox.datasets as ds
-from pwb_toolbox.datasets import prepared_cache as pc
+import pwb.backtesting.commission as commission
+import pwb.datasets as ds
+from pwb.datasets import prepared_cache as pc
 
 
 def _fresh_process():
@@ -238,7 +238,7 @@ class DecoratorTest(_CacheTest):
         @pc.cached("warns")
         def compute():
             pc.note_revision("hub", "paperswithbacktest/Fake", self.sha[0])
-            ds._warn_unbounded_minute("Test-1Min-Price", ["AAA"])  # raised by pwb_toolbox code
+            ds._warn_unbounded_minute("Test-1Min-Price", ["AAA"])  # raised by pwb code
             warnings.warn("the test's own warning is not the cache's business")
             return 1
 
@@ -410,7 +410,7 @@ class CostScheduleTest(_CacheTest):
 
 _WRITER = textwrap.dedent("""
     import sys, numpy as np, pandas as pd
-    from pwb_toolbox.datasets import prepared_cache as pc
+    from pwb.datasets import prepared_cache as pc
     path, seed = sys.argv[1], int(sys.argv[2])
     df = pd.DataFrame(np.random.default_rng(0).normal(size=(200_000, 8)))
     for _ in range(15):

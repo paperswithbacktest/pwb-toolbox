@@ -17,7 +17,7 @@ import unittest
 import numpy as np
 import pandas as pd
 
-import pwb_toolbox.datasets as ds
+import pwb.datasets as ds
 
 
 def _old_resolve(frames: dict, reused: dict, start_date, end_date) -> dict:

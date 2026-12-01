@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from pwb_toolbox.datasets import futures as fut
+from pwb.datasets import futures as fut
 
 
 def _tables():

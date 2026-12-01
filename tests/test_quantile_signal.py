@@ -14,13 +14,13 @@ from unittest import mock
 import numpy as np
 import pandas as pd
 
-from pwb_toolbox.backtesting import (
+from pwb.backtesting import (
     BaseStrategy,
     CrossSectionalQuantileSignal,
     MonthlyLongShortQuantilePortfolio,
 )
-from pwb_toolbox.backtesting import backtest_engine as be
-from pwb_toolbox.backtesting import engine_name
+from pwb.backtesting import backtest_engine as be
+from pwb.backtesting import engine_name
 
 from _synthetic import offline, panel
 

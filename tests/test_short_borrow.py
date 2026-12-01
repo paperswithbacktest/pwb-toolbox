@@ -25,10 +25,10 @@ from unittest import mock
 
 import numpy as np
 
-from pwb_toolbox.backtesting import BaseStrategy
-from pwb_toolbox.backtesting import backtest_engine as be
-from pwb_toolbox.backtesting import checks
-from pwb_toolbox.backtesting import engine_name
+from pwb.backtesting import BaseStrategy
+from pwb.backtesting import backtest_engine as be
+from pwb.backtesting import checks
+from pwb.backtesting import engine_name
 
 import _long_short_book as book
 import test_pit_hold_accounting as acc

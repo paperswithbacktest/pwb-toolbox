@@ -10,8 +10,8 @@ name while it is out of the universe (the harness marks it through the cash).
 
 import numpy as np
 
-from pwb_toolbox.backtesting import BaseStrategy
-from pwb_toolbox.backtesting import backtest_engine as be
+from pwb.backtesting import BaseStrategy
+from pwb.backtesting import backtest_engine as be
 
 from _synthetic import offline, panel, walk
 

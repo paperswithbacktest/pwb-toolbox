@@ -14,8 +14,8 @@ from unittest import mock
 import numpy as np
 import pandas as pd
 
-import pwb_toolbox.datasets as ds
-from pwb_toolbox.datasets import index_currencies as ic
+import pwb.datasets as ds
+from pwb.datasets import index_currencies as ic
 
 DAY = "2024-12-30"
 

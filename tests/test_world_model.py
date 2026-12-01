@@ -15,8 +15,8 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from pwb_toolbox.world_model import WorldModel, WorldModelNotAvailable
-from pwb_toolbox.world_model import _pit
+from pwb.world_model import WorldModel, WorldModelNotAvailable
+from pwb.world_model import _pit
 
 IDENTIFIERS_SCHEMA = pa.schema([
     ("entity_id", pa.string()), ("scheme", pa.string()), ("value", pa.string()),
@@ -556,7 +556,7 @@ class HubSourceOffline(unittest.TestCase):
 
     def test_current_revision_and_shard_window(self):
         snapshot = ("abc123", ["data/train-2000.parquet", "data/train-2030.parquet", "README.md"])
-        with self.mock.patch("pwb_toolbox.datasets._hub_snapshot", return_value=snapshot), \
+        with self.mock.patch("pwb.datasets._hub_snapshot", return_value=snapshot), \
              self.mock.patch("huggingface_hub.hf_hub_download", side_effect=self._download):
             model = WorldModel()
             self.assertEqual(model.resolve("AAA", "2020-01-02"), "E_A")
@@ -578,7 +578,7 @@ class HubSourceOffline(unittest.TestCase):
         self.assertEqual(self.downloads[0][2], "def456")
 
     def test_unreadable_dataset_is_said(self):
-        with self.mock.patch("pwb_toolbox.datasets._hub_snapshot", side_effect=RuntimeError("404")):
+        with self.mock.patch("pwb.datasets._hub_snapshot", side_effect=RuntimeError("404")):
             with self.assertRaisesRegex(WorldModelNotAvailable, "WorldModel-Identifiers"):
                 WorldModel().resolve("AAA", "2020-01-02")
 

@@ -8,8 +8,8 @@ Synthetic tables, no download, no engine.
 
 import pandas as pd
 
-from pwb_toolbox.backtesting import futures_run
-from pwb_toolbox.datasets import futures as fds
+from pwb.backtesting import futures_run
+from pwb.datasets import futures as fds
 
 
 def _tables():

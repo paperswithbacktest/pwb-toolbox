@@ -5,7 +5,7 @@ import pytest
 
 pytest.importorskip("tradewind.futures")
 
-from pwb_toolbox.datasets import futures_chain as fc  # noqa: E402
+from pwb.datasets import futures_chain as fc  # noqa: E402
 
 DAYS = pd.bdate_range("2021-12-01", "2022-02-28")
 # CL rolls through every month: G22, H22, J22, K22 are its cycle
