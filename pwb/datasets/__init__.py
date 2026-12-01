@@ -1952,13 +1952,15 @@ def load_dataset(
     start=None,
     end=None,
     columns=None,
+    *,
+    split="train",
 ):
     """Load a PWB dataset as a pandas DataFrame.
 
     Parameters
     ----------
     path : str
-        Dataset name, e.g. ``"Stocks-Daily-Price"`` or ``"Stocks-1Min-Price"``.
+        Dataset name, optionally prefixed with ``paperswithbacktest/``.
     symbols : str or list of str, optional
         Keep only these symbols. The filter is pushed down to each shard's
         read, so memory stays bounded to the matching rows. Universe names
@@ -1983,6 +1985,9 @@ def load_dataset(
         ``date``/``datetime``). For the minute datasets the read never
         materialises the other columns. An unknown column is an error.
 
+    split : str, optional
+        Named table to read. Most datasets use ``"train"``.
+
     Without ``start``, ``end`` and ``columns`` the behaviour is unchanged. A
     minute dataset loaded without ``start``/``end`` still loads, but warns
     (``UnboundedMinuteLoadWarning``): it downloads every month, ~75 GB for
@@ -2003,7 +2008,8 @@ def load_dataset(
             "which downloads only the chains and months asked for."
         )
 
-    split = "train"
+    if isinstance(path, str):
+        path = path.removeprefix("paperswithbacktest/")
     pwb_api_key = _get_pwb_api_key()
 
     if isinstance(columns, str):
