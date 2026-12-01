@@ -1,9 +1,16 @@
 # Changelog
 
 Earlier releases are described in their pull requests and on PyPI; this file starts
-with 0.1.56.
+with 0.1.56. From 0.2.0 on, versions follow SemVer and every release has its section here
+(see `RELEASING.md`).
 
-## 0.2.0 (unreleased): `pwb-toolbox` becomes `paperswithbacktest`, import `pwb`
+## Unreleased
+
+- Release process: `RELEASING.md` (version policy, checklist) and `.github/workflows/release.yml`
+  (tag `vX.Y.Z` → checks, build of both distributions, end-to-end backtests against the
+  previous release, PyPI trusted publishing). No more `twine upload` by hand.
+
+## 0.2.0 (1 Dec 2026): `pwb-toolbox` becomes `paperswithbacktest`, import `pwb`
 
 - The package is `pwb` (`pip install paperswithbacktest`); the code is the 0.1.57 code
   (futures chains, `tradewind>=0.0.4`) under its new name (`git mv`, history kept). Engine, defaults and NAVs are unchanged:

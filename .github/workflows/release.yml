@@ -1,0 +1,127 @@
+name: release
+# Un tag `vX.Y.Z` sur main publie paperswithbacktest X.Y.Z et l'alias pwb-toolbox X.Y.Z :
+#   check   : tag = version de setup.cfg = version de compat/pwb-toolbox/setup.cfg = __version__,
+#             section `## X.Y.Z` dans CHANGELOG.md, tests, construction des deux paquets,
+#             twine check, installation des roues dans un venv vide ;
+#   e2e     : de vrais backtests du catalogue (tools/release/e2e.py) contre la version
+#             précédente, sur les mêmes données le même jour ;
+#   publish : PyPI par « trusted publishing » (OIDC) : aucun jeton PyPI stocké nulle part.
+# Voir RELEASING.md (politique de version et ce qu'il faut configurer sur PyPI et GitHub).
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      TQDM_DISABLE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: le tag, les versions et le CHANGELOG concordent
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          lib=$(sed -n 's/^version = //p' setup.cfg)
+          alias=$(sed -n 's/^version = //p' compat/pwb-toolbox/setup.cfg)
+          code=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' pwb/__init__.py)
+          echo "tag $tag, setup.cfg $lib, alias $alias, __version__ $code"
+          case "$tag" in *dev*|*rc*|*a*|*b*) echo "une pré-version ne se publie pas par ce workflow"; exit 1 ;; esac
+          test "$tag" = "$lib" && test "$tag" = "$alias" && test "$tag" = "$code" \
+            || { echo "le tag doit être v$lib, égal aux trois versions"; exit 1; }
+          grep -qE "^## $tag( |$)" CHANGELOG.md || { echo "CHANGELOG.md n'a pas de section ## $tag"; exit 1; }
+          if grep -qE "^## $tag .*unreleased" CHANGELOG.md; then echo "la section $tag est encore « unreleased »"; exit 1; fi
+          # L'alias exige la bibliothèque de même version.
+          grep -q "paperswithbacktest>=$tag" compat/pwb-toolbox/setup.cfg \
+            || { echo "compat/pwb-toolbox doit exiger paperswithbacktest>=$tag"; exit 1; }
+      - run: python -m pip install --upgrade pip build twine
+      - run: python -m pip install -e . "pandas==2.3.*" "numpy==2.2.*" "pytest>=8"
+      - run: python -m pytest -q -p no:cacheprovider
+      - run: python -m build --outdir dist/ .
+      - run: python -m build --outdir dist/ compat/pwb-toolbox
+      - run: twine check --strict dist/*
+      - name: les roues s'installent et s'importent hors de l'arbre source
+        run: |
+          python -m venv /tmp/wheel-env
+          /tmp/wheel-env/bin/pip install -q dist/*.whl
+          cd /tmp && /tmp/wheel-env/bin/python -c "import pwb; print(pwb.__version__)"
+          cd /tmp && /tmp/wheel-env/bin/python -c "import pwb_toolbox, pwb; assert pwb_toolbox.datasets is pwb.datasets"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  e2e:
+    # Données du catalogue et fiches de papers (privé) : deux secrets, lus seulement ici.
+    #   PAPERS_READ_TOKEN : jeton fin GitHub, Contents: read sur paperswithbacktest/papers ;
+    #   HF_ACCESS_TOKEN   : jeton Hugging Face en lecture d'un compte qui a accepté les jeux
+    #                       à accès restreint (Futures-Daily-Price compris).
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: paperswithbacktest/papers
+          token: ${{ secrets.PAPERS_READ_TOKEN }}
+          path: papers
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/*/
+            /published/*/strategy.py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - name: bout en bout (candidate contre version précédente)
+        env:
+          HF_ACCESS_TOKEN: ${{ secrets.HF_ACCESS_TOKEN }}
+        run: python tools/release/e2e.py --papers papers --wheels dist --work /tmp/e2e --expect-version "${GITHUB_REF_NAME#v}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-report
+          path: |
+            /tmp/e2e/report.md
+            /tmp/e2e/results.json
+
+  publish:
+    needs: [check, e2e]
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/paperswithbacktest/
+    permissions:
+      id-token: write  # trusted publishing : PyPI accepte le jeton OIDC de ce job
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      # La bibliothèque d'abord : l'alias pwb-toolbox X.Y.Z exige paperswithbacktest>=X.Y.Z.
+      - name: séparer les deux distributions
+        run: |
+          mkdir -p dist-lib dist-alias
+          mv dist/paperswithbacktest-* dist-lib/
+          mv dist/pwb_toolbox-* dist/pwb-toolbox-* dist-alias/ 2>/dev/null || true
+          ls dist-lib dist-alias
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist-lib/
+          print-hash: true
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist-alias/
+          print-hash: true

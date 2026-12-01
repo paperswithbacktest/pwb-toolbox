@@ -1,0 +1,5 @@
+# Écarts attendus entre la version candidate et la précédente (tools/release/e2e.py).
+# Une ligne par classe dont le Sharpe a le droit de bouger au-delà de la tolérance, avec la
+# raison et la pull request ; vidé après chaque publication.
+#
+# classe	raison

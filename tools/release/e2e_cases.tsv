@@ -1,0 +1,10 @@
+# Cas de bout en bout d'une version (tools/release/e2e.py) : une vraie fiche du catalogue par
+# classe d'actifs, lancée par le harnais de papers exactement comme le catalogue la lance.
+# Les fiches viennent du dépôt papers (privé), lu au moment du test : aucun code de fiche
+# n'est copié dans ce dépôt public.
+#
+# classe	strategy (chemin dans papers)
+stocks	published/a_closed_form_solution_for_optimal_mean_reverting_trading_strategies/strategy.py
+etfs	published/the_optimism_cycle_sell_in_may/strategy.py
+forex	published/current_account_uncertainty_and_currency_premia/strategy.py
+futures	published/limits_to_arbitrage_and_commodity_index_investment_front_running_the_goldman_roll/strategy.py
