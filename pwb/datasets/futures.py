@@ -40,9 +40,11 @@ import os
 import warnings
 from typing import Iterable, Mapping, Optional, Union
 
+import numpy as np
 import pandas as pd
 
 FUTURES_DAILY_DATASET = "Futures-Daily-Price"
+VX_FUTURES_DATASET = "paperswithbacktest/Futures-Daily-VX"
 TABLES = ("daily", "contracts", "continuous")
 KINDS = TABLES + ("chain",)
 ADJUSTMENTS = {"ratio": "ratio_adj", "difference": "diff_adj"}
@@ -62,9 +64,23 @@ def _as_roots(roots: Roots) -> Optional[list]:
     return names
 
 
-def _read_table(table: str, use_hf: bool = False, start=None, end=None) -> pd.DataFrame:
+def _read_table(table: str, use_hf: bool = False, start=None, end=None,
+                dataset: str = FUTURES_DAILY_DATASET) -> pd.DataFrame:
     """One table of the dataset, through the same sources as ``load_dataset``."""
-    from . import _Window, _load_dataset_from_hf, _load_dataset_from_pwb
+    from . import _Window, _load_dataset_from_hf, _load_dataset_from_pwb, load_dataset
+
+    if dataset.removeprefix("paperswithbacktest/") == "Futures-Daily-VX":
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=r".*carry no period in their names.*")
+            rows = load_dataset(VX_FUTURES_DATASET, split=table, start=start, end=end, use_hf=True)
+        if table != "continuous":
+            # The historical prices were already divided by ten before the
+            # 2007 specification change. The modern multiplier also gives
+            # the correct dollar value for those renormalised quotations.
+            rows = rows.assign(multiplier=1_000.0, tick_size=0.05, currency="USD")
+        return rows
+
+    dataset = dataset.removeprefix("paperswithbacktest/")
 
     bounds = {}
     if table != "contracts" and (start is not None or end is not None):
@@ -77,8 +93,8 @@ def _read_table(table: str, use_hf: bool = False, start=None, end=None) -> pd.Da
         # each table is one file: the window filters its rows, there are no shards to skip
         warnings.filterwarnings("ignore", message=r".*carry no period in their names.*")
         if pwb_api_key and not use_hf:
-            return _load_dataset_from_pwb(FUTURES_DAILY_DATASET, split=table, pwb_api_key=pwb_api_key, **bounds)
-        return _load_dataset_from_hf(FUTURES_DAILY_DATASET, split=table, hf_token=hf_token, **bounds)
+            return _load_dataset_from_pwb(dataset, split=table, pwb_api_key=pwb_api_key, **bounds)
+        return _load_dataset_from_hf(dataset, split=table, hf_token=hf_token, **bounds)
 
 
 def _clean(df: pd.DataFrame) -> pd.DataFrame:
@@ -98,8 +114,12 @@ def _continuous_view(df: pd.DataFrame, adjust: Optional[str]) -> pd.DataFrame:
     if adjust is None:
         return df
     keys = ["date", "root", "rank", "symbol", "last_trade_date", "rolled"]
+    if "known_at" in df:
+        keys.append("known_at")
     if adjust == "none":
-        good = df["settlement"].notna() & ~df["settlement_suspect"].astype(bool)
+        good = df["settlement"].notna()
+        if "settlement_suspect" in df:
+            good &= ~df["settlement_suspect"].astype(bool)
         out = df[keys + ["open", "high", "low"]].copy()
         out["close"] = df["settlement"].where(good, df["close"])
     elif adjust in ADJUSTMENTS:
@@ -114,8 +134,9 @@ def _continuous_view(df: pd.DataFrame, adjust: Optional[str]) -> pd.DataFrame:
 
 
 def load_futures(roots: Roots = None, kind: str = "daily", rank: Union[int, Iterable[int], None] = None,
-                 adjust: Optional[str] = None, start=None, end=None, use_hf: bool = False):
-    """Read ``Futures-Daily-Price``.
+                 adjust: Optional[str] = None, start=None, end=None, use_hf: bool = False,
+                 *, dataset: str = FUTURES_DAILY_DATASET):
+    """Read the futures chain and continuous tables.
 
     Parameters
     ----------
@@ -139,6 +160,8 @@ def load_futures(roots: Roots = None, kind: str = "daily", rank: Union[int, Iter
         Date window (``daily`` and ``continuous``; ignored by ``contracts`` and ``chain``).
     use_hf : bool
         Read from the Hub even when ``PWB_API_KEY`` is set.
+    dataset : str
+        Defaults to ``Futures-Daily-Price``. ``Futures-Daily-VX`` is read from the private Hub dataset.
     """
     if kind not in KINDS:
         raise ValueError(f"kind is one of {KINDS}")
@@ -146,11 +169,14 @@ def load_futures(roots: Roots = None, kind: str = "daily", rank: Union[int, Iter
         raise ValueError("rank and adjust apply to kind='continuous' only")
     names = _as_roots(roots)
     table = "contracts" if kind == "chain" else kind
-    df = _clean(_read_table(table, use_hf=use_hf, start=start, end=end))
+    source = {"dataset": dataset} if dataset != FUTURES_DAILY_DATASET else {}
+    if table == "contracts":
+        start = end = None
+    df = _clean(_read_table(table, use_hf=use_hf, start=start, end=end, **source))
     if names is not None:
         missing = sorted(set(names) - set(df["root"].unique()))
         if missing:
-            warnings.warn(f"{FUTURES_DAILY_DATASET}: no {table} rows for roots {missing}", stacklevel=2)
+            warnings.warn(f"{dataset}: no {table} rows for roots {missing}", stacklevel=2)
         df = df[df["root"].isin(names)]
     if kind == "continuous":
         if rank is not None:
@@ -165,6 +191,52 @@ def load_futures(roots: Roots = None, kind: str = "daily", rank: Union[int, Iter
         chains = chains_from_contracts(df)
         return chains[names[0]] if isinstance(roots, str) and names[0] in chains else chains
     return df
+
+
+def constant_maturity_weights(daily: pd.DataFrame, maturity: int, min_business_days: int = 5) -> pd.DataFrame:
+    """Daily market-value weights of the actual contracts bracketing a calendar-day tenor.
+
+    A time interpolation coefficient is multiplied by its contract price before
+    normalisation. The resulting weights invest in the two quoted contracts.
+    Sessions without a complete bracket are omitted. Use each row only after
+    the underlying settlement has become available.
+    """
+    day = pd.to_datetime(daily["date"])
+    expiry = pd.to_datetime(daily["last_trade_date"])
+    price = daily["settlement"].where(daily["settlement"].gt(0), daily["close"])
+    valid = expiry.gt(day) & price.gt(0)
+    if "known_at" in daily:
+        release = pd.to_datetime(daily["known_at"], utc=True, errors="coerce")
+        local_day = release.dt.tz_convert("America/Chicago").dt.tz_localize(None).dt.normalize()
+        valid &= local_day.eq(day)
+    eligible = pd.DataFrame({
+        "date": day[valid], "expiry": expiry[valid],
+        "symbol": daily.loc[valid, "symbol"], "price": price[valid],
+    })
+    eligible["days"] = (eligible["expiry"] - eligible["date"]).dt.days
+    business_days = np.busday_count(
+        eligible["date"].to_numpy(dtype="datetime64[D]"), eligible["expiry"].to_numpy(dtype="datetime64[D]"),
+    )
+    eligible = eligible.loc[business_days >= min_business_days].sort_values(["date", "days", "symbol"])
+    weights = []
+    for date, quotes in eligible.groupby("date", sort=False):
+        lower = quotes.loc[quotes["days"].le(maturity)]
+        upper = quotes.loc[quotes["days"].ge(maturity)]
+        if lower.empty or upper.empty:
+            continue
+        near, far = lower.iloc[-1], upper.iloc[0]
+        if near["days"] == far["days"]:
+            weights.append((date, near["symbol"], 1.0, near["price"]))
+            continue
+        near_share = (far["days"] - maturity) / (far["days"] - near["days"])
+        near_value = near_share * near["price"]
+        far_value = (1 - near_share) * far["price"]
+        total = near_value + far_value
+        weights.extend((
+            (date, near["symbol"], near_value / total, near["price"]),
+            (date, far["symbol"], far_value / total, far["price"]),
+        ))
+    return pd.DataFrame(weights, columns=["date", "symbol", "weight", "price"])
 
 
 # -- Tradewind --------------------------------------------------------------------------------------
@@ -252,19 +324,21 @@ def engine_table(daily: pd.DataFrame) -> pd.DataFrame:
 MAX_CONTINUOUS_RANK = 6
 
 
-def contract_symbols(roots: Roots, ranks: Iterable[int] = (1, 2), start=None, end=None, use_hf: bool = False) -> set:
+def contract_symbols(roots: Roots, ranks: Iterable[int] = (1, 2), start=None, end=None,
+                     use_hf: bool = False, *, dataset: str = FUTURES_DAILY_DATASET) -> set:
     """The contracts the rolled series of ``roots`` hold at ``ranks`` (the ``continuous``
     table, rolled on volume) over the window: the contracts a strategy rolling the first
     nearby can hold, without the far months it never trades."""
     ranks = [int(r) for r in ranks]
-    cont = load_futures(roots, kind="continuous", rank=ranks, start=start, end=end, use_hf=use_hf)
+    source = {"dataset": dataset} if dataset != FUTURES_DAILY_DATASET else {}
+    cont = load_futures(roots, kind="continuous", rank=ranks, start=start, end=end, use_hf=use_hf, **source)
     return set(cont["symbol"].astype(str))
 
 
 def add_futures(engine, roots: Roots, start=None, end=None, margins=None, maintenance_margins=None,
                 commission=0.0, continuous_adjust: Optional[str] = None, continuous_rule=None,
                 at_expiry: str = "raise", on_margin_call: str = "liquidate", use_hf: bool = False,
-                ranks: Optional[Iterable[int]] = (1, 2)) -> dict:
+                ranks: Optional[Iterable[int]] = (1, 2), *, dataset: str = FUTURES_DAILY_DATASET) -> dict:
     """Load the contracts of ``roots`` and add them to a Tradewind ``engine``.
 
     One ``FutureData`` per contract (its close is the settlement), the per-contract
@@ -286,9 +360,11 @@ def add_futures(engine, roots: Roots, start=None, end=None, margins=None, mainte
     names = _as_roots(roots)
     if names is None:
         raise ValueError("name the roots to trade: every root of the table is ~17,000 feeds")
-    daily = load_futures(names, kind="daily", start=start, end=end, use_hf=use_hf)
+    source = {"dataset": dataset} if dataset != FUTURES_DAILY_DATASET else {}
+    daily = load_futures(names, kind="daily", start=start, end=end, use_hf=use_hf, **source)
     if ranks is not None:
-        daily = daily[daily["symbol"].isin(contract_symbols(names, ranks, start=start, end=end, use_hf=use_hf))]
+        keep = contract_symbols(names, ranks, start=start, end=end, use_hf=use_hf, **source)
+        daily = daily[daily["symbol"].isin(keep)]
     found = sorted(daily["root"].unique())
     if not found:
         raise ValueError(f"no sessions for roots {names} in the window")

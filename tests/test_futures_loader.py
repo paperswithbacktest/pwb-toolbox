@@ -146,3 +146,61 @@ def test_a_root_without_multiplier_has_no_chain_and_no_spec(tables, monkeypatch)
     assert set(chains) == {"CL"}
     with pytest.raises(ValueError, match="no multiplier"):
         fut.futures_specs(c[c.root == "GC"])
+
+
+def test_private_vx_reads_named_tables_and_retains_availability(monkeypatch):
+    from pwb import datasets
+
+    snapshot = _tables()
+    for table, rows in snapshot.items():
+        rows = rows.loc[rows["root"].eq("CL")].copy()
+        rows["root"] = "VX"
+        rows["symbol"] = rows["symbol"].str.replace("CL", "VX", regex=False)
+        if "date" in rows:
+            rows["known_at"] = rows["date"].dt.tz_localize("UTC") + pd.Timedelta(hours=23)
+        snapshot[table] = rows.drop(columns=["multiplier", "tick_size", "currency", "settlement_suspect"], errors="ignore")
+    requests = []
+
+    def read(name, split, **kwargs):
+        requests.append((name, split, kwargs["use_hf"]))
+        return snapshot[split].copy()
+
+    monkeypatch.setattr(datasets, "load_dataset", read)
+    repo = "paperswithbacktest/Futures-Daily-VX"
+    daily = fut.load_futures("VX", dataset=repo)
+    assert daily["multiplier"].eq(1000).all() and daily["tick_size"].eq(0.05).all()
+    assert daily["currency"].eq("USD").all()
+    raw = fut.load_futures("VX", kind="continuous", rank=1, adjust="none", dataset=repo)
+    assert "known_at" in raw and raw["close"].notna().all()
+    assert fut.contract_symbols("VX", ranks=[1], dataset=repo) == {"VXG20", "VXH20"}
+    assert requests == [(repo, "daily", True), (repo, "continuous", True), (repo, "continuous", True)]
+
+
+def test_standard_loader_accepts_the_qualified_name_and_named_split(monkeypatch):
+    from pwb import datasets
+
+    monkeypatch.setenv("HF_ACCESS_TOKEN", "test-token")
+    seen = []
+
+    def read(name, split, **kwargs):
+        seen.append((name, split))
+        return pd.DataFrame({"symbol": ["VXG20"], "date": ["2020-01-02"]})
+
+    monkeypatch.setattr(datasets, "_load_dataset_from_hf", read)
+    rows = datasets.load_dataset("paperswithbacktest/Futures-Daily-VX", split="daily", use_hf=True)
+    assert rows["symbol"].tolist() == ["VXG20"]
+    assert seen == [("Futures-Daily-VX", "daily")]
+
+
+def test_constant_maturity_uses_observed_brackets_and_price_weights():
+    snapshot = pd.DataFrame({
+        "date": ["2024-01-03"] * 3,
+        "last_trade_date": ["2024-01-23", "2024-02-02", "2024-02-12"],
+        "symbol": ["VXG24", "VXF24-late", "VXH24"],
+        "settlement": [10.0, 100.0, 20.0], "close": [10.0, 100.0, 20.0],
+        "known_at": ["2024-01-03 23:00Z", "2024-01-04 23:00Z", "2024-01-03 23:00Z"],
+    })
+    result = fut.constant_maturity_weights(snapshot, 30)
+    assert result["symbol"].tolist() == ["VXG24", "VXH24"]
+    np.testing.assert_allclose(result["weight"], [1 / 3, 2 / 3])
+    assert fut.constant_maturity_weights(snapshot, 150).empty
