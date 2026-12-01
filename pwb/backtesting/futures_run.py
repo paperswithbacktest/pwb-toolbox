@@ -58,6 +58,7 @@ DEFAULT_OPTIONS = {
     "maintenance_margins": None,
     "on_margin_call": "liquidate",
     "end": None,
+    "dataset": None,           # alternate source for daily and continuous tables
 }
 
 
@@ -349,13 +350,16 @@ def _futures_daily(roots, start, options, held=None):
     when that passes the deepest rank of the ``continuous`` table)."""
     from ..datasets import futures as fds
 
-    daily = fds.load_futures(roots, kind="daily", start=start, end=options["end"])
+    window = {"start": start, "end": options["end"]}
+    if options["dataset"] is not None:
+        window["dataset"] = options["dataset"]
+    daily = fds.load_futures(roots, kind="daily", **window)
     held = held or {}
     if options["ranks"] is not None or held:
         keep = set()
         plain = [r for r in roots if r not in held]
         if plain and options["ranks"] is not None:
-            keep |= fds.contract_symbols(plain, options["ranks"], start=start, end=options["end"])
+            keep |= fds.contract_symbols(plain, options["ranks"], **window)
         elif plain:
             keep |= set(daily.loc[daily["root"].isin(plain), "symbol"].astype(str))
         for root, ranks in held.items():
@@ -366,11 +370,12 @@ def _futures_daily(roots, start, options, held=None):
                 keep |= set(daily.loc[daily["root"] == root, "symbol"].astype(str))
                 continue
             load = set(options["ranks"] or ()) | set(range(1, max(ranks) + 2))
-            keep |= fds.contract_symbols([root], sorted(load), start=start, end=options["end"])
+            keep |= fds.contract_symbols([root], sorted(load), **window)
         daily = daily[daily["symbol"].isin(keep)]
     missing = sorted(set(roots) - set(daily["root"].unique()))
     if missing:
-        raise ValueError(f"Futures-Daily-Price has no contract for roots {missing} in the window")
+        dataset = options["dataset"] or fds.FUTURES_DAILY_DATASET
+        raise ValueError(f"{dataset} has no contract for roots {missing} in the window")
     return daily, fds.engine_table(daily)
 
 
