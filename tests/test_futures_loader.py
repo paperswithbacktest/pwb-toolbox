@@ -190,3 +190,17 @@ def test_standard_loader_accepts_the_qualified_name_and_named_split(monkeypatch)
     rows = datasets.load_dataset("paperswithbacktest/Futures-Daily-VX", split="daily", use_hf=True)
     assert rows["symbol"].tolist() == ["VXG20"]
     assert seen == [("Futures-Daily-VX", "daily")]
+
+
+def test_constant_maturity_uses_observed_brackets_and_price_weights():
+    snapshot = pd.DataFrame({
+        "date": ["2024-01-03"] * 3,
+        "last_trade_date": ["2024-01-23", "2024-02-02", "2024-02-12"],
+        "symbol": ["VXG24", "VXF24-late", "VXH24"],
+        "settlement": [10.0, 100.0, 20.0], "close": [10.0, 100.0, 20.0],
+        "known_at": ["2024-01-03 23:00Z", "2024-01-04 23:00Z", "2024-01-03 23:00Z"],
+    })
+    result = fut.constant_maturity_weights(snapshot, 30)
+    assert result["symbol"].tolist() == ["VXG24", "VXH24"]
+    np.testing.assert_allclose(result["weight"], [1 / 3, 2 / 3])
+    assert fut.constant_maturity_weights(snapshot, 150).empty

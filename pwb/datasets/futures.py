@@ -40,6 +40,7 @@ import os
 import warnings
 from typing import Iterable, Mapping, Optional, Union
 
+import numpy as np
 import pandas as pd
 
 FUTURES_DAILY_DATASET = "Futures-Daily-Price"
@@ -190,6 +191,52 @@ def load_futures(roots: Roots = None, kind: str = "daily", rank: Union[int, Iter
         chains = chains_from_contracts(df)
         return chains[names[0]] if isinstance(roots, str) and names[0] in chains else chains
     return df
+
+
+def constant_maturity_weights(daily: pd.DataFrame, maturity: int, min_business_days: int = 5) -> pd.DataFrame:
+    """Daily market-value weights of the actual contracts bracketing a calendar-day tenor.
+
+    A time interpolation coefficient is multiplied by its contract price before
+    normalisation. The resulting weights invest in the two quoted contracts.
+    Sessions without a complete bracket are omitted. Use each row only after
+    the underlying settlement has become available.
+    """
+    day = pd.to_datetime(daily["date"])
+    expiry = pd.to_datetime(daily["last_trade_date"])
+    price = daily["settlement"].where(daily["settlement"].gt(0), daily["close"])
+    valid = expiry.gt(day) & price.gt(0)
+    if "known_at" in daily:
+        release = pd.to_datetime(daily["known_at"], utc=True, errors="coerce")
+        local_day = release.dt.tz_convert("America/Chicago").dt.tz_localize(None).dt.normalize()
+        valid &= local_day.eq(day)
+    eligible = pd.DataFrame({
+        "date": day[valid], "expiry": expiry[valid],
+        "symbol": daily.loc[valid, "symbol"], "price": price[valid],
+    })
+    eligible["days"] = (eligible["expiry"] - eligible["date"]).dt.days
+    business_days = np.busday_count(
+        eligible["date"].to_numpy(dtype="datetime64[D]"), eligible["expiry"].to_numpy(dtype="datetime64[D]"),
+    )
+    eligible = eligible.loc[business_days >= min_business_days].sort_values(["date", "days", "symbol"])
+    weights = []
+    for date, quotes in eligible.groupby("date", sort=False):
+        lower = quotes.loc[quotes["days"].le(maturity)]
+        upper = quotes.loc[quotes["days"].ge(maturity)]
+        if lower.empty or upper.empty:
+            continue
+        near, far = lower.iloc[-1], upper.iloc[0]
+        if near["days"] == far["days"]:
+            weights.append((date, near["symbol"], 1.0, near["price"]))
+            continue
+        near_share = (far["days"] - maturity) / (far["days"] - near["days"])
+        near_value = near_share * near["price"]
+        far_value = (1 - near_share) * far["price"]
+        total = near_value + far_value
+        weights.extend((
+            (date, near["symbol"], near_value / total, near["price"]),
+            (date, far["symbol"], far_value / total, far["price"]),
+        ))
+    return pd.DataFrame(weights, columns=["date", "symbol", "weight", "price"])
 
 
 # -- Tradewind --------------------------------------------------------------------------------------
