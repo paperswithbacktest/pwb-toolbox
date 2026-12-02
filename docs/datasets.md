@@ -21,7 +21,7 @@
 
 ## Arguments
 
-Load daily stock price data for specific symbols using the load_dataset function. The first call retrieves data for Apple and Microsoft. The second call retrieves the same stocks but without price adjustments (`adjust=False`). The third call loads daily price data for the S&P 500 index:
+Load daily stock price data for specific symbols using the load_dataset function. The first call retrieves data for Apple and Microsoft. The second call retrieves the same stocks with `adjust=False`: prices adjusted for splits but not for dividends, with `adj_close` next to them (see [Which price](#which-price-adjust-and-nominal)). The third call loads daily price data for the S&P 500 index:
 
 ```python
 import pwb.datasets as pwb_ds
@@ -42,6 +42,26 @@ df = pwb_ds.load_dataset(
     ["sp500"],
 )
 ```
+
+### Which price: `adjust` and `nominal`
+
+`Stocks-Daily-Price` has no raw price: its `close` and `adj_close` are both
+back-adjusted for every later split. On AAPL, 2020-08-28 (4-for-1 split on the 31st):
+
+| call | columns | AAPL `close` on 2020-08-28 |
+|---|---|---|
+| `load_dataset(...)` (`adjust=True`, also `get_pricing` and `run_strategy`) | `open/high/low/close` adjusted for splits **and** dividends (`adj_close` renamed `close`) | 120.96 |
+| `load_dataset(..., adjust=False)` | `open/high/low/close` adjusted for splits only, and `adj_close` | 124.81 (`adj_close` 120.96) |
+| `load_dataset(..., nominal=True)` | either of the above, plus `nominal_open/high/low/close` | `nominal_close` 499.23 |
+
+`adjust=False` is therefore not an unadjusted price. A filter or a sort on a price
+level must read `nominal_close`: the close times the ratios of `Stocks-Daily-Splits`
+dated after the row (`pwb.datasets.nominal_price(df)` on a frame loaded with
+`adjust=False`, `nominal_factor(symbols, dates)` for any rows). Checked against the raw
+price of ShortOverShorted, 1999-2026: 92.4 % of stock-months within 10 %, against
+43.3 % for `adj_close`. The 31 spin-offs recorded as splits (data-api#227) are
+applied, because `close` is adjusted with them (`distributions=False` leaves them out).
+`get_pricing(..., nominal=True)` adds the `nominal_close` field (stocks only).
 
 The `extend=True` argument instructs the function to return an extended historical data using indices, commodities, and bonds data.
 

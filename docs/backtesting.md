@@ -250,6 +250,26 @@ Short borrow: {"short_borrow_bps": 50.0, "total": 1843.12, "start_nav_share": 0.
 A `setcommission(interest=...)` of the strategy is not applied (the measured
 per-symbol schemes replace a strategy's scheme), so this is the only borrow cost.
 
+### Price filters: `data.nominal`
+
+`data.close` is the close back-adjusted for every later split and dividend: AAPL on
+2020-08-28 reads 120.96, for a share that traded at 499.23. Compared to a price level
+(`>= 5` dollars, penny stocks, a sort on the share price) it keeps the future reverse
+splits and drops the future winners. `run_strategy(..., nominal=True)` gives every feed a
+`nominal` line, the price of the date (`nominal_close`, see `pwb.datasets.nominal`):
+
+```python
+def next(self):
+    for d in self.datas:
+        if d.nominal[0] < 5:      # not d.close[0]
+            continue
+```
+
+Orders, fills and the NAV still use the adjusted prices, so the option changes nothing a
+strategy does not read. The line is NaN for a name outside `Stocks-Daily-Price` (ETFs,
+indices). On Tradewind it needs a release with feed lines
+(`pwb.backtesting.feeds.FEED_EXTRA_LINES`); without it `nominal=True` stops before loading.
+
 ### Long-short by quantiles
 
 `CrossSectionalQuantileSignal` ranks the whole universe once per bar and gives each

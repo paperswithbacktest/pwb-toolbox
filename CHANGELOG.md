@@ -3,6 +3,37 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
+## Unreleased
+
+**`nominal_close`: the price a stock traded at on the date.** `Stocks-Daily-Price` has no
+raw price: `close` and `adj_close` are both back-adjusted for later splits (AAPL on
+2020-08-28: 124.81 and 120.96, for a share that traded at 499.23). About 1 240 published
+strategies compare one of them to a price threshold
+(`reports/price-filter-lookahead-audit-2026-12-02.md`).
+
+- `pwb.datasets.nominal_price(df)` adds `nominal_open/high/low/close` to a frame of
+  `Stocks-Daily-Price` loaded with `adjust=False`: the split-adjusted prices times the
+  `Stocks-Daily-Splits` ratios dated after each row. `nominal_factor(symbols, dates)` gives
+  the factor for any rows, `load_splits()` the table. Checked against the raw price of
+  ShortOverShorted: 92.4 % of 844 653 stock-months within 10 % (43.3 % for `adj_close`).
+- The 31 distributions recorded as splits (data-api#227) are applied by default: `close` is
+  adjusted with the same ratios, and leaving them out divides the price by the ratio (GE on
+  2021-07-30: 8.07 instead of 12.95). `distributions=False` leaves them out, read from the
+  dataset's `event_type` column when it has one, otherwise from `DISTRIBUTION_ROWS`.
+- `load_dataset(..., nominal=True)` (`Stocks-Daily-Price` only) and
+  `get_pricing(..., nominal=True)` (or a `nominal_*` field; stocks only, absent for the other
+  names) return those columns.
+- `run_strategy(..., nominal=True)` builds its feeds with `NominalPandasData`: `data.nominal`
+  is the nominal close, NaN outside the stocks; orders, fills and NAV are unchanged. On
+  Tradewind it needs feed lines (paperswithbacktest/tradewind#67, not released yet):
+  `pwb.backtesting.feeds.FEED_EXTRA_LINES` tells, and `nominal=True` stops before loading
+  without them. backtrader has them.
+- `adjust=False` documented for what it returns: split-adjusted (not raw) open/high/low/close
+  **and** `adj_close`. The branch called `df.drop(columns=["adj_close"])` without keeping the
+  result; the dead line is removed and the behaviour kept, because 38 published strategies
+  read both columns from one `adjust=False` load.
+- Defaults unchanged: without `nominal`, every frame, panel and NAV is the one of 0.2.1.
+
 ## 0.2.1 (2026-12-02): private VX futures in the loader and the engine
 
 - `load_futures`, `contract_symbols` and `add_futures` take `dataset=`; `load_dataset` takes `split=`

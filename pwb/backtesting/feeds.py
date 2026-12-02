@@ -31,6 +31,7 @@ identical to the cent.
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
 
 from ..engine import load as _load_engine
 
@@ -72,3 +73,48 @@ else:
                 getattr(lines, datafield)[0] = values[idx]
             lines.datetime[0] = self._pwb_dtnum[idx]
             return True
+
+
+#: Whether the running engine's ``PandasData`` reads lines a subclass declares
+#: (``lines = ("nominal",)``). backtrader always has; Tradewind from the release
+#: that adds ``tradewind.feeds.EXTRA_LINES`` (paperswithbacktest/tradewind#67).
+FEED_EXTRA_LINES = bt.__name__ == "backtrader" or bool(getattr(bt.feeds, "EXTRA_LINES", False))
+
+
+def require_feed_lines() -> None:
+    """Raise unless the running engine's feeds take the lines a subclass declares."""
+    if not FEED_EXTRA_LINES:
+        raise RuntimeError(
+            "data.nominal needs an engine whose feeds take extra lines: this Tradewind "
+            "does not (it needs the release of paperswithbacktest/tradewind#67). Run "
+            "with PWB_ENGINE=backtrader, or read nominal_close from "
+            "pwb.datasets.get_pricing(..., nominal=True) outside the feed."
+        )
+
+
+class NominalPandasData(ArrayPandasData):
+    """``ArrayPandasData`` with one more line, ``nominal``: the price of the date.
+
+    It reads the ``nominal_close`` column of the frame (``get_pricing(...,
+    nominal=True)``, ``run_strategy(..., nominal=True)``), NaN when the frame
+    has none. ``data.close`` stays the adjusted close the strategy trades on;
+    ``data.nominal[0]`` is what a filter on a price level (``>= 5`` dollars,
+    penny stocks, a sort on the share price) must compare -- the adjusted
+    close is a level the stock reached only after its later splits (see
+    :mod:`pwb.datasets.nominal`).
+    """
+
+    lines = ("nominal",)
+    params = (("nominal", "nominal_close"),)
+
+    def __init__(self):
+        require_feed_lines()
+        # The engines take the parameters (``dataname`` among them) before
+        # ``__init__`` runs, so the frame is completed on ``self.p``.
+        frame = self.p.dataname
+        column = self.p.nominal
+        if isinstance(frame, pd.DataFrame) and isinstance(column, str) and column not in frame.columns:
+            # One feed class for every name of a panel: an ETF or an index has
+            # no nominal price, and reads NaN rather than failing.
+            self.p.dataname = frame.assign(**{column: np.nan})
+        super().__init__()
