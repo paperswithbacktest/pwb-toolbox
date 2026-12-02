@@ -16,7 +16,7 @@ from ..engine import load as _load_engine
 bt = _load_engine()  # Tradewind by default, backtrader on request; see pwb.engine
 from . import checks as _checks
 from . import lookahead as _lookahead
-from .feeds import ArrayPandasData
+from .feeds import ArrayPandasData, NominalPandasData, require_feed_lines
 
 
 def _apply_broker_kwargs(broker: bt.BrokerBase, kwargs: dict) -> None:
@@ -756,7 +756,7 @@ def _blank_out_bars(pivot_df: pd.DataFrame, membership: "_Membership") -> None:
     if not names:
         return
     mask = np.column_stack([membership.out[s] for s in names])
-    for field in ("open", "high", "low", "close"):
+    for field in ("open", "high", "low", "close", "nominal_close"):
         columns = [(s, field) for s in names]
         if any(c not in pivot_df.columns for c in columns):
             continue
@@ -1618,8 +1618,21 @@ def run_strategy(
     engine=None,
     futures=None,
     futures_options=None,
+    nominal=False,
 ):
     """Run a tactical asset allocation strategy with Backtrader (or Tradewind).
+
+    ``nominal`` -- give every feed a ``nominal`` line: ``data.nominal[0]`` is the
+    price the stock traded at on the bar (``nominal_close`` of
+    ``get_pricing(..., nominal=True)``), where ``data.close`` is the close
+    back-adjusted for later splits and dividends. A filter or a sort on a price
+    *level* (``>= 5`` dollars, penny stocks, the share price) must read it: on
+    the adjusted close, AAPL on 2020-08-28 is 121, for a share that traded at
+    499. NaN for a name outside ``Stocks-Daily-Price`` (ETFs, indices...). Orders,
+    fills and the NAV still use the adjusted prices: the option changes nothing
+    a strategy does not read. On Tradewind it needs a release with feed lines
+    (``pwb.backtesting.feeds.FEED_EXTRA_LINES``). ``False`` (default): the run
+    of the releases before it.
 
     ``futures`` -- futures roots (``["GC", "BZ"]``) the strategy trades as real
     contracts of ``Futures-Daily-Price``, on Tradewind only. Each root is one feed
@@ -1835,6 +1848,9 @@ def run_strategy(
     broker_kwargs = broker_kwargs or {}
     # Load the data from https://paperswithbacktest.com/datasets -- once, and
     # reused across attempts, because a re-run must not re-download anything.
+    if nominal:
+        require_feed_lines()  # before the download, not at the first feed
+    pricing_kwargs = {"nominal": True} if nominal else {}
     pivot_df = pwb_ds.get_pricing(
         symbol_list=symbols,
         fields=["open", "high", "low", "close"],
@@ -1843,6 +1859,7 @@ def run_strategy(
         # "hold" values a position carried through an exit at its real
         # prices, so it needs the rows the membership cut would drop.
         pit_cut=pit_exit != "hold",
+        **pricing_kwargs,
     )
     # Which feed each column came from (``get_pricing``), popped so pandas
     # does not carry it through every operation below.
@@ -1951,8 +1968,9 @@ def run_strategy(
         # Keyed by feed name, because that is what ``addcommissioninfo(name=...)``
         # matches on, and what the scheme reads the bar date from.
         feeds = {}
+        feed_cls = NominalPandasData if nominal else ArrayPandasData
         for symbol in pivot_df.columns.levels[0]:
-            data = ArrayPandasData(dataname=pivot_df[symbol].copy())
+            data = feed_cls(dataname=pivot_df[symbol].copy())
             cerebro.adddata(data, name=symbol)
             feeds[symbol] = data
         guard = {"liquidating": False}

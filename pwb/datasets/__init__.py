@@ -21,6 +21,14 @@ import requests
 from tqdm import tqdm
 
 from . import prepared_cache as _prepared
+from .nominal import (  # noqa: F401  (re-exported)
+    DISTRIBUTION_ROWS,
+    NOMINAL_COLUMNS,
+    SPLITS_DATASET,
+    load_splits,
+    nominal_factor,
+    nominal_price,
+)
 from .index_currencies import (  # noqa: F401  (re-exported)
     INDEX_CURRENCY,
     IndexCurrencyWarning,
@@ -1115,6 +1123,8 @@ def _load_dataset_from_hf(dataset_name: str, split: str, hf_token: str, symbols=
     return _read_parquet_files(local_files, desc=f"Load {dataset_name}", symbols=symbols,
                                columns=columns, window=_row_window(window))
 
+STOCKS_DAILY_DATASET = "Stocks-Daily-Price"
+
 DAILY_PRICE_DATASETS = [
     "Bonds-Daily-Price",
     "Commodities-Daily-Price",
@@ -1954,6 +1964,7 @@ def load_dataset(
     columns=None,
     *,
     split="train",
+    nominal=False,
 ):
     """Load a PWB dataset as a pandas DataFrame.
 
@@ -1965,7 +1976,24 @@ def load_dataset(
         Keep only these symbols. The filter is pushed down to each shard's
         read, so memory stays bounded to the matching rows. Universe names
         (``"sp500"``...) are resolved as before.
-    adjust, extend, to_usd, rate_to_price : bool
+    adjust : bool
+        Which prices of a daily price table come back under ``open``,
+        ``high``, ``low`` and ``close``. On ``Stocks-Daily-Price`` **neither
+        setting gives the price the stock traded at**: the table's two price
+        columns are both back-adjusted for every later split.
+
+        * ``True`` (default): ``adj_close``, adjusted for splits and
+          dividends (a total-return series), under the name ``close``; the
+          open, high and low are scaled by the same factor, and there is no
+          ``adj_close`` column.
+        * ``False``: the table's own ``open``/``high``/``low``/``close``,
+          adjusted for splits but not for dividends, **and** ``adj_close``
+          next to them. It is not an unadjusted price: AAPL on 2020-08-28 is
+          124.81, for a share that traded at 499.23. Strategies rely on
+          getting both columns from one read, so ``adj_close`` stays.
+
+        For the price of the date, pass ``nominal=True``.
+    extend, to_usd, rate_to_price : bool
         Post-processing of the daily price datasets. ``rate_to_price``
         turns the yields of ``Bonds-Daily-Price`` into zero-coupon prices,
         the TIPS real yields (``US5YT``...) included; see
@@ -1987,6 +2015,13 @@ def load_dataset(
 
     split : str, optional
         Named table to read. Most datasets use ``"train"``.
+    nominal : bool, optional
+        ``Stocks-Daily-Price`` only: add ``nominal_open``, ``nominal_high``,
+        ``nominal_low`` and ``nominal_close``, the prices the stock traded at
+        on the date (the split-adjusted prices times the
+        ``Stocks-Daily-Splits`` ratios dated after it; see
+        :mod:`pwb.datasets.nominal`). What a filter or a sort on a price
+        *level* must read. The other columns are those ``adjust`` gives.
 
     Without ``start``, ``end`` and ``columns`` the behaviour is unchanged. A
     minute dataset loaded without ``start``/``end`` still loads, but warns
@@ -2104,6 +2139,16 @@ def load_dataset(
     if path == "Universe-Daily-Price":
         df = _with_forex_inverse_names(df)
 
+    if nominal:
+        if path != STOCKS_DAILY_DATASET:
+            raise ValueError(
+                f"nominal=True: nominal prices exist for {STOCKS_DAILY_DATASET} only "
+                f"(the split table is a table of stocks), not for {path!r}"
+            )
+        # From the split-adjusted columns, before ``adjust`` replaces them with
+        # the dividend-adjusted ones.
+        df = nominal_price(df, assume_split_adjusted=True)
+
     if path in DAILY_PRICE_DATASETS:
         if adjust and "adj_close" in df.columns:
             adj_factor = df["adj_close"] / df["close"]
@@ -2120,9 +2165,12 @@ def load_dataset(
                 },
                 inplace=True,
             )
-        else:
-            if "adj_close" in df.columns:
-                df.drop(columns=["adj_close"])
+        # adjust=False: the table's split-adjusted open/high/low/close, and
+        # adj_close kept next to them. Until 0.2.1 this branch called
+        # ``df.drop(columns=["adj_close"])`` without keeping the result, so
+        # adj_close always stayed; 38 published strategies read both columns
+        # from one ``adjust=False`` load (a dividend yield, a total return next
+        # to a price), so the behaviour is kept and the dead line removed.
 
     if path in DAILY_PRICE_DATASETS and (extend and path == "ETFs-Daily-Price"):
         df = __extend_etfs(df)
@@ -2339,7 +2387,7 @@ def __extend_etfs(df_etfs):
     )
 
 
-ALLOWED_FIELDS = {"open", "high", "low", "close", "volume"}
+ALLOWED_FIELDS = {"open", "high", "low", "close", "volume", *NOMINAL_COLUMNS.values()}
 
 
 # Which repository a bare ticker resolves to when ``Universe-Daily-Price`` lists
@@ -2803,12 +2851,23 @@ def _pricing_shard_window(repo_id, names, extend, contested, reused_names, start
         return None
 
 
-def _load_for_pricing(repo_id, names, extend, shard_window):
+def _pricing_load_kwargs(repo_id, extend, nominal) -> dict:
+    """The ``load_dataset`` arguments of one repository of a ``get_pricing`` read."""
+    kwargs = {"extend": extend}
+    if nominal and repo_id == STOCKS_DAILY_DATASET:
+        # Passed only when asked for, so a loader replaced in a test keeps
+        # the signature it has always had.
+        kwargs["nominal"] = True
+    return kwargs
+
+
+def _load_for_pricing(repo_id, names, extend, shard_window, nominal=False):
+    kwargs = _pricing_load_kwargs(repo_id, extend, nominal)
     if shard_window is None:
-        return load_dataset(repo_id, names, extend=extend)
+        return load_dataset(repo_id, names, **kwargs)
     token = _SHARD_WINDOW.set(shard_window)
     try:
-        return load_dataset(repo_id, names, extend=extend)
+        return load_dataset(repo_id, names, **kwargs)
     finally:
         _SHARD_WINDOW.reset(token)
 
@@ -2822,6 +2881,7 @@ def get_pricing(
     extend=False,
     keep_single_level=False,  # backward-compat flag
     pit_cut=True,
+    nominal=False,
 ):
     """
     Fetch OHLC pricing for the requested symbols.
@@ -2832,8 +2892,11 @@ def get_pricing(
         One ticker or a list of tickers. Supports suffixed form "SYM.CAT"
         where CAT in {CRYPTO, STOCK, CMDTY, IDX, ETF, FX, BND}.
     fields : list[str] | None
-        Any subset of ["open", "high", "low", "close"].
-        Defaults to ["close"] for backward compatibility.
+        Any subset of ["open", "high", "low", "close", "volume"], plus
+        ``nominal_open``/``nominal_high``/``nominal_low``/``nominal_close``
+        (which imply ``nominal=True``). Defaults to ["close"] for backward
+        compatibility. ``close`` is the dividend- and split-adjusted close
+        (``load_dataset``'s ``adjust=True``), not the price of the date.
     start_date, end_date : str (YYYY-MM-DD)
         Slice the date index (inclusive).
     extend : bool
@@ -2848,6 +2911,13 @@ def get_pricing(
         every price row of every name that was ever a member: what
         ``run_strategy`` needs to value a position held through an exit at its
         real prices, membership being enforced on the orders instead.
+    nominal : bool
+        Add ``nominal_close`` to ``fields`` (unless a nominal field is already
+        asked for): the price a stock traded at on the date, for a filter or a
+        sort on a price level (see :mod:`pwb.datasets.nominal`). It exists for
+        the names read from ``Stocks-Daily-Price`` only; for the others
+        (ETFs, indices, crypto...) the column is absent from the panel.
+        ``False`` (default): the panel is the one of the releases before it.
 
     Returns
     -------
@@ -2872,6 +2942,10 @@ def get_pricing(
     bad = [f for f in fields if f not in ALLOWED_FIELDS]
     if bad:
         raise ValueError(f"Invalid field(s): {bad}. Allowed: {sorted(ALLOWED_FIELDS)}")
+    nominal_fields = set(NOMINAL_COLUMNS.values())
+    if nominal and not nominal_fields.intersection(fields):
+        fields = fields + ["nominal_close"]
+    nominal = bool(nominal_fields.intersection(fields))
 
     # --------------------------------------------------------------- download
     # Direct routing for suffixed symbols (skip Universe lookup)
@@ -2972,7 +3046,7 @@ def get_pricing(
         shard_window = _pricing_shard_window(
             repo_id, names, ext_flag, contested, reused_names, start_date, end_date
         )
-        df_part = _load_for_pricing(repo_id, names, ext_flag, shard_window)
+        df_part = _load_for_pricing(repo_id, names, ext_flag, shard_window, nominal)
         if shard_window is not None:
             pruned.append((repo_id, names, ext_flag))
         if not df_part.empty:
@@ -2981,7 +3055,7 @@ def get_pricing(
         # Nothing in the window anywhere: read everything, as before, so the
         # panel comes out the way it always did for an empty window.
         for repo_id, names, ext_flag in pruned:
-            df_part = load_dataset(repo_id, names, extend=ext_flag)
+            df_part = load_dataset(repo_id, names, **_pricing_load_kwargs(repo_id, ext_flag, nominal))
             if not df_part.empty:
                 loaded[repo_id] = df_part
     loaded = _arbitrate_collisions(loaded, contested, start_date, end_date)
@@ -3017,6 +3091,11 @@ def get_pricing(
     df = df.loc[start_date:end_date]
 
     # ------------------------------------------------------------- reshape
+    if nominal:
+        # No stock in the panel: no nominal column was loaded at all.
+        for field in nominal_fields.intersection(fields):
+            if field not in df.columns:
+                df[field] = np.nan
     prices = df.pivot_table(values=fields, index=df.index, columns="symbol")
     prices = prices.swaplevel(axis=1).sort_index(axis=1)
 
