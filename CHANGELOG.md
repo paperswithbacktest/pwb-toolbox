@@ -3,7 +3,16 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
-## 0.2.0 (unreleased): `pwb-toolbox` becomes `paperswithbacktest`, import `pwb`
+## 0.2.1 (2026-12-02): private VX futures in the loader and the engine
+
+- `load_futures`, `contract_symbols` and `add_futures` take `dataset=`; `load_dataset` takes `split=`
+  and accepts the `paperswithbacktest/` prefix; new `constant_maturity_weights` and
+  `VX_FUTURES_DATASET`; `futures_run(..., futures_options={"dataset": ...})` (#106). Keyword-only,
+  defaults unchanged: existing code behaves as in 0.2.0. Reading the private VX chain needs a Hub
+  token with access to `paperswithbacktest/Futures-Daily-VX`.
+- Deprecation alias `pwb-toolbox` 0.2.1 requires `paperswithbacktest>=0.2.1`.
+
+## 0.2.0 (2026-12-01): `pwb-toolbox` becomes `paperswithbacktest`, import `pwb`
 
 - The package is `pwb` (`pip install paperswithbacktest`); the code is the 0.1.57 code
   (futures chains, `tradewind>=0.0.4`) under its new name (`git mv`, history kept). Engine, defaults and NAVs are unchanged:
