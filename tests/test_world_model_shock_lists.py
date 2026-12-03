@@ -1,4 +1,5 @@
 from datetime import date, datetime, timezone
+from warnings import catch_warnings, simplefilter
 
 import pandas as pd
 import pytest
@@ -127,3 +128,11 @@ def test_reading_before_first_snapshot_and_warning_on_stale_snapshot(tmp_path):
     with pytest.warns(RuntimeWarning, match="46 days old"):
         result = simulate_shock(path, parts, as_of=date(2026, 5, 16), method=METHOD)
     assert result["snapshot_age_days"] == 46
+
+    with catch_warnings():
+        simplefilter("error", RuntimeWarning)
+        simulate_shock(path, parts, as_of=date(2026, 5, 16), method=METHOD, max_age_days=46)
+    with pytest.warns(RuntimeWarning, match="5 days old"):
+        simulate_shock(path, parts, as_of=date(2026, 4, 5), method=METHOD, max_age_days=4)
+    with pytest.raises(ValueError, match="max_age_days"):
+        simulate_shock(path, parts, as_of=MARCH, method=METHOD, max_age_days=-1)
