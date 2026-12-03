@@ -43,3 +43,30 @@ Le plafond de 60 % et l'amortissement s'appliquent à la chaîne, à
 l'entrées-sorties et au comouvement. Un chemin sectoriel financier reste
 visible pour une société sans donnée client–fournisseur. Son état
 combiné reste inconnu et elle ne reçoit aucun rang.
+
+## Read staged lists and simulate a shock
+
+The technical reader accepts local annual Parquet shards from a sealed
+pre-compute generation. It uses the latest common month available for every
+requested component, with the explicit method and ranking universe. Pass the
+generation timestamp limit as `available_at` when only published-by-then lists
+are admissible. Every evidence timestamp is checked against the selected
+observation date. The tool does not read the individual graph edges.
+
+```bash
+python -m pwb.world_model.shock_lists \
+  --shards /path/to/generation/data \
+  --as-of 2026-03-31 \
+  --method shock:v1:1234abcd \
+  --components '[{"node":"EAAAAAAAAAAAA","kind":"demand_loss","intensity":1.0}]'
+```
+
+A single unit shock with all channels serves the stored rank and bootstrap
+band. A composite recomputes ranks over the union of the stored lists. First
+it sums the signed impacts by company and channel, then ranks their absolute
+magnitudes and applies the channel weights. It returns the signed sum as
+`net_impact` and the strongest contribution's path as evidence. Composite
+bands are not estimated from unit bands. Known zero exposure, a missing
+selected channel, and an unknown company remain distinguishable. Coverage
+counts describe the contributing unit lists, including companies outside the
+stored top rows.
