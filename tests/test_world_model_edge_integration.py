@@ -15,6 +15,7 @@ from pwb.world_model import WorldModel, WorldModelNotAvailable
 FAMILIES = [
     ("InputOutput", "io_flow"), ("SupplyChain", "customer_of"), ("Geography", "geo_exposure"),
     ("Ownership", "common_owner"), ("TextSimilarity", "text_similar"), ("Technology", "tech_similar"),
+    ("TextSimilarity", "text_change"),
 ]
 PUBLISHED = [case for case in FAMILIES if case[0] not in {"SupplyChain", "TextSimilarity"}]
 
@@ -24,9 +25,11 @@ def generation_files(root, family, relation):
     old = "generations/v1/data/train-2020.parquet"
     later = "generations/v2/data/train-2022.parquet"
     table_dir = root / f"WorldModel-Edges-{family}"
-    initial = edge("A", "B", relation, "2019-01-01", "2021-01-01", "2020-03-01", "current", 0.3)
-    future = edge("A", "B", relation, "2019-01-01", "2021-01-01", "2022-03-01", "current", 0.7)
-    obsolete = edge("A", "C", relation, "2019-01-01", "2021-01-01", "2020-02-01", "obsolete", 0.9)
+    dst = "A" if relation == "text_change" else "B"
+    initial = edge("A", dst, relation, "2019-01-01", "2021-01-01", "2020-03-01", "current", 0.3)
+    future = edge("A", dst, relation, "2019-01-01", "2021-01-01", "2022-03-01", "current", 0.7)
+    obsolete_src = "C" if relation == "text_change" else "A"
+    obsolete = edge(obsolete_src, "C", relation, "2019-01-01", "2021-01-01", "2020-02-01", "obsolete", 0.9)
     write_table(table_dir / "generations/v2/data", [initial, future], EDGES_SCHEMA)
     write_table(table_dir / "generations/v1/data", [obsolete], EDGES_SCHEMA)
     manifest = {
@@ -62,7 +65,8 @@ def test_get_graph_reads_only_current_generation_and_visible_rows(tmp_path, monk
     table_dir, files = generation_files(tmp_path, family, relation)
     hub, trace = pinned_hub(monkeypatch, table_dir, files)
     expected = hub.get_graph("2020-06-01", relations=relation, method="all", families=[family])
-    assert list(expected[["src", "dst", "method"]].itertuples(index=False, name=None)) == [("A", "B", "current")]
+    dst = "A" if relation == "text_change" else "B"
+    assert list(expected[["src", "dst", "method"]].itertuples(index=False, name=None)) == [("A", dst, "current")]
     assert trace == ["manifest.json", files[0]]
     assert expected.iloc[0]["weight"] == pytest.approx(0.3)
     assert hub.get_graph("2020-02-28", relations=relation, families=[family]).empty

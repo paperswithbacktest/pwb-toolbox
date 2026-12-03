@@ -26,7 +26,7 @@ from ._source import (
 #: Relation vocabulary of the contract (§4), copied here on purpose: the
 #: reader checks a caller's spelling without importing the producer's code.
 RELATIONS = frozenset({
-    "io_flow", "customer_of", "supplier_to", "geo_exposure", "text_similar",
+    "io_flow", "customer_of", "supplier_to", "geo_exposure", "text_similar", "text_change",
     "tech_similar", "common_owner", "port_exposure", "issuer_of", "in_sector",
 })
 #: Relations never stored: ``supplier_to`` is ``customer_of`` reversed;
