@@ -21,6 +21,7 @@ ORGANISATION = "paperswithbacktest"
 ENTITIES = "WorldModel-Entities"
 IDENTIFIERS = "WorldModel-Identifiers"
 EDGES_PREFIX = "WorldModel-Edges-"
+INPUT_OUTPUT = EDGES_PREFIX + "InputOutput"
 #: A directory holding one sub-directory per table (``WorldModel-Identifiers/``...).
 LOCAL_DIR_ENV = "PWB_WORLD_MODEL_DIR"
 
@@ -55,7 +56,7 @@ def scan(paths: list[str], columns=None, filter=None) -> pa.Table | None:
 
 
 def manifest_files(path, table: str) -> set[str] | None:
-    """Return the published generation's exact file list, for catalog manifests."""
+    """Return exact catalog paths, retaining separately published BEA editions."""
     try:
         manifest = json.loads(Path(path).read_text(encoding="utf-8"))
         if not isinstance(manifest, dict):
@@ -69,10 +70,15 @@ def manifest_files(path, table: str) -> set[str] | None:
         ]
         if not current or len(generations) != 1:
             raise ValueError("expected one current generation")
-        files = {name for name in generations[0]["files"] if name.endswith(".parquet")}
-        if not files:
+        current_files = {name for name in generations[0]["files"] if name.endswith(".parquet")}
+        if not current_files:
             raise ValueError("current generation has no Parquet shards")
-        return files
+        if table == INPUT_OUTPUT and "known_at" in generations[0]:
+            # BEA entries hold different editions, while other catalogs rebuild a snapshot.
+            # The reader applies the requested cutoff to the editions' publication timestamps.
+            return {name for entry in manifest["generations"] for name in entry["files"]
+                    if name.endswith(".parquet")}
+        return current_files
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         raise WorldModelNotAvailable(f"{table}: unreadable catalog manifest ({exc})") from exc
 
@@ -80,7 +86,7 @@ def manifest_files(path, table: str) -> set[str] | None:
 class LocalSource:
     """Tables read from a directory: ``<root>/<Table>/**.parquet``.
 
-    A catalog manifest selects its published generation. Local build directories
+    A catalog manifest selects its published snapshot or the BEA editions. Local build directories
     without a catalog pointer can hold several build receipts, one per generation;
     the newest by name is read. ``tables`` maps a table name to a directory directly.
     """
@@ -190,7 +196,7 @@ class HubSource:
                 raise WorldModelNotAvailable(f"{repo_id}@{sha[:8]}: could not read the catalog manifest") from exc
             selected = manifest_files(path, table)
             if selected is not None and selected - set(files):
-                raise WorldModelNotAvailable(f"{repo_id}@{sha[:8]}: current generation lists missing shards")
+                raise WorldModelNotAvailable(f"{repo_id}@{sha[:8]}: manifest lists missing shards")
         shards = sorted(selected) if selected is not None else _list_hf_split_parquet_files(files, "train")
         if not shards:
             raise WorldModelNotAvailable(f"{repo_id}@{sha[:8]} holds no train shard")

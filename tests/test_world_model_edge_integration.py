@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pandas as pd
 import pyarrow.parquet as pq
 import pytest
-from test_world_model import EDGES_SCHEMA, edge, write_table
+from test_world_model import EDGES_SCHEMA, edge, utc, write_table
 
 from pwb.world_model import WorldModel, WorldModelNotAvailable
 
@@ -86,6 +86,36 @@ def test_get_graph_rejects_an_incomplete_current_generation(tmp_path, monkeypatc
     (table_dir / files[0]).unlink()
     with pytest.raises(WorldModelNotAvailable, match="missing or invalid Parquet paths"):
         WorldModel(local_dir=tmp_path).get_graph("2020-06-01", families=["Geography"])
+
+
+def test_bea_manifest_keeps_historical_editions_visible_at_their_publication(tmp_path, monkeypatch):
+    family = "InputOutput"
+    table_dir = tmp_path / f"WorldModel-Edges-{family}"
+    editions = [("bea_2014_archive", "2014-11-13", "2013-01-01", "2014-01-01", 0.3),
+                ("bea_2018_archive", "2018-11-01", "2017-01-01", "2018-01-01", 0.7)]
+    entries = []
+    for method, publication, start, end, weight in editions:
+        prefix = f"generations/{method}/data"
+        write_table(table_dir / prefix, [edge("A", "B", "io_flow", start, end, publication, method, weight)],
+                    EDGES_SCHEMA)
+        shard = f"{prefix}/train-{publication[:4]}.parquet"
+        entries.append({"method": method, "known_at": utc(publication).isoformat(), "files": {shard: "digest"}})
+    archived, current = [next(iter(entry["files"])) for entry in entries]
+    # The current edition was published first to this repository. The archive was appended later.
+    manifest = {"current": editions[1][0], "generations": entries[::-1]}
+    (table_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    hub, trace = pinned_hub(monkeypatch, table_dir, [archived, current, "manifest.json"])
+    filters = {"relations": "io_flow", "families": [family], "period": "latest_known"}
+    assert hub.get_graph("2014-11-12", **filters).empty
+    assert hub.get_graph("2017-06-30", **filters)["method"].tolist() == [editions[0][0]]
+    assert current not in trace
+    previous = hub.get_graph("2018-10-31", **filters)
+    assert previous["method"].tolist() == [editions[0][0]]
+    published = hub.get_graph("2018-11-01", **filters)
+    assert published["method"].tolist() == [editions[1][0]]
+    assert hub.get_graph("2018-11-01", method=editions[0][0], **filters)["weight"].item() == pytest.approx(0.3)
+    local = WorldModel(local_dir=tmp_path)
+    pd.testing.assert_frame_equal(local.get_graph("2018-10-31", **filters), previous)
 
 
 @pytest.mark.parametrize("family,relation", PUBLISHED)
