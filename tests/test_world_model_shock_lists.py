@@ -2,6 +2,7 @@ from datetime import date, datetime, timezone
 
 import pandas as pd
 import pytest
+
 from pwb.world_model.shock_lists import ShockComponent, simulate_shock
 
 METHOD = "shock:v1:1234abcd"
@@ -58,11 +59,11 @@ def test_composite_uses_common_month_and_latest_visible_generation(tmp_path):
     parts = [ShockComponent("X", LOSS), ShockComponent("Y", OFFER, 2)]
     result = simulate_shock(path, parts, as_of=APRIL, method=METHOD)
     assert result["snapshot_as_of"] == MARCH and not result["stored_ranks"]
-    assert result["ranked"]["net_impact"].tolist() == pytest.approx([-0.3])
+    assert result["ranked"].iloc[0].net_impact_by_channel == pytest.approx({"geo": -0.3})
     prior = simulate_shock(
         path, parts, as_of=APRIL, method=METHOD, available_at=datetime(2026, 4, 15, tzinfo=timezone.utc),
     )
-    assert prior["ranked"]["net_impact"].tolist() == pytest.approx([0])
+    assert prior["ranked"].iloc[0].net_impact_by_channel == pytest.approx({"geo": 0})
     assert prior["ranked"]["state"].tolist() == ["exposed"]
     assert prior["unknown"]["entity_id"].tolist() == ["MISSING"]
 
@@ -86,3 +87,43 @@ def test_channel_filter_keeps_known_companies_and_unscored_unknown_separate(tmp_
     assert value["ranked"]["state"].tolist() == ["not_exposed"]
     assert value["ranked"]["score"].isna().all()
     assert value["unknown"]["entity_id"].tolist() == ["MISSING"]
+
+
+def test_composite_ranks_absolute_magnitude_on_union_and_keeps_channel_units(tmp_path):
+    x = stored_list("X", LOSS, MARCH, PUBLISHED, 0.1, -1)
+    y = stored_list("Y", OFFER, MARCH, PUBLISHED, 0.15, 1)
+    x += [{**row, "entity_id": "B", "path": "B>X"}
+          for row in stored_list("X", LOSS, MARCH, PUBLISHED, 0.5, -1)[:2]]
+    x += [{**x[0], "entity_id": "B", "channel": "sector", "raw_score": 3.0, "path": "B>X"}]
+    x += [{**x[2], "entity_id": "C"}]
+    y += [{**row, "entity_id": "C", "order": 2, "path": "C>Z>Y"}
+          for row in stored_list("Y", OFFER, MARCH, PUBLISHED, 0.2, 1)[:2]]
+    y += [{**y[2], "entity_id": "B"}]
+    for row in x + y:
+        row.update(n_scored=2, n_unknown=998)
+    path = write_shards(tmp_path, x + y)
+    parts = [ShockComponent("X", LOSS), ShockComponent("Y", OFFER)]
+    full = simulate_shock(path, parts, as_of=MARCH, method=METHOD)
+    assert full["ranked_on"] == "union_of_stored_rows"
+    assert {"geo", "sector"} <= full["channel_weights"].keys()
+    assert full["ranked"].entity_id.tolist() == ["B", "C", "A"]
+    assert full["ranked"].iloc[0].net_impact_by_channel == pytest.approx({"geo": -0.5, "sector": -3.0})
+    assert "net_impact" not in full["ranked"]
+    assert full["unknown"].entity_id.tolist() == ["MISSING"]
+
+    restricted = simulate_shock(path, parts, as_of=MARCH, method=METHOD, channels=["geo"], max_hops=1)
+    assert restricted["ranked"].entity_id.tolist() == ["B", "A", "C"]
+    assert restricted["ranked"].iloc[0].net_impact_by_channel == pytest.approx({"geo": -0.5})
+    assert pd.isna(restricted["ranked"].iloc[2].score)
+    assert restricted["ranked"].iloc[2].state == "not_exposed"
+    assert list(restricted["channel_weights"]) == ["geo"]
+
+
+def test_reading_before_first_snapshot_and_warning_on_stale_snapshot(tmp_path):
+    path = write_shards(tmp_path, stored_list("X", LOSS, MARCH, PUBLISHED, 0.4, -1))
+    parts = [ShockComponent("X", LOSS)]
+    with pytest.raises(LookupError, match="no point-in-time"):
+        simulate_shock(path, parts, as_of=date(2026, 3, 30), method=METHOD)
+    with pytest.warns(RuntimeWarning, match="46 days old"):
+        result = simulate_shock(path, parts, as_of=date(2026, 5, 16), method=METHOD)
+    assert result["snapshot_age_days"] == 46
