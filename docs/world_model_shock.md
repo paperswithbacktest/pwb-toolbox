@@ -43,3 +43,46 @@ Le plafond de 60 % et l'amortissement s'appliquent à la chaîne, à
 l'entrées-sorties et au comouvement. Un chemin sectoriel financier reste
 visible pour une société sans donnée client–fournisseur. Son état
 combiné reste inconnu et elle ne reçoit aucun rang.
+
+## Lire les listes précalculées et simuler un choc
+
+Le lecteur prend les fichiers Parquet annuels d'une génération locale scellée.
+Il choisit la dernière fin de mois commune à tous les composants demandés,
+pour la méthode et l'univers de classement indiqués. Avec `available_at=None`,
+il peut lire une liste publiée après `as_of`. Pour un backtest, renseigner la
+date limite de publication avec `available_at` ou `--available-at`.
+Les dates des preuves sont contrôlées par rapport à la date d'observation
+retenue. Le lecteur renvoie `snapshot_age_days` et émet un avertissement
+si l'âge dépasse `max_age_days` (45 jours par défaut, réglable avec
+`--max-age-days`).
+
+```bash
+python -m pwb.world_model.shock_lists \
+  --shards /path/to/generation/data \
+  --as-of 2026-03-31 \
+  --available-at 2026-04-03T15:00:00+00:00 \
+  --max-age-days 45 \
+  --method shock:v1:1234abcd \
+  --components '[{"node":"EAAAAAAAAAAAA","kind":"demand_loss","intensity":1.0}]'
+```
+
+Un choc unitaire lu sur tous les canaux conserve le rang et la bande
+bootstrap stockés. Un choc composé recalcule les rangs sur l'union des listes
+stockées. Il somme les impacts signés par société et canal, classe leur
+magnitude absolue, puis applique la pondération des canaux. La réponse
+renvoie `net_impact_by_channel`, `channel_weights`, `ranked_on` et le
+chemin de la plus forte contribution. Les unités restent propres à chaque
+canal et les bandes du choc unitaire restent réservées à ce choc. Une
+exposition nulle connue, un canal absent et une société inconnue restent
+distincts. Les compteurs de couverture incluent les sociétés hors des
+lignes classées conservées pour chaque liste unitaire.
+
+La recette locale charge le producteur et sa fixture synthétique depuis
+un checkout de [data-api #236](https://github.com/paperswithbacktest/data-api/pull/236).
+Depuis un environnement de test où le paquet `paperswithbacktest` est installé,
+lancer la commande suivante à la racine de ce dépôt.
+
+```bash
+PWB_DATA_API_CHECKOUT=/path/to/data-api \
+  python -m pytest -q tests/test_world_model_shock_integration.py
+```
