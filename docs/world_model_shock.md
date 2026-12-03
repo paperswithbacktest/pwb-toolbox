@@ -48,15 +48,18 @@ combiné reste inconnu et elle ne reçoit aucun rang.
 
 The technical reader accepts local annual Parquet shards from a sealed
 pre-compute generation. It uses the latest common month available for every
-requested component, with the explicit method and ranking universe. Pass the
-generation timestamp limit as `available_at` when only published-by-then lists
-are admissible. Every evidence timestamp is checked against the selected
-observation date. The tool does not read the individual graph edges.
+requested component, with the explicit method and ranking universe. Omitting
+`available_at` lets the reader use lists published after `as_of`. For a backtest,
+pass its explicit generation cutoff with `available_at` or `--available-at`.
+Evidence dates are checked against the selected observation date. The tool
+reads the lists directly. It warns if the common snapshot is over 45 days older
+than the requested date and also returns `snapshot_age_days`.
 
 ```bash
 python -m pwb.world_model.shock_lists \
   --shards /path/to/generation/data \
   --as-of 2026-03-31 \
+  --available-at 2026-04-03T15:00:00+00:00 \
   --method shock:v1:1234abcd \
   --components '[{"node":"EAAAAAAAAAAAA","kind":"demand_loss","intensity":1.0}]'
 ```
@@ -64,8 +67,9 @@ python -m pwb.world_model.shock_lists \
 A single unit shock with all channels serves the stored rank and bootstrap
 band. A composite recomputes ranks over the union of the stored lists. First
 it sums the signed impacts by company and channel, then ranks their absolute
-magnitudes and applies the channel weights. It returns the signed sum as
-`net_impact` and the strongest contribution's path as evidence. Composite
+magnitudes and applies the channel weights. It returns `net_impact_by_channel`,
+`channel_weights`, `ranked_on`, and the strongest contribution's path as evidence.
+Impact units stay within their channels. Composite
 bands are not estimated from unit bands. Known zero exposure, a missing
 selected channel, and an unknown company remain distinguishable. Coverage
 counts describe the contributing unit lists, including companies outside the
