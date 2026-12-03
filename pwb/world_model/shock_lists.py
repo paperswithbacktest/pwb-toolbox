@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from math import isfinite
 from pathlib import Path
+from warnings import warn
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -16,6 +17,7 @@ from .propagate import CHANNEL_WEIGHT, SHOCK_TYPES
 
 NEW_YORK = ZoneInfo("America/New_York")
 UNIT_KEY = ["shock_node", "shock_type"]
+STALE_SNAPSHOT_DAYS = 45
 
 
 @dataclass(frozen=True)
@@ -44,7 +46,8 @@ def _compose(rows, components, channels, max_hops):
     )
     # Zero signifies a known path-free channel. It carries no impact sign.
     raw = pd.to_numeric(eligible["raw_score"], errors="raise")
-    if raw.isna().any() or not raw.ge(0).all() or (~eligible["sign"].dropna().isin((-1, 1))).any():
+    if (raw.isna().any() or not raw.map(isfinite).all() or not raw.ge(0).all()
+            or (~eligible["sign"].dropna().isin((-1, 1))).any()):
         raise ValueError("stored channel scores or signs are invalid")
     signs = pd.to_numeric(eligible["sign"], errors="raise")
     if (raw.gt(0) & signs.isna()).any():
@@ -57,7 +60,11 @@ def _compose(rows, components, channels, max_hops):
     frame = ranks.to_frame().join(signed).reset_index()
     frame["weight"] = frame["channel"].map(CHANNEL_WEIGHT)
     frame["weighted_rank"] = frame["channel_rank"] * frame["weight"]
-    totals = frame.groupby("entity_id")[["weighted_rank", "weight", "net_impact"]].sum()
+    totals = frame.groupby("entity_id")[["weighted_rank", "weight"]].sum()
+    impacts = {
+        entity: group.set_index("channel")["net_impact"].to_dict()
+        for entity, group in frame.groupby("entity_id")
+    }
 
     main = frame.sort_values(
         ["entity_id", "weighted_rank", "channel"], ascending=[True, False, True],
@@ -71,6 +78,7 @@ def _compose(rows, components, channels, max_hops):
         proof[proof_columns], on=["entity_id", "main_channel"], validate="one_to_one",
     ).merge(totals, left_on="entity_id", right_index=True, validate="one_to_one")
     ranked["score"] = 100 * ranked.pop("weighted_rank") / ranked.pop("weight")
+    ranked["net_impact_by_channel"] = ranked["entity_id"].map(impacts)
     exposed = set(eligible.loc[eligible["contribution"].gt(0), "entity_id"])
     ranked["state"] = ranked["entity_id"].isin(exposed).map({True: "exposed", False: "not_exposed"})
 
@@ -99,9 +107,10 @@ def simulate_shock(
 ):
     """Serve the latest common stored lists, without reading graph edges.
 
-    Composite scores rank absolute net magnitude across the union of the
-    selected lists. The signed sums are retained as a separate output field.
-    Pass available_at to limit the generation time in a historical simulation.
+    Composite scores rank absolute net magnitude within each channel on the
+    union of the stored company rows. Signed impacts are retained per channel.
+    With available_at=None, a snapshot can use lists published after as_of.
+    Historical simulations should pass their explicit publication cutoff.
     """
     day = date.fromisoformat(as_of) if isinstance(as_of, str) else as_of
     parts = tuple(components)
@@ -160,9 +169,14 @@ def simulate_shock(
         unknown = scores.loc[scores["state"].eq("unknown")]
     else:
         ranked, unknown = _compose(rows, parts, selected_channels, max_hops)
+    age = (day - snapshot).days
+    if age > STALE_SNAPSHOT_DAYS:
+        warn(f"latest common shock snapshot is {age} days old ({snapshot})", RuntimeWarning, stacklevel=2)
     return {
-        "requested_as_of": day, "snapshot_as_of": snapshot, "method": method,
+        "requested_as_of": day, "snapshot_as_of": snapshot, "snapshot_age_days": age, "method": method,
         "universe": universe, "stored_ranks": stored_ranks,
+        "channel_weights": {channel: CHANNEL_WEIGHT[channel] for channel in sorted(selected_channels)},
+        "ranked_on": "stored_unit_ranking" if stored_ranks else "union_of_stored_rows",
         "coverage": coverage.reset_index(drop=True),
         "ranked": ranked.sort_values(["score", "entity_id"], ascending=[False, True]).head(limit).reset_index(drop=True),
         "unknown": unknown.head(limit).reset_index(drop=True),
