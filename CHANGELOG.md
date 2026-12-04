@@ -3,7 +3,7 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
-## Unreleased
+## 0.2.2 (2026-12-04): `nominal_close` and the WM10 shock lists
 
 **`nominal_close`: the price a stock traded at on the date.** `Stocks-Daily-Price` has no
 raw price: `close` and `adj_close` are both back-adjusted for later splits (AAPL on
@@ -32,7 +32,22 @@ strategies compare one of them to a price threshold
   **and** `adj_close`. The branch called `df.drop(columns=["adj_close"])` without keeping the
   result; the dead line is removed and the behaviour kept, because 38 published strategies
   read both columns from one `adjust=False` load.
-- Defaults unchanged: without `nominal`, every frame, panel and NAV is the one of 0.2.1.
+- Defaults unchanged: without `nominal`, every frame, panel and NAV is the one of 0.2.1 (#108).
+
+**WM10: read and simulate the staged shock exposure lists (#109).**
+
+- `pwb.world_model.shock_lists.simulate_shock(shards, components, *, as_of, method, ...)`
+  reads the WM9 lists staged by data-api (#236) without reading graph edges: the latest month
+  common to the one to five `ShockComponent`s, same method and universe, evidence bounded by the
+  observation date and publications by `available_at`. A single shock keeps the stored rank
+  and band; a composite ranks the magnitude per channel on the union of the stored rows. Unknown
+  companies are returned apart. `max_age_days` (45 by default) sets the staleness warning.
+- Command line: `python -m pwb.world_model.shock_lists --shards ... --as-of ... --method ...
+  --components '[...]'`. Documented in French in `docs/world_model_shock.md`.
+
+**Alias.**
+
+- Deprecation alias `pwb-toolbox` 0.2.2 requires `paperswithbacktest>=0.2.2`.
 
 ## 0.2.1 (2026-12-02): private VX futures in the loader and the engine
 
