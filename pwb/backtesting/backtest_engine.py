@@ -5,6 +5,7 @@ import os
 import itertools
 import sys
 import time
+import traceback
 import pandas as pd
 import numpy as np
 import pwb.backtesting as pwb_bt
@@ -1800,6 +1801,22 @@ def run_strategy(
     ``order_target_value`` on such a bar is dropped (``None``) and counted in
     ``listing_audit`` rather than sized on NaN.
 
+    A strategy written around the back-fill can raise on the empty bars (it
+    sizes on the price itself, ``int(value / close[0])``). Under ``"nan"`` an
+    exception from the run is therefore printed and the run is started again,
+    once, from scratch, on the back-filled panel: ``run_report["leading_fill"]``
+    stays ``"nan"`` (what was asked), ``run_report["leading_fill_used"]`` is
+    ``"bfill"`` and ``run_report["leading_fill_error"]`` holds the exception.
+    If the back-filled run raises too, that exception propagates. Fix such a
+    strategy with ``is_listed(d)`` rather than relying on the fallback.
+
+    Recursive indicators do not recover from the empty bars: an exponential
+    average (``EMA``; under backtrader also ``RSI``, a smoothed average)
+    started on a late feed is NaN on its first bar and stays NaN for the whole
+    run, while a window indicator (``SMA``, a rolling max) is valid once it has
+    seen ``period`` real bars. Build such an indicator on a feed that starts
+    with the panel, or compute it in ``next`` from the bars where ``is_listed``.
+
     **Point-in-time universes** (``"sp500"``, ``"liquid1000"``). ``pit_exit``
     (default ``PIT_EXIT``, ``PWB_PIT_EXIT`` in the environment) says what
     happens to a name that leaves the universe:
@@ -2166,7 +2183,7 @@ def run_strategy(
         )
         if refuse_before_listing:
             _refuse_before_listing(cerebro.broker, first_bar, audit=listing_audit)
-        if leading_fill == "nan" and bt.__name__ == "backtrader":
+        if fill_used == "nan" and bt.__name__ == "backtrader":
             _value_held_positions_only(cerebro.broker)
         # Run the strategy
         strategy = cerebro.run()[0]
@@ -2191,6 +2208,7 @@ def run_strategy(
             )
         strategy.pit_exit = pit_exit
         strategy.leading_fill = leading_fill
+        strategy.leading_fill_used = fill_used
         strategy.pit_membership = membership
         strategy.membership_audit = {
             "refused": refused_outside,
@@ -2228,6 +2246,8 @@ def run_strategy(
             "attempts": attempts,
             "scaling": scaling,
             "leading_fill": leading_fill,
+            "leading_fill_used": fill_used,
+            "leading_fill_error": fill_error,
             "scaling_used": "uniform" if fallback else scaling,
             "max_leverage": max_leverage,
             "exposure_cap": min([cap] + applied),
@@ -2361,11 +2381,36 @@ def run_strategy(
         }))
         return strategy
 
+    # The panel the attempts read: ``leading_fill`` unless the strategy raised
+    # on the empty bars, see below.
+    fill_used, fill_error = leading_fill, None
     cap, schedule, steps, attempts, as_published = 1.0, None, 0, 0, None
     fallback = False
     cushion = 1.0
     while True:
-        strategy = attempt(cap, schedule)
+        try:
+            strategy = attempt(cap, schedule)
+        except Exception as exc:  # noqa: BLE001 -- re-raised unless "nan"
+            if fill_used != "nan":
+                raise
+            # Written around the back-fill: it raised on a bar without a price
+            # (``int(value / close[0])``). Once, from scratch, on the 0.2.2
+            # panel -- the exception is printed and kept in the report.
+            where = traceback.extract_tb(exc.__traceback__)[-1:]
+            fill_error = f"{type(exc).__name__}: {exc}" + (
+                f" ({os.path.basename(where[0].filename)}:{where[0].lineno})" if where else ""
+            )
+            print(
+                f"Leading fill: the strategy raised under leading_fill='nan' ({fill_error}) "
+                f"-- re-running it once with the first real bar back-filled "
+                f"(leading_fill_used='bfill'); use is_listed(data) to read the empty bars"
+            )
+            pivot_df.bfill(inplace=True)
+            fill_used = "bfill"
+            cap, schedule, steps, attempts, as_published = 1.0, None, 0, 0, None
+            fallback = False
+            cushion = 1.0
+            continue
         attempts += 1
         if as_published is None:
             as_published = strategy
