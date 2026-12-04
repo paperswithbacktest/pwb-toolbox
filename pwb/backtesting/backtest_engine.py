@@ -275,8 +275,17 @@ SCALINGS = ("bar", "uniform")
 ERA_GAP_YEARS = 3
 
 # Refuse orders on a symbol before its first real bar, instead of letting the
-# back-fill below sell a flat line. ``PWB_REFUSE_BEFORE_LISTING=0`` switches it off.
+# back-fill (``leading_fill="bfill"``) sell a flat line.
+# ``PWB_REFUSE_BEFORE_LISTING=0`` switches it off, under the back-fill only.
 REFUSE_BEFORE_LISTING = True
+
+# What a feed reads before its symbol's first real bar; see ``run_strategy``.
+# "nan": nothing -- the bars exist (every feed shares the calendar) but carry no
+# price. "bfill" (every release up to 0.2.2): the first real bar copied
+# backwards, a price from the future. ``PWB_LEADING_FILL`` in the environment
+# overrides the default for a whole campaign.
+LEADING_FILLS = ("nan", "bfill")
+LEADING_FILL = "nan"
 
 # What happens to a name that leaves a point-in-time universe ("sp500",
 # "liquid1000"); see ``run_strategy``. ``PWB_PIT_EXIT`` in the environment
@@ -551,13 +560,14 @@ def _underfunded(audit: dict, tolerance: float, debit_tolerance: float = DEBIT_T
     return audit["min_value"] is not None and audit["min_value"] <= 0
 
 
-def _refuse_before_listing(broker, first_bar: dict) -> dict:
+def _refuse_before_listing(broker, first_bar: dict, audit: "dict | None" = None) -> dict:
     """Make ``broker`` reject any order dated before its symbol's first real bar.
 
-    ``run_strategy`` back-fills the panel so every feed starts on the same day,
-    which is what keeps backtrader's feeds aligned and is harmless for a
-    holiday. For a symbol listed years after ``start_date`` it paints a flat
-    line the strategy can buy: ``FillAudit`` found the crypto books holding
+    Every feed of ``run_strategy`` starts on the same day. Before 0.2.3 the
+    bars in front of a symbol's first real bar were back-filled with that bar
+    (``leading_fill="bfill"``); they are now empty (``"nan"``), and an order
+    there has no price to fill at. Under the back-fill, for a symbol listed
+    years after ``start_date``, they were a flat line the strategy could buy: ``FillAudit`` found the crypto books holding
     XRP for 2 711 bars of 2014-2024 -- an ETF listed in 2024, read from
     ``Stocks-Daily-Price`` and extended backwards at a constant price. The
     position earns nothing, pays the floor spread at every rebalance, and
@@ -576,9 +586,11 @@ def _refuse_before_listing(broker, first_bar: dict) -> dict:
     guarded by ``_refuse_outside_universe``.
 
     Returns the audit, filled as the run goes: ``{symbol: {"orders": n,
-    "first": date, "last": date}}`` of the refusals.
+    "first": date, "last": date}}`` of the refusals. ``audit`` -- a dict to
+    fill instead of a new one (``run_strategy`` shares it with the targets the
+    strategy wrapper drops for want of a price, see ``_with_exposure_cap``).
     """
-    audit = {}
+    audit = {} if audit is None else audit
     original = broker.submit
 
     def submit(order, check=True):
@@ -599,6 +611,37 @@ def _refuse_before_listing(broker, first_bar: dict) -> dict:
 
     broker.submit = submit
     return audit
+
+
+def _value_held_positions_only(broker) -> None:
+    """Make backtrader's NAV skip the flat positions, whose feed may have no price.
+
+    backtrader's ``BackBroker._get_value`` values every position it has ever
+    created -- ``getposition`` creates one, flat -- at ``data.close[0]``, and
+    ``0 x NaN`` is NaN: one look at a feed before its first real bar
+    (``leading_fill="nan"``) turned the NAV into NaN for good. A flat position
+    is worth nothing whatever the price, so the sum is taken over the held ones
+    only, which is what Tradewind does. A call naming its feeds is unchanged.
+    """
+    original = getattr(broker, "_get_value", None)
+    every = getattr(broker, "positions", None)
+    if original is None or not hasattr(every, "items"):
+        return
+
+    def _get_value(datas=None, lever=False):
+        if datas is not None:
+            return original(datas=datas, lever=lever)
+        full = broker.positions
+        held = full.copy()
+        for data in [d for d, position in full.items() if not position.size]:
+            del held[data]
+        broker.positions = held
+        try:
+            return original(datas=None, lever=lever)
+        finally:
+            broker.positions = full
+
+    broker._get_value = _get_value
 
 
 class _Membership:
@@ -716,8 +759,8 @@ def _flatten_filled_bars(pivot_df: pd.DataFrame, filled: pd.DataFrame) -> None:
     day only London traded). The fill copies the whole last bar, so an order
     filled there traded at the open of the day before -- a price older than
     the close the order was computed on. A flat bar at the last close is the
-    only price that existed. The leading gap before a first bar is the
-    back-fill's and is left to it.
+    only price that existed. The leading gap before a first bar is not a
+    hole: it stays empty (``leading_fill="nan"``) or is the back-fill's.
     """
     names = list(filled.columns[filled.to_numpy(dtype=bool).any(axis=0)])
     if not names:
@@ -988,6 +1031,7 @@ def _same_bar_report(record: dict) -> dict:
 def _with_exposure_cap(
     strategy_cls, cap: float = 1.0, schedule=None, membership=None, guard=None,
     pit_exit="liquidate", real_prices=None, short_borrow_bps=0.0,
+    first_bar=None, unlisted=None,
 ):
     """Subclass ``strategy_cls`` to scale, and record, every target it asks for.
 
@@ -1054,8 +1098,18 @@ def _with_exposure_cap(
     At 0 nothing is called and the run is the one of the releases without it,
     bit for bit; which names were ever short is recorded either way
     (``_pwb_short_seen``), for the ``costs`` check.
+
+    ``first_bar`` -- ``{symbol: Timestamp}`` of each symbol's first real bar.
+    ``is_listed(data)`` answers whether the bar is at or after it, and a
+    non-zero ``order_target_percent``/``order_target_value`` on a feed without
+    a price on the bar (before that first bar, under ``leading_fill="nan"``)
+    is dropped instead of sized on NaN: the order could not fill, and the
+    listing guard would refuse it anyway. It returns ``None`` and is counted in
+    ``unlisted`` (the listing audit, same format).
     """
     days, scales = schedule if schedule else ((), ())
+    first_bar = first_bar or {}
+    unlisted = unlisted if unlisted is not None else {}
     borrow_rate = float(short_borrow_bps or 0.0) / 1e4
     guard = guard if guard is not None else {}
     hold = membership is not None and pit_exit == "hold"
@@ -1158,6 +1212,8 @@ def _with_exposure_cap(
                 self._pwb_targeting -= 1
 
         def order_target_percent(self, data=None, target=0.0, **kwargs):
+            if target and self._pwb_unpriced(data):
+                return None
             self._pwb_targeting += 1
             try:
                 return self._pwb_target_percent(data, target, **kwargs)
@@ -1165,11 +1221,52 @@ def _with_exposure_cap(
                 self._pwb_targeting -= 1
 
         def order_target_value(self, data=None, target=0.0, **kwargs):
+            if target and kwargs.get("price") is None and self._pwb_unpriced(data):
+                return None
             self._pwb_targeting += 1
             try:
                 return self._pwb_target_value(data, target, **kwargs)
             finally:
                 self._pwb_targeting -= 1
+
+        # -- listing ---------------------------------------------------------------
+        def is_listed(self, data) -> bool:
+            """Whether ``data`` has had its first real bar by this bar.
+
+            Before it the feed carries no price (``leading_fill="nan"``) or
+            the first real price copied backwards (``"bfill"``); either way
+            nothing can be read or traded there.
+            """
+            data = self._pwb_feed(data)
+            listed = first_bar.get(getattr(data, "_name", None))
+            if listed is None:
+                parent = getattr(super(), "is_listed", None)
+                if parent is not None:
+                    return parent(data)
+                return bool(np.isfinite(float(data.close[0])))
+            return data.datetime.date(0) >= listed.date()
+
+        def _pwb_unpriced(self, data) -> bool:
+            """No price on this bar: count the target as refused before listing."""
+            if self._pwb_cap_scaling:
+                return False
+            feed = self._pwb_feed(data)
+            try:
+                price = float(feed.close[0])
+            except (IndexError, TypeError, ValueError):
+                return False
+            if np.isfinite(price):
+                return False
+            if self.getposition(feed).size:
+                return False  # a holding without a price: let the engine answer
+            self._pwb_act(feed)  # still a rebalancing bar, as under the back-fill
+            today = feed.datetime.date(0)
+            entry = unlisted.setdefault(
+                getattr(feed, "_name", None), {"orders": 0, "first": today, "last": today}
+            )
+            entry["orders"] += 1
+            entry["last"] = today
+            return True
 
         def _pwb_target_percent(self, data, target, **kwargs):
             self._pwb_act(data)
@@ -1619,6 +1716,7 @@ def run_strategy(
     futures=None,
     futures_options=None,
     nominal=False,
+    leading_fill=None,
 ):
     """Run a tactical asset allocation strategy with Backtrader (or Tradewind).
 
@@ -1662,8 +1760,9 @@ def run_strategy(
     since July 2024, and the forward-fill below stitches them
     into one series with a +1 000 % day and a −90 % day at the seams. The
     instrument the strategy names is the one trading today, so the earlier
-    eras are dropped (the leading back-fill then makes them a flat line, which
-    the cost schedule charges at the floor and ``FillAudit`` reports). It is
+    eras are dropped (they become the leading gap: empty, or under
+    ``leading_fill="bfill"`` a flat line, which the cost schedule charges at
+    the floor and ``FillAudit`` reports). It is
     the default since 0.1.36: measured on/off on the 80 published strategies
     most exposed to ticker reuse, 10 received a cut, 7 of them moved by less
     than the sampling noise of a Sharpe, 2 gained and the 1 that lost had
@@ -1679,7 +1778,27 @@ def run_strategy(
     that buys it holds a position earning nothing, pays the floor spread at
     each rebalance and reports a 1/N book as fully invested when part of it
     did not exist. See ``_refuse_before_listing``; the refusals are on the
-    returned strategy as ``listing_audit``.
+    returned strategy as ``listing_audit``. Under ``leading_fill="nan"`` the
+    guard is always on: there is no price to fill at.
+
+    ``leading_fill`` -- what a feed carries before its symbol's first real
+    bar (default ``LEADING_FILL``, ``PWB_LEADING_FILL`` in the environment).
+    Every feed shares the calendar, so those bars exist.
+
+    * ``"nan"`` (since 0.2.3) -- open, high, low, close and volume are NaN.
+      Holes *after* the first bar are still forward-filled (a flat bar at the
+      last close), which only ever copies the past.
+    * ``"bfill"`` (every release up to 0.2.2) -- the first real bar is copied
+      backwards. That is a price from the future: a strategy reading a level
+      (a yield, a rate, a spread, a price relative) before the series exists
+      reads its first value, which it could not have known. Kept for the
+      transition, to reproduce a past measure.
+
+    ``is_listed(data)`` on the strategy answers whether the bar is at or after
+    the first real bar, in both modes; ``is_tradable`` answers ``False`` on a
+    bar without a price. A non-zero ``order_target_percent`` or
+    ``order_target_value`` on such a bar is dropped (``None``) and counted in
+    ``listing_audit`` rather than sized on NaN.
 
     **Point-in-time universes** (``"sp500"``, ``"liquid1000"``). ``pit_exit``
     (default ``PIT_EXIT``, ``PWB_PIT_EXIT`` in the environment) says what
@@ -1907,8 +2026,8 @@ def run_strategy(
     active_years = {
         symbol: set(present.index[present[symbol]].year) for symbol in present.columns
     }
-    # The first real bar of each symbol, read before the back-fill below
-    # paints a flat line in front of it; what ``_refuse_before_listing`` guards.
+    # The first real bar of each symbol, read before the fills below; what
+    # ``_refuse_before_listing`` guards and ``is_listed`` answers.
     first_bar = {
         symbol: present.index[present[symbol]].min()
         for symbol in present.columns
@@ -1918,6 +2037,13 @@ def run_strategy(
         refuse_before_listing = os.getenv(
             "PWB_REFUSE_BEFORE_LISTING", "1" if REFUSE_BEFORE_LISTING else "0"
         ) != "0"
+    if leading_fill is None:
+        leading_fill = os.getenv("PWB_LEADING_FILL", LEADING_FILL)
+    leading_fill = str(leading_fill).strip().lower()
+    if leading_fill not in LEADING_FILLS:
+        raise ValueError(f"leading_fill must be one of {LEADING_FILLS}, not {leading_fill!r}")
+    if leading_fill == "nan":
+        refuse_before_listing = True  # nothing to fill an order at
     # Create trading-day index (optional but keeps Cerebro happy)
     trading_days = _session_days(pivot_df.index, sessions)
     membership = _pit_membership(symbols, present, trading_days, cut=pit_exit != "hold")
@@ -1950,7 +2076,12 @@ def run_strategy(
     pivot_df.ffill(inplace=True)  # forward-fill holes
     if filled is not None:
         _flatten_filled_bars(pivot_df, filled)
-    pivot_df.bfill(inplace=True)  # back-fill leading IPO gaps
+    if leading_fill == "bfill":
+        # 0.2.2 and before: the first real bar copied backwards -- a price
+        # from the future for every bar before it. Kept for the transition.
+        pivot_df.bfill(inplace=True)
+    # "nan": the bars before a symbol's first real bar stay empty. The forward
+    # fill above cannot reach them, and only ever copies the past.
     all_years = set(trading_days.year)
     inactive = {
         symbol: all_years - years for symbol, years in active_years.items()
@@ -1974,12 +2105,16 @@ def run_strategy(
             cerebro.adddata(data, name=symbol)
             feeds[symbol] = data
         guard = {"liquidating": False}
+        # Refusals before the first bar: the broker's, and the targets the
+        # wrapper drops for want of a price.
+        listing_audit = {}
         # Strategy
         cerebro.addstrategy(
             _with_exposure_cap(
                 strategy_cls, cap, schedule=schedule, membership=acting, guard=guard,
                 pit_exit=pit_exit, real_prices=real_prices,
                 short_borrow_bps=short_borrow_bps,
+                first_bar=first_bar, unlisted=listing_audit,
             ),
             total_days=len(trading_days),
             indicator_cls=indicator_cls,
@@ -2029,11 +2164,10 @@ def run_strategy(
             if acting is not None
             else {}
         )
-        listing_audit = (
-            _refuse_before_listing(cerebro.broker, first_bar)
-            if refuse_before_listing
-            else {}
-        )
+        if refuse_before_listing:
+            _refuse_before_listing(cerebro.broker, first_bar, audit=listing_audit)
+        if leading_fill == "nan" and bt.__name__ == "backtrader":
+            _value_held_positions_only(cerebro.broker)
         # Run the strategy
         strategy = cerebro.run()[0]
         strategy.commission_policy = commission_policy
@@ -2056,6 +2190,7 @@ def run_strategy(
                 f"(first bar {first_bar[worst[0]].date()})"
             )
         strategy.pit_exit = pit_exit
+        strategy.leading_fill = leading_fill
         strategy.pit_membership = membership
         strategy.membership_audit = {
             "refused": refused_outside,
@@ -2092,6 +2227,7 @@ def run_strategy(
         report = {
             "attempts": attempts,
             "scaling": scaling,
+            "leading_fill": leading_fill,
             "scaling_used": "uniform" if fallback else scaling,
             "max_leverage": max_leverage,
             "exposure_cap": min([cap] + applied),
