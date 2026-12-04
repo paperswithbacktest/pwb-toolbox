@@ -15,7 +15,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from pwb.world_model import WorldModel, WorldModelNotAvailable
+from pwb.world_model import WorldModel, WorldModelNotAvailable, get_graph
 from pwb.world_model import _pit
 
 IDENTIFIERS_SCHEMA = pa.schema([
@@ -438,6 +438,34 @@ class Graph(unittest.TestCase):
     def test_every_relation_by_default(self):
         graph = self.wm.get_graph("2020-06-01")
         self.assertEqual(sorted(graph["relation"].unique()), ["customer_of", "io_flow"])
+
+    def test_extra_columns_preserve_the_default_and_older_shards(self):
+        later = dict(self.edges[2], resolution="parent")
+        write_table(os.path.join(self.root, "WorldModel-Edges-Supply"), [later],
+                    EDGES_SCHEMA.append(pa.field("resolution", pa.string())))
+        kwargs = dict(as_of="2021-02-02", date="2020-12-31", method="all", local_dir=self.root)
+        default = get_graph(**kwargs)
+        expanded = get_graph(**kwargs, columns=["resolution", "src", "resolution"])
+
+        pd.testing.assert_frame_equal(expanded.drop(columns="resolution"), default)
+        self.assertEqual(expanded.columns[-1], "resolution")
+        self.assertEqual(expanded["resolution"].dropna().tolist(), ["parent"])
+        self.assertEqual(expanded["resolution"].isna().sum(), len(default) - 1)
+
+    def test_extra_column_survives_a_point_in_time_empty_result(self):
+        write_table(os.path.join(self.root, "WorldModel-Edges-Supply"),
+                    [dict(self.edges[0], resolution="direct")],
+                    EDGES_SCHEMA.append(pa.field("resolution", pa.string())))
+        graph = self.wm.get_graph("2020-02-28", relations="customer_of", period="latest_known",
+                                  families=["Supply"], columns=["resolution"])
+        self.assertTrue(graph.empty)
+        self.assertEqual(graph.columns[-2:].tolist(), ["reference_period", "resolution"])
+
+    def test_extra_column_missing_from_selected_shards_raises(self):
+        with self.assertRaisesRegex(ValueError, "absent.*resolution"):
+            self.wm.get_graph("2020-06-01", families=["Supply"], columns=["resolution"])
+        with self.assertRaisesRegex(TypeError, "list of non-empty"):
+            self.wm.get_graph("2020-06-01", columns="resolution")
 
     def test_vocabulary(self):
         with self.assertRaises(ValueError):
