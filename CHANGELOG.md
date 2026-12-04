@@ -3,6 +3,21 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
+## Unreleased: no price before a series' first real bar
+
+**`leading_fill="nan"` (default).** `run_strategy` back-filled its panel: before a symbol's
+first real bar its feed read that first bar, a price from the future, and a strategy reading
+a level there (a yield, a rate, a spread, a relative price) knew a value it could not have
+known. Those bars are now NaN; holes after the first bar are still forward-filled.
+
+- `leading_fill="bfill"` (or `PWB_LEADING_FILL=bfill`) is the 0.2.2 panel, for the transition.
+- `is_listed(data)` on the strategy; `BaseStrategy.is_tradable` answers `False` on NaN.
+- A non-zero `order_target_percent`/`order_target_value` on a bar without a price is dropped
+  and counted in `listing_audit` instead of being sized on NaN.
+- Measured on 240 published strategies (190 that read bonds, forex, indices or rates before
+  the series starts): 100 NAV identical, 138 changed (median Sharpe change -0.001),
+  1 crash (a strategy sizing on the NaN itself), 1 timeout on both versions.
+
 ## 0.2.2 (2026-12-04): `nominal_close` and the WM10 shock lists
 
 **`nominal_close`: the price a stock traded at on the date.** `Stocks-Daily-Price` has no
