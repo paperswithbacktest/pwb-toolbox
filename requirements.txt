@@ -9,7 +9,7 @@ huggingface_hub
 ib_insync
 matplotlib
 numpy
-pandas
+pandas>=2.2,<3
 pyarrow
 python-dateutil
 requests

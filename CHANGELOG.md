@@ -44,10 +44,18 @@ strategies compare one of them to a price threshold
   companies are returned apart. `max_age_days` (45 by default) sets the staleness warning.
 - Command line: `python -m pwb.world_model.shock_lists --shards ... --as-of ... --method ...
   --components '[...]'`. Documented in French in `docs/world_model_shock.md`.
+- Under pandas 3, `simulate_shock` with a channel filter that leaves no row raised
+  `TypeError` (the empty string-typed `raw_score` column refused arithmetic); scores, signs and
+  channel weights are now cast to float, so it returns the known companies as `not_exposed`, without a score.
+
+**pandas pinned to `>=2.2,<3`.** pandas 3 breaks 448 published strategies and the world-model
+joins (37 tests already failed with 0.2.1 under pandas 3.1); the server worker runs 2.3.1.
+`paperswithbacktest` and the `pwb-toolbox` alias both require `pandas>=2.2,<3`, so a default
+install on Python 3.12 now resolves pandas 2.x.
 
 **Alias.**
 
-- Deprecation alias `pwb-toolbox` 0.2.2 requires `paperswithbacktest>=0.2.2`.
+- Deprecation alias `pwb-toolbox` 0.2.2 requires `paperswithbacktest>=0.2.2` and `pandas>=2.2,<3`.
 
 ## 0.2.1 (2026-12-02): private VX futures in the loader and the engine
 

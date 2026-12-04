@@ -45,11 +45,13 @@ def _compose(rows, components, channels, max_hops):
         dtype=float,
     )
     # Zero signifies a known path-free channel. It carries no impact sign.
-    raw = pd.to_numeric(eligible["raw_score"], errors="raise")
+    # float, not the column's dtype: under pandas 3 an empty selection keeps
+    # the string dtype of an all-null column, which then refuses arithmetic.
+    raw = pd.to_numeric(eligible["raw_score"], errors="raise").astype(float)
     if (raw.isna().any() or not raw.map(isfinite).all() or not raw.ge(0).all()
             or (~eligible["sign"].dropna().isin((-1, 1))).any()):
         raise ValueError("stored channel scores or signs are invalid")
-    signs = pd.to_numeric(eligible["sign"], errors="raise")
+    signs = pd.to_numeric(eligible["sign"], errors="raise").astype(float)
     if (raw.gt(0) & signs.isna()).any():
         raise ValueError("nonzero channel score has no sign")
     eligible["signed_impact"] = raw * signs.fillna(0) * intensity
@@ -58,7 +60,7 @@ def _compose(rows, components, channels, max_hops):
     signed = eligible.groupby(["entity_id", "channel"], sort=True)["signed_impact"].sum().rename("net_impact")
     ranks = signed.abs().groupby(level="channel").rank(method="average", pct=True).rename("channel_rank")
     frame = ranks.to_frame().join(signed).reset_index()
-    frame["weight"] = frame["channel"].map(CHANNEL_WEIGHT)
+    frame["weight"] = frame["channel"].map(CHANNEL_WEIGHT).astype(float)
     frame["weighted_rank"] = frame["channel_rank"] * frame["weight"]
     totals = frame.groupby("entity_id")[["weighted_rank", "weight"]].sum()
     impacts = {
