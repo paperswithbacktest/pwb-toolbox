@@ -9,8 +9,10 @@ whole table.
 
 from __future__ import annotations
 
+import json
 import os
 import re
+from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.dataset as ds
@@ -19,6 +21,7 @@ ORGANISATION = "paperswithbacktest"
 ENTITIES = "WorldModel-Entities"
 IDENTIFIERS = "WorldModel-Identifiers"
 EDGES_PREFIX = "WorldModel-Edges-"
+INPUT_OUTPUT = EDGES_PREFIX + "InputOutput"
 #: A directory holding one sub-directory per table (``WorldModel-Identifiers/``...).
 LOCAL_DIR_ENV = "PWB_WORLD_MODEL_DIR"
 
@@ -52,12 +55,40 @@ def scan(paths: list[str], columns=None, filter=None) -> pa.Table | None:
     return dataset.to_table(columns=columns, filter=filter)
 
 
+def manifest_files(path, table: str) -> set[str] | None:
+    """Return exact catalog paths, retaining separately published BEA editions."""
+    try:
+        manifest = json.loads(Path(path).read_text(encoding="utf-8"))
+        if not isinstance(manifest, dict):
+            raise TypeError("expected a JSON object")
+        if "current" not in manifest and "generations" not in manifest:
+            return None  # Local build receipt without a catalog pointer.
+        current = manifest["current"]
+        generations = [
+            entry for entry in manifest["generations"]
+            if entry.get("vintage") == current or entry.get("method") == current
+        ]
+        if not current or len(generations) != 1:
+            raise ValueError("expected one current generation")
+        current_files = {name for name in generations[0]["files"] if name.endswith(".parquet")}
+        if not current_files:
+            raise ValueError("current generation has no Parquet shards")
+        if table == INPUT_OUTPUT and "known_at" in generations[0]:
+            # BEA entries hold different editions, while other catalogs rebuild a snapshot.
+            # The reader applies the requested cutoff to the editions' publication timestamps.
+            return {name for entry in manifest["generations"] for name in entry["files"]
+                    if name.endswith(".parquet")}
+        return current_files
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise WorldModelNotAvailable(f"{table}: unreadable catalog manifest ({exc})") from exc
+
+
 class LocalSource:
     """Tables read from a directory: ``<root>/<Table>/**.parquet``.
 
-    ``<root>/<Table>`` may also hold several generations, one sub-directory each
-    with its own ``manifest.json`` (what the build job writes); the newest by
-    name is read. ``tables`` maps a table name to a directory directly.
+    A catalog manifest selects its published snapshot or the BEA editions. Local build directories
+    without a catalog pointer can hold several build receipts, one per generation;
+    the newest by name is read. ``tables`` maps a table name to a directory directly.
     """
 
     def __init__(self, root: str | None = None, tables: dict | None = None):
@@ -85,6 +116,13 @@ class LocalSource:
 
     def files(self, table: str, max_year=None) -> list[str]:
         directory = self._directory(table)
+        manifest = Path(directory) / "manifest.json"
+        if manifest.is_file() and (selected := manifest_files(manifest, table)) is not None:
+            root = Path(directory).resolve()
+            paths = [root / name for name in sorted(selected)]
+            if any(not p.resolve().is_relative_to(root) or not p.is_file() for p in paths):
+                raise WorldModelNotAvailable(f"{table}: current generation lists missing or invalid Parquet paths")
+            return in_window([str(p) for p in paths], max_year)
         paths = []
         for dirpath, _dirs, names in os.walk(directory):
             paths.extend(os.path.join(dirpath, n) for n in names if n.endswith(".parquet"))
@@ -146,7 +184,20 @@ class HubSource:
                 "dataset: check that it is published and that HF_ACCESS_TOKEN can read it, "
                 f"or read a local build with local_dir= / {LOCAL_DIR_ENV}."
             ) from exc
-        shards = _list_hf_split_parquet_files(files, "train")
+        selected = None
+        if "manifest.json" in files:
+            from huggingface_hub import hf_hub_download
+
+            try:
+                path = hf_hub_download(
+                    repo_id=repo_id, repo_type="dataset", filename="manifest.json", revision=sha, token=self.token,
+                )
+            except Exception as exc:
+                raise WorldModelNotAvailable(f"{repo_id}@{sha[:8]}: could not read the catalog manifest") from exc
+            selected = manifest_files(path, table)
+            if selected is not None and selected - set(files):
+                raise WorldModelNotAvailable(f"{repo_id}@{sha[:8]}: manifest lists missing shards")
+        shards = sorted(selected) if selected is not None else _list_hf_split_parquet_files(files, "train")
         if not shards:
             raise WorldModelNotAvailable(f"{repo_id}@{sha[:8]} holds no train shard")
         self._snapshots[table] = (sha, shards)
