@@ -11,9 +11,14 @@ of a later holder: PSFT (PeopleSoft, last bar 2005-01-07, bought at 26.50) took 
 3-for-1 of 2007 and closed at 79.47. A split is now applied only if it is dated no later than
 the instrument's last bar in `Stocks-Daily-Price` (`after_last_bar_days=0`).
 
-- The 0.2.2 rule also applied splits dated just after a series' last bar on purpose. On the
-  99 such splits (1 to 17 days after the last bar) that the unadjusted minute prices cover,
-  `close` is the raw price of the last session in 99 cases: the split is not in it.
+- The 0.2.2 rule also applied splits dated just after a series' last bar on purpose. The
+  unadjusted minute prices cover 99 such split rows (1 to 17 days after the last bar), 97
+  distinct events (RELV and AINC are recorded twice): on all of them `close` is the raw
+  price of the last session, the split is not in it. Almost all are reverse splits (96 of
+  99 rows; one plain forward split, PRSR): forward splits are barely tested by this sample.
+- `load_last_bars` keeps the last bars it read for the life of the process
+  (`_LAST_BAR_MEMO`, never invalidated): a long-running process does not see a new Hub
+  revision of `Stocks-Daily-Price` until it is restarted or the memo is cleared.
 - 359 of the 20 724 symbols of `Stocks-Daily-Price` change (399 840 rows, 19 984
   stock-months, 4 854 of which cross 5 dollars).
 - The last bar comes from the frame when `load_dataset(..., nominal=True)` reads the whole

@@ -165,8 +165,10 @@ class InstrumentTest(unittest.TestCase):
 
     def test_a_split_on_the_last_bar_is_kept_one_after_it_is_not(self):
         # VSEE: last bar 2026-09-09, 1-for-80 on 2026-09-24. A series that stopped
-        # before a split was not adjusted for it (99 of 99 such ratios checked on the
-        # unadjusted minute prices, module docstring): left out by default.
+        # before a split was not adjusted for it (99 ratio rows checked on the unadjusted
+        # minute prices, 97 distinct events since RELV and AINC appear twice; 96 of the
+        # 99 are reverse splits, so forward splits are barely tested by that sample;
+        # module docstring): left out by default.
         self.assertEqual(nom.SPLIT_AFTER_LAST_BAR_DAYS, 0)
         self.assertEqual(self.factor("VSEE", "2026-09-09"), 1.0)
         # the ex-date is the last bar: the instrument traded the split, it is applied

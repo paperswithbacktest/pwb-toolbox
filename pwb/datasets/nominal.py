@@ -64,12 +64,15 @@ a ratio dated after the instrument stopped trading is not in its ``close``.
 that stops just before a split of its own (typically a reverse split that
 comes with a ticker change). Measured on 2026-12-05, that case does not hold:
 405 ratios fall after their symbol's last bar, 170 of them within 5 days and
-226 from a month to 21 years later. On the 99 ratios 1 to 17 days after the
-last bar that ``Stocks-1Min-Price`` (unadjusted, 2010-2026) covers, the daily
-``close`` of the last bar is the raw price of that session within 10 % in 99
-cases, and ``close`` times the ratio in none (BPMX, CNAT,
-GRPH, HUGE, OBLN, WLGS at 8 days, RELV at 17...): the source did not adjust a
-series that had stopped. A ratio more than a month after the last bar is the
+226 from a month to 21 years later. ``Stocks-1Min-Price`` (unadjusted,
+2010-2026) covers 99 ratio rows 1 to 17 days after the last bar, 97 distinct
+events (RELV and AINC are each recorded twice, a forward and a reverse ratio on
+the same day): on all of them the daily ``close`` of the last bar is the raw
+price of that session within 10 %, and ``close`` times the ratio on none
+(BPMX, CNAT, GRPH, HUGE, OBLN, WLGS at 8 days, RELV at 17...): the source did
+not adjust a series that had stopped. The sample is almost only reverse
+splits (96 of the 99 rows are ratios below 1, and the one plain forward split
+is PRSR's 2-for-1): forward splits after a last bar are barely tested by it. A ratio more than a month after the last bar is the
 next holder's (PSFT) or a split the frozen series never saw (KHDH, 2-for-1
 three months after its last bar, last close 63.15, the pre-split price).
 
