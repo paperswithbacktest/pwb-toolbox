@@ -8,16 +8,16 @@ jobs:
     # Both engines in one environment, so the parity tests run instead of skipping.
     # pandas/numpy pinned to the campaign server's (pandas 3 changes the corpus' results);
     # Tradewind pinned to a release tag, so a bit-for-bit test cannot move under us. Since
-    # 0.1.56 Tradewind is the default engine and a requirement (tradewind>=0.0.4 since
-    # 0.1.57). Until the v0.0.4 tag exists the pin is the commit of tradewind's release
-    # pull request (#65); it becomes v0.0.4 once tradewind 0.0.4 is on PyPI.
+    # 0.1.56 Tradewind is the default engine and a requirement (tradewind>=0.0.5 since
+    # 0.2.3). Until the v0.0.5 tag exists the pin is the commit of tradewind's release
+    # pull request (#70); it becomes v0.0.5 once tradewind 0.0.5 is on PyPI.
     runs-on: ubuntu-latest
     strategy:
       matrix:
         python-version: ["3.10", "3.12"]
     env:
       TQDM_DISABLE: "1"
-      TRADEWIND_REF: v0.0.4
+      TRADEWIND_REF: 2d899b9b44cab4d34ddfaf7e8f72fe67dd57ab8f
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
