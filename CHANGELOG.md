@@ -3,6 +3,25 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
+## Unreleased: a split belongs to the instrument, not to the ticker
+
+**`nominal_factor(..., by_instrument=True)` (default).** `Stocks-Daily-Splits` is keyed by
+ticker, so 0.2.2 applied to a series every split recorded under its ticker, including those
+of a later holder: PSFT (PeopleSoft, last bar 2005-01-07, bought at 26.50) took Powersafe's
+3-for-1 of 2007 and closed at 79.47. A split is now applied only if it is dated no later than
+the instrument's last bar in `Stocks-Daily-Price` (`after_last_bar_days=0`).
+
+- The 0.2.2 rule also applied splits dated just after a series' last bar on purpose. On the
+  99 such splits (1 to 17 days after the last bar) that the unadjusted minute prices cover,
+  `close` is the raw price of the last session in 99 cases: the split is not in it.
+- 359 of the 20 724 symbols of `Stocks-Daily-Price` change (399 840 rows, 19 984
+  stock-months, 4 854 of which cross 5 dollars).
+- The last bar comes from the frame when `load_dataset(..., nominal=True)` reads the whole
+  history, otherwise from `load_last_bars(symbols)`, only for the symbols with a split after
+  their last row.
+- `by_instrument=False` is the factor of 0.2.2; `after_last_bar_days=n` keeps splits up to `n`
+  days after the last bar.
+
 ## Unreleased: no price before a series' first real bar
 
 **`leading_fill="nan"` (default).** `run_strategy` back-filled its panel: before a symbol's

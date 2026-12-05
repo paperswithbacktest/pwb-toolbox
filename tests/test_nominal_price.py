@@ -37,6 +37,8 @@ from pwb.datasets import nominal as nom
 DATA = Path(__file__).parent / "data" / "nominal"
 PRICES = pd.read_csv(DATA / "prices.csv")
 SPLITS_RAW = pd.read_csv(DATA / "splits.csv")
+#: Last bar of each fixture symbol in Stocks-Daily-Price (Hub, 2026-12-05).
+LAST_BARS = pd.read_csv(DATA / "last_bars.csv", parse_dates=["last_bar"]).set_index("symbol")["last_bar"]
 STK = "paperswithbacktest/Stocks-Daily-Price"
 ETF = "paperswithbacktest/ETFs-Daily-Price"
 
@@ -53,8 +55,8 @@ class NominalArithmeticTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.splits = nom.prepare_splits(SPLITS_RAW)
-        cls.out = nom.nominal_price(PRICES, cls.splits)
-        cls.no_dist = nom.nominal_price(PRICES, cls.splits, distributions=False)
+        cls.out = nom.nominal_price(PRICES, cls.splits, last_bars=LAST_BARS)
+        cls.no_dist = nom.nominal_price(PRICES, cls.splits, distributions=False, last_bars=LAST_BARS)
 
     def nominal(self, symbol, day, frame=None):
         return _row(self.out if frame is None else frame, symbol, day)["nominal_close"]
@@ -117,18 +119,18 @@ class NominalArithmeticTest(unittest.TestCase):
         raw["event_type"] = raw["adjustment_type"]
         # the dataset says the DD row is a split: distributions=False keeps it
         splits = nom.prepare_splits(raw)
-        out = nom.nominal_price(PRICES, splits, distributions=False)
+        out = nom.nominal_price(PRICES, splits, distributions=False, last_bars=LAST_BARS)
         self.assertAlmostEqual(self.nominal("DD", "2025-10-31", out), 102.48954 * 2.39 / 3, places=3)
         # and marks it a distribution: left out
         raw.loc[(raw["symbol"] == "DD") & (raw["date"] == "2025-11-03"), "event_type"] = "distribution"
-        out = nom.nominal_price(PRICES, nom.prepare_splits(raw), distributions=False)
+        out = nom.nominal_price(PRICES, nom.prepare_splits(raw), distributions=False, last_bars=LAST_BARS)
         self.assertAlmostEqual(self.nominal("DD", "2025-10-31", out), 102.48954 / 3, places=3)
 
     def test_an_adjusted_frame_is_refused(self):
         adjusted = PRICES.drop(columns=["adj_close"])
         with self.assertRaisesRegex(ValueError, "split-adjusted"):
-            nom.nominal_price(adjusted, self.splits)
-        out = nom.nominal_price(adjusted, self.splits, assume_split_adjusted=True)
+            nom.nominal_price(adjusted, self.splits, last_bars=LAST_BARS)
+        out = nom.nominal_price(adjusted, self.splits, assume_split_adjusted=True, last_bars=LAST_BARS)
         self.assertIn("nominal_close", out.columns)
 
     def test_factor_on_dates_and_unknown_symbols(self):
@@ -140,14 +142,102 @@ class NominalArithmeticTest(unittest.TestCase):
         np.testing.assert_allclose(factor, [28.0, 4.0, 1.0, 1.0])
 
 
+class InstrumentTest(unittest.TestCase):
+    """A split belongs to the instrument that traded under the ticker, not to the ticker."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.splits = nom.prepare_splits(SPLITS_RAW)
+
+    def factor(self, symbol, day, **kwargs):
+        kwargs.setdefault("last_bars", LAST_BARS)
+        return nom.nominal_factor([symbol], [day], self.splits, **kwargs)[0]
+
+    def test_psft_does_not_take_the_split_of_the_next_holder(self):
+        # PeopleSoft, last bar 2005-01-07 (Oracle paid 26.50); the 3-for-1 of 2007-11-09
+        # is Powersafe's, which took the ticker later and has no price here.
+        out = nom.nominal_price(PRICES, self.splits, last_bars=LAST_BARS)
+        self.assertAlmostEqual(_row(out, "PSFT", "2005-01-07")["nominal_close"], 26.49, places=6)
+        self.assertAlmostEqual(_row(out, "PSFT", "2005-01-07")["nominal_close"], 26.50, delta=0.02)
+        # the rule of 0.2.2, still there on request
+        old = nom.nominal_price(PRICES, self.splits, by_instrument=False)
+        self.assertAlmostEqual(_row(old, "PSFT", "2005-01-07")["nominal_close"], 79.47, places=6)
+
+    def test_a_split_on_the_last_bar_is_kept_one_after_it_is_not(self):
+        # VSEE: last bar 2026-09-09, 1-for-80 on 2026-09-24. A series that stopped
+        # before a split was not adjusted for it (99 of 99 such ratios checked on the
+        # unadjusted minute prices, module docstring): left out by default.
+        self.assertEqual(nom.SPLIT_AFTER_LAST_BAR_DAYS, 0)
+        self.assertEqual(self.factor("VSEE", "2026-09-09"), 1.0)
+        # the ex-date is the last bar: the instrument traded the split, it is applied
+        on_it = {"VSEE": pd.Timestamp("2026-09-24")}
+        self.assertAlmostEqual(self.factor("VSEE", "2026-09-09", last_bars=on_it), 1 / 80)
+        self.assertEqual(self.factor("VSEE", "2026-09-09", last_bars={"VSEE": pd.Timestamp("2026-09-23")}), 1.0)
+        # a window after the last bar, on request; and the 0.2.2 rule
+        self.assertAlmostEqual(self.factor("VSEE", "2026-09-09", after_last_bar_days=15), 1 / 80)
+        self.assertEqual(self.factor("VSEE", "2026-09-09", after_last_bar_days=14), 1.0)
+        self.assertAlmostEqual(self.factor("VSEE", "2026-09-09", by_instrument=False), 1 / 80)
+
+    def test_tickers_that_were_not_reused_are_unchanged(self):
+        rows = PRICES[PRICES["symbol"].isin(["AAPL", "NVDA", "GE", "DD", "C", "XOM", "XRX"])]
+        new = nom.nominal_factor(rows["symbol"], rows["date"], self.splits, last_bars=LAST_BARS)
+        old = nom.nominal_factor(rows["symbol"], rows["date"], self.splits, by_instrument=False)
+        np.testing.assert_array_equal(new, old)
+        self.assertFalse((new == 1.0).all())
+
+    def test_aren_a_ticker_stitched_inside_the_prices_is_not_detected(self):
+        # Documented limit: AREN is one bare series since 1996, so PetroGas's 1-for-100
+        # of 2016-03-07 falls inside its bars and is applied, as in 0.2.2.
+        self.assertAlmostEqual(self.factor("AREN", "2016-03-04"), 0.01)
+        self.assertAlmostEqual(self.factor("AREN", "2016-03-04", by_instrument=False), 0.01)
+        self.assertEqual(self.factor("AREN", "2016-03-07"), 1.0)
+
+    def test_last_bars_are_looked_up_only_when_a_split_follows_the_rows(self):
+        asked = []
+
+        def lookup(symbols):
+            asked.append(sorted(symbols))
+            return LAST_BARS.reindex(list(symbols))
+
+        with mock.patch.object(nom, "load_last_bars", side_effect=lookup):
+            # AAPL's last split (2020-08-31) is before its last row: no look-up
+            factor = nom.nominal_factor(["AAPL", "AAPL"], ["2020-08-28", "2026-01-02"], self.splits)
+            np.testing.assert_allclose(factor, [4.0, 1.0])
+            self.assertEqual(asked, [])
+            # a split after the last row here: looked up, symbols with no later split are not
+            factor = nom.nominal_factor(["AAPL", "XOM", "PSFT", "VSEE"],
+                                        ["2020-08-28", "2020-08-28", "2005-01-07", "2026-09-09"], self.splits)
+        self.assertEqual(asked, [["AAPL", "PSFT", "VSEE"]])
+        np.testing.assert_allclose(factor, [4.0, 1.0, 1.0, 1.0])
+
+    def test_a_symbol_without_prices_keeps_every_split(self):
+        unknown = pd.Series({"PSFT": pd.NaT})
+        self.assertEqual(self.factor("PSFT", "2005-01-07", last_bars=unknown), 3.0)
+
+    def test_load_last_bars_reads_the_prices_once(self):
+        nom._LAST_BAR_MEMO.clear()
+        try:
+            with _offline(), mock.patch.object(ds, "load_dataset", wraps=ds.load_dataset) as loader:
+                first = nom.load_last_bars(["PSFT", "NOPE"])
+                again = nom.load_last_bars(["PSFT"])
+            self.assertEqual(loader.call_count, 1)
+            self.assertEqual(first["PSFT"], pd.Timestamp("2005-01-07"))
+            self.assertTrue(pd.isna(first["NOPE"]))
+            self.assertEqual(again["PSFT"], pd.Timestamp("2005-01-07"))
+        finally:
+            nom._LAST_BAR_MEMO.clear()
+
+
 class _FakeHub:
     def __init__(self, tables):
         self.tables = tables
 
-    def __call__(self, dataset_name, split, hf_token, symbols=None):
+    def __call__(self, dataset_name, split, hf_token, symbols=None, window=None):
         df = self.tables[dataset_name].copy()
         if symbols is not None and "symbol" in df.columns:
             df = df[df["symbol"].isin(symbols)]
+        if window is not None:
+            df = df[pd.to_datetime(df["date"]) >= window.lo]
         return df.reset_index(drop=True)
 
 
@@ -199,6 +289,20 @@ class LoaderTest(unittest.TestCase):
         self.assertAlmostEqual(row["close"], 124.8075, places=4)      # not 499: splits are in
         self.assertAlmostEqual(row["adj_close"], 120.955673, places=5)  # dividends too
         self.assertIn("open", df.columns)
+
+    def test_load_dataset_bounds_splits_by_the_instrument(self):
+        nom._LAST_BAR_MEMO.clear()
+        try:
+            # the whole history: the last bar is read from the frame, no look-up
+            with _offline(), mock.patch.object(nom, "load_last_bars", side_effect=AssertionError):
+                whole = ds.load_dataset("Stocks-Daily-Price", ["PSFT"], nominal=True)
+            # a window: the last bar is looked up in the prices
+            with _offline():
+                window = ds.load_dataset("Stocks-Daily-Price", ["PSFT"], start="2005-01-06", nominal=True)
+        finally:
+            nom._LAST_BAR_MEMO.clear()
+        for frame in (whole, window):
+            self.assertAlmostEqual(_row(frame, "PSFT", "2005-01-07")["nominal_close"], 26.49, places=6)
 
     def test_nominal_is_for_stocks_only(self):
         with _offline(), self.assertRaisesRegex(ValueError, "Stocks-Daily-Price only"):

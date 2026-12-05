@@ -49,11 +49,49 @@ the ``event_type`` column when the dataset has it (data-api#227 adds it, equal
 to ``adjustment_type`` except ``"distribution"`` on those rows), and otherwise
 from ``DISTRIBUTION_ROWS`` below, the same 31 rows frozen here.
 
+One instrument, not one ticker (``by_instrument``)
+-------------------------------------------------
+``Stocks-Daily-Splits`` is keyed by ticker, and a ticker outlives the company
+that carried it: PSFT is PeopleSoft (last bar 2005-01-07, bought by Oracle at
+26.50) in the prices, but its split row, a 3-for-1 on 2007-11-09, belongs to
+Powersafe, which took the symbol later and has no price here. Applied by
+ticker, it puts PeopleSoft's last close at 79.47. After 0.2.2 a ratio is
+applied only if it is dated no later than the **last bar of the instrument**
+in ``Stocks-Daily-Price`` (``after_last_bar_days`` days later, 0 by default):
+a ratio dated after the instrument stopped trading is not in its ``close``.
+
+0.2.2 applied the ratios dated after the last bar on purpose, for a series
+that stops just before a split of its own (typically a reverse split that
+comes with a ticker change). Measured on 2026-12-05, that case does not hold:
+405 ratios fall after their symbol's last bar, 170 of them within 5 days and
+226 from a month to 21 years later. On the 99 ratios 1 to 17 days after the
+last bar that ``Stocks-1Min-Price`` (unadjusted, 2010-2026) covers, the daily
+``close`` of the last bar is the raw price of that session within 10 % in 99
+cases, and ``close`` times the ratio in none (BPMX, CNAT,
+GRPH, HUGE, OBLN, WLGS at 8 days, RELV at 17...): the source did not adjust a
+series that had stopped. A ratio more than a month after the last bar is the
+next holder's (PSFT) or a split the frozen series never saw (KHDH, 2-for-1
+three months after its last bar, last close 63.15, the pre-split price).
+
+The last bar is read from the prices; when the frame is not the whole history
+(a ``start``/``end`` window, ``get_pricing``'s shards, a point-in-time
+universe) it is loaded separately, and only for the symbols that have a ratio
+after their last row. A symbol without any price keeps every ratio.
+``by_instrument=False`` gives the factor of 0.2.2.
+
 Limits
 ------
-* The splits table is keyed by ticker: a reused ticker
-  (``pwb_ds.get_pricing`` resolves them by date) gets the splits of every
-  instrument that traded under it.
+* A ticker stitched inside the prices themselves (one bare series made of two
+  companies, no ``_YYYYMMDD`` name) cannot be told apart by its bars: AREN is
+  one series from 1996 carrying PetroGas's 1-for-100 of 2016, and Arena
+  Group's own 1-for-22 of 2022 is not in the split table.
+* The earlier holders of a reused ticker (``<TICKER>_<YYYYMMDD>``, see
+  ``pwb.datasets``) get no ratio: the table names the bare ticker only. That
+  is left as it is on purpose: on 208 ratios dated inside such a series, 172
+  show the full jump in ``close`` (the series is not adjusted for them).
+* On bare series, 1 929 of 5 832 ratios dated inside the series show the jump
+  in ``close`` too (series published unadjusted by their source): the
+  factor is not right on the rows before them.
 * Outside ``Stocks-Daily-Price`` there is no split table: ETFs, indices and the
   other classes have no nominal price here.
 """
@@ -64,6 +102,14 @@ import numpy as np
 import pandas as pd
 
 SPLITS_DATASET = "Stocks-Daily-Splits"
+PRICES_DATASET = "Stocks-Daily-Price"
+
+#: How many calendar days after an instrument's last bar a split is still
+#: applied to it by default: none (see "One instrument, not one ticker" above).
+SPLIT_AFTER_LAST_BAR_DAYS = 0
+
+#: Last bar of each symbol read so far in this process (``NaT``: no price).
+_LAST_BAR_MEMO: dict = {}
 
 #: The price columns a nominal copy is made of, and the name of each copy.
 NOMINAL_COLUMNS = {
@@ -160,7 +206,27 @@ def prepare_splits(raw: pd.DataFrame) -> pd.DataFrame:
     return sp.sort_values(["symbol", "date"], kind="stable").reset_index(drop=True)
 
 
-def nominal_factor(symbols, dates, splits: pd.DataFrame | None = None, *, distributions=True) -> np.ndarray:
+def load_last_bars(symbols) -> pd.Series:
+    """The last bar of each symbol in ``Stocks-Daily-Price``, whole history.
+
+    ``NaT`` for a symbol without any price. Kept for the process: the prices
+    are read once per symbol.
+    """
+    wanted = sorted({str(s) for s in symbols} - set(_LAST_BAR_MEMO))
+    if wanted:
+        from . import load_dataset  # the package imports this module
+
+        prices = load_dataset(PRICES_DATASET, wanted, adjust=False, columns=["close"])
+        last = (pd.to_datetime(prices["date"]).groupby(prices["symbol"].astype(str)).max()
+                if len(prices) else pd.Series(dtype="datetime64[ns]"))
+        for symbol in wanted:
+            _LAST_BAR_MEMO[symbol] = pd.Timestamp(last.get(symbol, pd.NaT))
+    return pd.Series({s: _LAST_BAR_MEMO[str(s)] for s in symbols}, dtype="datetime64[ns]")
+
+
+def nominal_factor(symbols, dates, splits: pd.DataFrame | None = None, *, distributions=True,
+                   by_instrument=True, last_bars=None,
+                   after_last_bar_days=SPLIT_AFTER_LAST_BAR_DAYS) -> np.ndarray:
     """The factor that turns ``close`` into the price of the date, row by row.
 
     ``symbols`` and ``dates`` are aligned sequences (one row each). The factor
@@ -168,6 +234,15 @@ def nominal_factor(symbols, dates, splits: pd.DataFrame | None = None, *, distri
     symbol without later splits. ``splits`` is ``load_splits()`` (loaded when
     omitted); ``distributions=False`` leaves the distribution rows out (see the
     module docstring: the default, True, is the one that gives the price).
+
+    ``by_instrument`` (default True) leaves out the ratios dated more than
+    ``after_last_bar_days`` days (0) after the symbol's last bar: they are a
+    later holder's, or a split the stopped series never took (module
+    docstring). ``last_bars`` maps a symbol to its last bar in
+    ``Stocks-Daily-Price``; the symbols it does not cover, and only those
+    that have a ratio after their last row here, are looked up with
+    ``load_last_bars``. ``by_instrument=False`` is the rule of 0.2.2, every
+    ratio of the ticker.
     """
     if splits is None:
         splits = load_splits()
@@ -183,6 +258,8 @@ def nominal_factor(symbols, dates, splits: pd.DataFrame | None = None, *, distri
         for s, g in splits.groupby("symbol", sort=False)
     }
     rows = pd.Series(np.arange(len(symbols))).groupby(symbols).indices
+    if by_instrument:
+        by_symbol = _own_splits(by_symbol, rows, dates, last_bars, after_last_bar_days)
     for symbol, idx in rows.items():
         found = by_symbol.get(symbol)
         if found is None:
@@ -195,8 +272,34 @@ def nominal_factor(symbols, dates, splits: pd.DataFrame | None = None, *, distri
     return out
 
 
+def _own_splits(by_symbol: dict, rows: dict, dates: np.ndarray, last_bars, days) -> dict:
+    """``by_symbol`` without the ratios dated after the window that follows each
+    symbol's last bar. A ratio dated no later than the symbol's last row here is
+    kept without a look-up: the instrument traded on or after it."""
+    known = {} if last_bars is None else {str(k): v for k, v in dict(last_bars).items()}
+    pending = []
+    for symbol, idx in rows.items():
+        found = by_symbol.get(symbol)
+        if found is not None and found[0][-1] > dates[idx].max() and str(symbol) not in known:
+            pending.append(str(symbol))
+    if pending:
+        known.update(load_last_bars(pending).to_dict())
+    window = np.timedelta64(int(days), "D")
+    out = dict(by_symbol)
+    for symbol in rows:
+        found = by_symbol.get(symbol)
+        last = known.get(str(symbol))
+        if found is None or last is None or pd.isna(last):
+            continue  # no price at all: nothing to bound the ticker with
+        keep = found[0] <= np.datetime64(pd.Timestamp(last), "ns") + window
+        if not keep.all():
+            out[symbol] = (found[0][keep], found[1][keep])
+    return out
+
+
 def nominal_price(df: pd.DataFrame, splits: pd.DataFrame | None = None, *, distributions=True,
-                  assume_split_adjusted=False) -> pd.DataFrame:
+                  assume_split_adjusted=False, by_instrument=True, last_bars=None,
+                  after_last_bar_days=SPLIT_AFTER_LAST_BAR_DAYS) -> pd.DataFrame:
     """``df`` with ``nominal_open``/``nominal_high``/``nominal_low``/``nominal_close``.
 
     ``df`` is a long frame of ``Stocks-Daily-Price`` (``symbol``, ``date`` and
@@ -208,6 +311,9 @@ def nominal_price(df: pd.DataFrame, splits: pd.DataFrame | None = None, *, distr
     ``load_dataset(..., nominal=True)``, which computes the columns before the
     adjustment. ``assume_split_adjusted=True`` skips the check for a frame built
     another way.
+
+    ``by_instrument``, ``last_bars`` and ``after_last_bar_days`` are those of
+    ``nominal_factor``.
 
     A copy is returned; one nominal column per price column present.
     """
@@ -228,7 +334,8 @@ def nominal_price(df: pd.DataFrame, splits: pd.DataFrame | None = None, *, distr
             out[NOMINAL_COLUMNS[column]] = pd.Series(dtype=float)
         return out
     factor = nominal_factor(out["symbol"].to_numpy(), out["date"].to_numpy(), splits,
-                            distributions=distributions)
+                            distributions=distributions, by_instrument=by_instrument,
+                            last_bars=last_bars, after_last_bar_days=after_last_bar_days)
     for column in present:
         out[NOMINAL_COLUMNS[column]] = pd.to_numeric(out[column], errors="coerce").to_numpy(dtype=float) * factor
     return out

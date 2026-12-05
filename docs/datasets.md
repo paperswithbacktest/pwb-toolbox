@@ -61,6 +61,9 @@ dated after the row (`pwb.datasets.nominal_price(df)` on a frame loaded with
 price of ShortOverShorted, 1999-2026: 92.4 % of stock-months within 10 %, against
 43.3 % for `adj_close`. The 31 spin-offs recorded as splits (data-api#227) are
 applied, because `close` is adjusted with them (`distributions=False` leaves them out).
+A split is applied only to the instrument that traded it: one dated after the series'
+last bar (a later holder of the ticker, or a series that stopped before it) is left out
+(`by_instrument=False` restores the 0.2.2 rule, every split of the ticker).
 `get_pricing(..., nominal=True)` adds the `nominal_close` field (stocks only).
 
 The `extend=True` argument instructs the function to return an extended historical data using indices, commodities, and bonds data.
