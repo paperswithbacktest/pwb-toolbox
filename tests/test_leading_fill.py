@@ -8,6 +8,7 @@ old panel, kept for the transition.
 """
 
 import os
+import re
 import unittest
 from unittest import mock
 
@@ -16,6 +17,7 @@ import pandas as pd
 
 from pwb.backtesting import BaseStrategy, bt
 from pwb.backtesting import backtest_engine as be
+from pwb.engine import name as engine_name
 
 from _synthetic import offline, panel
 
@@ -273,16 +275,31 @@ class Smoothed(BaseStrategy):
         self.rec.append((self.ema[0], self.sma[0]))
 
 
+def _engine_version() -> tuple:
+    return tuple(int(x) for x in re.findall(r"\d+", getattr(bt, "__version__", "0"))[:4])
+
+
+def _smoothing_waits_for_the_first_value() -> bool:
+    """Whether the engine's exponential smoothing seeds on a late series' first value.
+
+    tradewind 0.0.5 (tradewind#68) and pwb-backtrader 1.9.78.126 (pwb-backtrader#2).
+    Earlier releases, and the original ``backtrader`` (1.9.78.123), seed on the NaN.
+    """
+    if engine_name() == "tradewind":
+        return _engine_version() >= (0, 0, 5)
+    return _engine_version() >= (1, 9, 78, 126)
+
+
 class RecursiveIndicatorTest(unittest.TestCase):
     """What an indicator on a late feed reads under ``"nan"``.
 
     A window indicator is valid once it has seen ``period`` real bars. A
-    recursive one is not: the EMA is seeded with the mean of its first
-    ``period`` bars, NaN, and every later value is computed from the one
-    before, so it stays NaN for the whole run -- on both engines. Documented in
-    ``run_strategy``; the guard proposed is a seed at the first ``period``
-    finite values in the engine's exponential smoothing. If that lands, this
-    test flips and must be rewritten.
+    recursive one (the EMA) is seeded with the mean of its first ``period``
+    values, then computed from the value before. On tradewind >= 0.0.5 and
+    pwb-backtrader >= 1.9.78.126 the smoothing waits for the series' first
+    value: NaN up to the first bar, then the EMA of the series that starts
+    there, valid after ``period`` real bars. On earlier engines the seed is the
+    NaN in front and the EMA stays NaN for the whole run.
     """
 
     def _rec(self, mode):
@@ -300,11 +317,36 @@ class RecursiveIndicatorTest(unittest.TestCase):
         self.assertEqual(valid[0] + offset, LATE_FROM + Smoothed.PERIOD - 1)
         self.assertTrue(np.isfinite(sma[valid[0]:]).all())
 
-    def test_a_recursive_indicator_stays_nan_under_nan(self):
+    def test_a_recursive_indicator_starts_on_the_first_real_bar_under_nan(self):
+        if not _smoothing_waits_for_the_first_value():
+            self.skipTest(f"{engine_name()} {bt.__version__} seeds the EMA on the leading NaN")
+        rec, _ = self._rec("nan")
+        ema, sma = rec[:, 0], rec[:, 1]
+        offset = len(_prices()) - len(rec)
+        valid = np.flatnonzero(np.isfinite(ema))
+        self.assertGreater(len(valid), 0)
+        first = valid[0]
+        # NaN before, valid after PERIOD real closes, as the SMA, and finite from there on
+        self.assertEqual(first + offset, LATE_FROM + Smoothed.PERIOD - 1)
+        self.assertTrue(np.isfinite(ema[first:]).all())
+        # the EMA of the series that starts on LATE's first bar: seeded with the
+        # mean of its first PERIOD closes, then the recursion on past closes only
+        closes = _prices()[("LATE", "close")].to_numpy()[LATE_FROM:]
+        alpha = 2.0 / (Smoothed.PERIOD + 1)
+        expected = [closes[: Smoothed.PERIOD].mean()]
+        for close in closes[Smoothed.PERIOD:]:
+            expected.append(expected[-1] + alpha * (close - expected[-1]))
+        self.assertAlmostEqual(ema[first], sma[first], places=12)
+        np.testing.assert_allclose(ema[first:], expected[: len(ema) - first], rtol=1e-12)
+
+    def test_a_recursive_indicator_stays_nan_on_an_engine_without_the_fix(self):
+        if _smoothing_waits_for_the_first_value():
+            self.skipTest(f"{engine_name()} {bt.__version__} waits for the first value")
         rec, _ = self._rec("nan")
         self.assertTrue(np.isnan(rec[:, 0]).all())
-        # the back-filled panel gives it a value from the first bar (the future
-        # one, which the smoothing then forgets)
+
+    def test_the_back_filled_panel_gives_a_recursive_indicator_a_value_from_the_first_bar(self):
+        # the future close, which the smoothing then forgets; on every engine
         old, _ = self._rec("bfill")
         self.assertTrue(np.isfinite(old[:, 0]).all())
 

@@ -1810,12 +1810,15 @@ def run_strategy(
     If the back-filled run raises too, that exception propagates. Fix such a
     strategy with ``is_listed(d)`` rather than relying on the fallback.
 
-    Recursive indicators do not recover from the empty bars: an exponential
-    average (``EMA``; under backtrader also ``RSI``, a smoothed average)
-    started on a late feed is NaN on its first bar and stays NaN for the whole
-    run, while a window indicator (``SMA``, a rolling max) is valid once it has
-    seen ``period`` real bars. Build such an indicator on a feed that starts
-    with the panel, or compute it in ``next`` from the bars where ``is_listed``.
+    Indicators on a late feed start on its first real bar. A window indicator
+    (``SMA``, a rolling max) is valid once it has seen ``period`` real bars. A
+    recursive one (``EMA``, ``MACD``, ``RSI``, ``ATR``) is too on tradewind >=
+    0.0.5 and pwb-backtrader >= 1.9.78.126, whose exponential smoothing waits
+    for the series' first value: NaN before it, then the indicator of the
+    series that starts on that bar. On earlier engines (and the original
+    ``backtrader`` 1.9.78.123) it is seeded on the leading NaN and stays NaN
+    for the whole run: build it on a feed that starts with the panel, or
+    compute it in ``next`` from the bars where ``is_listed``.
 
     **Point-in-time universes** (``"sp500"``, ``"liquid1000"``). ``pit_exit``
     (default ``PIT_EXIT``, ``PWB_PIT_EXIT`` in the environment) says what

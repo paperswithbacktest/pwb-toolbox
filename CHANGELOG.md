@@ -3,9 +3,15 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
-## Unreleased: the interest a spot or a bond price leaves out
+## 0.2.3 (December 2026): no price before a series' first real bar
 
-**`pwb.datasets.fx_carry_return`, `bond_excess_return` and `short_rates`.** A backtest of
+Four pull requests merged on `main` since 0.2.2 (#110, #112, #113, #114). Requires
+`tradewind>=0.0.5` (tradewind#68: recursive indicators on a late feed, below) and, for the
+backtrader engine, `pwb-backtrader>=1.9.78.126` in place of `backtrader` (pwb-backtrader#2, same fix;
+the fork installs the `backtrader` module: run `pip uninstall backtrader` first on an existing
+environment).
+
+**FX carry (#114): `pwb.datasets.fx_carry_return`, `bond_excess_return` and `short_rates`.** A backtest of
 `Forex-Daily-Price` books the spot change and never the interest differential, which for a
 carry trade is most of the return; a backtest of `Bonds-Daily-Price` books the price of a
 constant-maturity zero, without its yield. The new functions give, per pair or bond and per
@@ -18,9 +24,8 @@ bill for USD or JPY), so each row names the series of each rate (`source_foreign
 quote ACT/360: about 7 bp a year at 5 %).
 Nothing in `run_strategy` changes.
 
-## Unreleased: no price before a series' first real bar
 
-**`leading_fill="nan"` (default).** `run_strategy` back-filled its panel: before a symbol's
+**`leading_fill="nan"` (default, #112).** `run_strategy` back-filled its panel: before a symbol's
 first real bar its feed read that first bar, a price from the future, and a strategy reading
 a level there (a yield, a rate, a spread, a relative price) knew a value it could not have
 known. Those bars are now NaN; holes after the first bar are still forward-filled.
@@ -32,8 +37,15 @@ known. Those bars are now NaN; holes after the first bar are still forward-fille
 - A strategy that raises under `"nan"` is printed and re-run once, from scratch, on the
   back-filled panel: `run_report["leading_fill_used"] == "bfill"`, the exception in
   `run_report["leading_fill_error"]`. A second exception propagates.
-- Recursive indicators do not recover: an `EMA` (and backtrader's `RSI`) on a late feed is NaN
-  for the whole run; a window indicator (`SMA`) is valid after `period` real bars.
+- Indicators on a late feed start on its first real bar. A window indicator (`SMA`) is valid
+  after `period` real bars. A recursive one (`EMA`, `MACD`, `RSI`, `ATR`) recovers with the
+  corrected engines, tradewind >= 0.0.5 (tradewind#68, now required) and pwb-backtrader >=
+  1.9.78.126 (pwb-backtrader#2): NaN up to the first real bar, then the indicator of the
+  series that starts there, valid after `period` real bars. On earlier engines, and under
+  `PWB_ENGINE=backtrader` with the original `backtrader` package (1.9.78.123), it is seeded on
+  the leading NaN and stays NaN for the whole run. End-to-end test of 5 Dec 2026 on
+  `analysis_of_trend_following_systems` (an EMA on late series): Sharpe 0.3116 on both
+  corrected engines, the NAV identical bit for bit to 0.2.2; 0.3017 with tradewind 0.0.4.
 - Measured on 240 published strategies (190 that read bonds, forex, indices or rates before
   the series starts, 40 other late series, 10 controls): 100 NAV identical, 138 changed
   (median Sharpe change -0.001), 1 crash on the new version only, 1 timeout on both. Two
@@ -41,6 +53,18 @@ known. Those bars are now NaN; holes after the first bar are still forward-fille
   crashes (`int(target / close[0])` on NaN; the fallback above now re-runs it under `"bfill"`)
   and `diversifying_in_public_real_estate_the_ex_post_performance` goes flat (an expanding
   window started at the panel's first bar). Both are fixed in the strategy with `is_listed(d)`.
+
+**World Model: explicit extra edge fields (#113).** `get_graph(as_of, relations,
+columns=[...])` adds stored edge fields to the default projection (WM3 reads the
+counterparties' `resolution` this way). Without `columns` the projection is unchanged. A shard
+written before a field existed gives a null value; a field absent from every shard selected at
+the cutoff raises `ValueError`; `columns` must be a list of non-empty names (`TypeError`).
+
+**World Model v1: manifest-pinned graph reading (#110).** The reader opens only the files a
+table's `manifest.json` lists at the requested revision: the `current` generation of a graph
+snapshot, or every dated edition of `WorldModel-Edges-InputOutput` (BEA), to which
+`get_graph` applies its cutoff on publication time. A manifest that lists a missing or invalid
+shard raises `WorldModelNotAvailable`. The WM5 `text_change` relation is read by name.
 
 ## 0.2.2 (2026-12-04): `nominal_close` and the WM10 shock lists
 
