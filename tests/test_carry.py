@@ -214,5 +214,37 @@ class Bonds(unittest.TestCase):
             pwb_ds.bond_excess_return("US10YT")
 
 
+class TenorsAndResolutions(unittest.TestCase):
+    def test_each_rate_names_its_series(self):
+        bonds = pd.concat([_rows("US3M", MONTH_ENDS, [2.0] * 4), _rows("AU1Y", MONTH_ENDS, [6.0] * 4)])
+        with _hub(bonds, _rows("AUDUSD", MONTH_ENDS, [0.7] * 4)):
+            out = pwb_ds.fx_carry_return("AUDUSD", frequency="M")
+        self.assertEqual(set(out["source_foreign"]), {"AU1Y"})  # a 1-year rate...
+        self.assertEqual(set(out["source_usd"]), {"US3M"})      # ...against a 3-month bill
+
+    def test_bond_rows_name_the_local_series(self):
+        bonds = pd.concat([_rows("IT10Y", MONTH_ENDS, [4.0] * 4), _rows("IT3M", MONTH_ENDS, [1.0] * 4)])
+        with _hub(bonds, _rows("EURUSD", MONTH_ENDS, [1.1] * 4)):
+            out = pwb_ds.bond_excess_return("IT10Y", frequency="M")
+        self.assertEqual(set(out["source_local"]), {"IT3M"})
+
+    def test_asof_with_mixed_date_resolutions(self):
+        series = pd.Series([0.01, 0.02],
+                           index=pd.DatetimeIndex(pd.to_datetime(["2020-01-02", "2020-01-06"])
+                                                  .astype("datetime64[s]")))
+        dates = pd.DatetimeIndex(pd.to_datetime(["2020-01-03", "2020-01-07"]).astype("datetime64[us]"))
+        got = carry._asof(series, dates, 10)
+        self.assertEqual(list(got.values), [0.01, 0.02])
+
+    def test_tables_of_different_resolutions(self):
+        bonds = pd.concat([_rows("US3M", MONTH_ENDS, [2.0] * 4), _rows("AU1Y", MONTH_ENDS, [6.0] * 4)])
+        bonds["date"] = bonds["date"].astype("datetime64[s]")
+        forex = _rows("AUDUSD", MONTH_ENDS, [0.7] * 4)
+        forex["date"] = forex["date"].astype("datetime64[us]")
+        with _hub(bonds, forex):
+            out = pwb_ds.fx_carry_return("AUDUSD", frequency="M")
+        self.assertAlmostEqual(out["carry"].iloc[0], 0.04 * 28 / 365, places=12)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -16,10 +16,20 @@ This module rebuilds both from the short rates of ``Bonds-Daily-Price``.
 Short rates
 -----------
 :func:`short_rates` gives, for a currency or a country, an annualised rate in
-decimals on every date, read from the 3-month bill yield of that market or, when
-it is missing on that date, from the next tenor of :data:`CURRENCY_RATE_SOURCES`
-/ :data:`COUNTRY_RATE_SOURCES` (1M, 6M, 1Y). The rate of a date is built from
-quotes dated on or before it only:
+decimals on every date, read from the first series of its list in
+:data:`CURRENCY_RATE_SOURCES` / :data:`COUNTRY_RATE_SOURCES` that has a fresh
+quote. The lists are not one ladder: USD, GBP, JPY, CAD, IDR and RUB go 3M, 1M,
+6M, 1Y; EUR goes DE3M, DE6M, DE1Y, DE1M, then the French 3M, 1M, 6M, 1Y; BRL and
+INR 3M, 6M, 1Y; and **AUD, CNY and KRW have only a 1-year yield**.
+
+Tenors therefore differ between currencies and, for one currency, over time.
+A 1-year yield carries a term premium a 3-month bill does not, and that premium
+enters the carry: AUD against USD is a 1-year rate against a 3-month one. Every
+rate comes with the series it was read from (``source_foreign``/``source_usd``
+in :func:`fx_carry_return`, ``source_local`` in :func:`bond_excess_return`,
+``return_sources=True`` in :func:`short_rates`), so a caller can check the tenor
+or drop what it does not want. The rate of a date is built from quotes dated on
+or before it only:
 
 1. the series' own quotes, each replaced by the median of itself and the two
    quotes before it (a one-day bad print -- BR3M at -5.01 % on 2024-05-07,
@@ -34,7 +44,11 @@ so a rate dated ``t`` is known at the close of ``t``.
 Point-in-time rule of the returns
 ---------------------------------
 A position held from the close of ``t`` to the close of ``t'`` earns the rates
-known at ``t``, over ``tau = (t' - t).days / 365`` (ACT/365):
+known at ``t``, over ``tau = (t' - t).days / 365`` (ACT/365 for every currency).
+USD, EUR and CHF money markets quote ACT/360, GBP, AUD, CAD and JPY ACT/365: the
+uniform ACT/365 understates a 360-day rate by 365/360 - 1 = 1.4 % of itself,
+about 7 bp a year at 5 %, and the same amount on both legs when both rates are
+360-day ones. The stored yields do not say their convention, so none is guessed:
 
 * currency (``XXXUSD``, dollars per unit of ``XXX``, ``S``):
   ``total = S'/S * (1 + r_XXX * tau) - (1 + r_USD * tau)``, the excess return of
@@ -183,7 +197,7 @@ def _quotes(symbols, start, end, max_stale_days):
     if raw is None or raw.empty:
         return out
     raw = raw[["symbol", "date", "close"]].copy()
-    raw["date"] = pd.to_datetime(raw["date"]).dt.tz_localize(None).dt.normalize()
+    raw["date"] = _ns_dates(raw["date"])
     raw["close"] = pd.to_numeric(raw["close"], errors="coerce")
     for sym, g in raw.dropna(subset=["close"]).groupby("symbol"):
         s = g.drop_duplicates("date", keep="last").set_index("date")["close"].sort_index()
@@ -192,12 +206,24 @@ def _quotes(symbols, start, end, max_stale_days):
     return out
 
 
+def _ns_dates(values):
+    """Naive midnight timestamps at nanosecond resolution, whatever came in.
+
+    ``merge_asof`` refuses keys of different resolutions (``datetime64[us]``
+    against ``[ns]``), and a parquet read or a caller's frame can hand either.
+    """
+    d = pd.to_datetime(pd.Series(values))
+    if getattr(d.dt, "tz", None) is not None:
+        d = d.dt.tz_localize(None)
+    return d.dt.normalize().astype("datetime64[ns]")
+
+
 def _asof(series, dates, max_stale_days):
     """``series`` read on ``dates`` (last value on or before, at most N days old)."""
     if series is None or series.empty:
         return pd.Series(np.nan, index=dates)
-    left = pd.DataFrame({"date": dates})
-    right = pd.DataFrame({"date": series.index, "value": series.values})
+    left = pd.DataFrame({"date": _ns_dates(dates).values})
+    right = pd.DataFrame({"date": _ns_dates(series.index).values, "value": series.values})
     m = pd.merge_asof(left, right, on="date", direction="backward",
                       tolerance=pd.Timedelta(days=int(max_stale_days)))
     return pd.Series(m["value"].values, index=dates)
@@ -358,7 +384,8 @@ def fx_carry_return(pairs, start=None, end=None, *, frequency="D", missing="rais
     -------
     DataFrame with one row per pair and date ``t'``: ``symbol`` (``XXXUSD``),
     ``spot_return``, ``carry``, ``total_return``, ``rate_foreign`` and
-    ``rate_usd`` (the rates of ``t``, annualised), and ``days``.
+    ``rate_usd`` (the rates of ``t``, annualised), ``source_foreign`` and
+    ``source_usd`` (the series each rate was read from: its tenor), and ``days``.
     """
     _check_missing(missing)
     pairs = [pairs] if isinstance(pairs, str) else list(pairs)
@@ -375,7 +402,7 @@ def fx_carry_return(pairs, start=None, end=None, *, frequency="D", missing="rais
     symbols = [f"{c}USD" for c in ccys]
     fx = _load(FOREX_DATASET, symbols, start, end)
     fx = fx[["symbol", "date", "close"]].copy()
-    fx["date"] = pd.to_datetime(fx["date"]).dt.tz_localize(None).dt.normalize()
+    fx["date"] = _ns_dates(fx["date"]).values
     fx["close"] = pd.to_numeric(fx["close"], errors="coerce")
     fx = fx.dropna(subset=["close"])
     fx = fx[fx["close"] > 0]
@@ -391,11 +418,12 @@ def fx_carry_return(pairs, start=None, end=None, *, frequency="D", missing="rais
         if len(s) < 2:
             continue
         dates = s.index
-        r_usd = _rate_on("USD", dates, quotes, max_stale_days)[0]
+        r_usd, src_usd = _rate_on("USD", dates, quotes, max_stale_days)
         if c in CURRENCY_RATE_SOURCES:
-            r_for = _rate_on(c, dates, quotes, max_stale_days)[0]
+            r_for, src_for = _rate_on(c, dates, quotes, max_stale_days)
         else:
             r_for = pd.Series(np.nan, index=dates)
+            src_for = pd.Series(None, index=dates, dtype="object")
         growth = s.shift(-1) / s
         tau = pd.Series((dates[1:] - dates[:-1]).days.astype(float), index=dates[:-1]) / DAYS_PER_YEAR
         tau = tau.reindex(dates)
@@ -410,12 +438,14 @@ def fx_carry_return(pairs, start=None, end=None, *, frequency="D", missing="rais
             "carry": carry.values,
             "rate_foreign": r_for.iloc[:-1].values,
             "rate_usd": r_usd.iloc[:-1].values,
+            "source_foreign": src_for.iloc[:-1].values,
+            "source_usd": src_usd.iloc[:-1].values,
             "days": (tau.iloc[:-1] * DAYS_PER_YEAR).round().astype(int).values,
         })
         out["total_return"] = out["spot_return"] + out["carry"]
         frames.append(out)
     cols = ["date", "symbol", "spot_return", "carry", "total_return", "rate_foreign",
-            "rate_usd", "days"]
+            "rate_usd", "source_foreign", "source_usd", "days"]
     if not frames:
         return pd.DataFrame(columns=cols)
     return pd.concat(frames, ignore_index=True)[cols]
@@ -453,7 +483,8 @@ def bond_excess_return(symbols, start=None, end=None, *, frequency="D", missing=
     loader's zero price), ``rolled_return`` (the zero held from ``t`` to ``t'``),
     ``cash`` (local short rate times ``tau``), ``excess_return`` (``rolled - cash``),
     ``carry`` (``excess - price_return``, the credit owed to a backtest that held
-    the price), ``yield`` and ``rate_local`` (at ``t``) and ``days``. Returns are
+    the price), ``yield`` and ``rate_local`` (at ``t``), ``source_local`` (the
+    series of the local rate) and ``days``. Returns are
     in the bond's own currency.
     """
     _check_missing(missing)
@@ -470,7 +501,7 @@ def bond_excess_return(symbols, start=None, end=None, *, frequency="D", missing=
 
     raw = _load(BONDS_DATASET, symbols, start, end, rate_to_price=False)
     raw = raw[["symbol", "date", "close"]].copy()
-    raw["date"] = pd.to_datetime(raw["date"]).dt.tz_localize(None).dt.normalize()
+    raw["date"] = _ns_dates(raw["date"]).values
     raw["close"] = pd.to_numeric(raw["close"], errors="coerce") / 100.0
     raw = raw.dropna(subset=["close"])
     quotes = _quotes(_needed([c for c in countries if c not in unknown]), start, end,
@@ -486,8 +517,9 @@ def bond_excess_return(symbols, start=None, end=None, *, frequency="D", missing=
         dates = y.index
         if country in unknown:
             r = pd.Series(np.nan, index=dates)
+            src = pd.Series(None, index=dates, dtype="object")
         else:
-            r = _rate_on(country, dates, quotes, max_stale_days)[0]
+            r, src = _rate_on(country, dates, quotes, max_stale_days)
         tau = pd.Series((dates[1:] - dates[:-1]).days.astype(float), index=dates[:-1]) / DAYS_PER_YEAR
         tau = tau.reindex(dates)
         y1 = y.shift(-1)
@@ -504,13 +536,14 @@ def bond_excess_return(symbols, start=None, end=None, *, frequency="D", missing=
             "cash": cash.values,
             "yield": y.iloc[:-1].values,
             "rate_local": r.iloc[:-1].values,
+            "source_local": src.iloc[:-1].values,
             "days": (tau.iloc[:-1] * DAYS_PER_YEAR).round().astype(int).values,
         })
         out["excess_return"] = out["rolled_return"] - out["cash"]
         out["carry"] = out["excess_return"] - out["price_return"]
         frames.append(out)
     cols = ["date", "symbol", "price_return", "rolled_return", "cash", "excess_return",
-            "carry", "yield", "rate_local", "days"]
+            "carry", "yield", "rate_local", "source_local", "days"]
     if not frames:
         return pd.DataFrame(columns=cols)
     return pd.concat(frames, ignore_index=True)[cols]

@@ -12,7 +12,10 @@ constant-maturity zero, without its yield. The new functions give, per pair or b
 period, the spot (price) return, the `carry` a backtest of the spot is owed, and the total
 excess return, from the short rates of `Bonds-Daily-Price` read point in time (rates of `t`
 for the period from `t`, median of three quotes, ten days of staleness at most). Currencies
-without a bill yield (CHF, SEK, NOK, NZD...) raise unless `missing="nan"` or `"spot"`.
+without a bill yield (CHF, SEK, NOK, NZD...) raise unless `missing="nan"` or `"spot"`. Tenors are mixed (AUD, CNY and KRW have only a 1-year yield, against a 3-month
+bill for USD or JPY), so each row names the series of each rate (`source_foreign`,
+`source_usd`, `source_local`); the day count is ACT/365 for every currency (USD, EUR, CHF
+quote ACT/360: about 7 bp a year at 5 %).
 Nothing in `run_strategy` changes.
 
 ## Unreleased: no price before a series' first real bar
