@@ -5,7 +5,7 @@ with 0.1.56.
 
 ## 0.2.3 (December 2026): no price before a series' first real bar
 
-Five pull requests merged on `main` since 0.2.2 (#110, #112, #113, #114, #116). Requires
+Four pull requests merged on `main` since 0.2.2 (#110, #112, #113, #114). Requires
 `tradewind>=0.0.5` (tradewind#68: recursive indicators on a late feed, below) and, for the
 backtrader engine, `pwb-backtrader>=1.9.78.126` in place of `backtrader` (pwb-backtrader#2, same fix;
 the fork installs the `backtrader` module: run `pip uninstall backtrader` first on an existing
@@ -16,9 +16,6 @@ environment).
 period that starts at t; currencies without a short rate raise unless `missing=` says otherwise.
 Additive: no existing result changes.
 
-**`decision_time` (#116).** `run_strategy(decision_time="15:50")` cuts each daily bar at that time from
-`Stocks-1Min-Price`, decides on the snapshot and fills at that price, for strategies whose paper trades
-at the close, without reading the close it trades at. Opt-in; the default (`None`) is unchanged.
 
 **`leading_fill="nan"` (default, #112).** `run_strategy` back-filled its panel: before a symbol's
 first real bar its feed read that first bar, a price from the future, and a strategy reading
