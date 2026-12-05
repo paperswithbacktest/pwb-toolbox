@@ -60,8 +60,8 @@ def _known_filter(cutoff) -> ds.Expression:
                                             type=pa.timestamp("us", tz="UTC"))
 
 
-def _frame(table: pa.Table | None, columns: list[str]) -> pd.DataFrame:
-    if table is None or table.num_rows == 0:
+def _frame(table: pa.Table | None, columns: list[str], *, keep_schema=False) -> pd.DataFrame:
+    if table is None or (table.num_rows == 0 and not keep_schema):
         return _pit.typed(pd.DataFrame({c: pd.Series(dtype="object") for c in columns}))
     return _pit.typed(table.to_pandas(date_as_object=False))
 
@@ -103,7 +103,7 @@ class WorldModel:
     # Raw reads
     # ------------------------------------------------------------------
 
-    def _read(self, table: str, cutoff, filter=None, columns=None) -> pd.DataFrame:
+    def _read(self, table: str, cutoff, filter=None, columns=None, *, extra_columns=()) -> pd.DataFrame:
         cutoff = pd.Timestamp(cutoff)
         expression = _known_filter(cutoff)
         if filter is not None:
@@ -115,7 +115,8 @@ class WorldModel:
             empty = ENTITY_COLUMNS
         else:
             empty = EDGE_COLUMNS
-        return _frame(scan(files, columns=columns, filter=expression), columns or empty)
+        scanned = scan(files, columns=columns, filter=expression, extra_columns=extra_columns)
+        return _frame(scanned, columns or empty, keep_schema=bool(extra_columns))
 
     # ------------------------------------------------------------------
     # Views at one date
@@ -314,7 +315,7 @@ class WorldModel:
         return self.source.edge_families()
 
     def get_graph(self, as_of, relations=None, method=None, *, date=None, families=None,
-                  period=None) -> pd.DataFrame:
+                  period=None, columns: list[str] | None = None) -> pd.DataFrame:
         """Edges of the graph as it was knowable at ``as_of``.
 
         Parameters
@@ -348,6 +349,10 @@ class WorldModel:
             period then known is read instead. The period chosen is returned in
             a ``reference_period`` column (its ``valid_from``). ``date`` does
             not apply.
+        columns : list of str, optional
+            Extra stored edge fields to append to the default projection.
+            A field must exist in a selected shard at the cutoff. Its value
+            is null for edges from shards without that field.
 
         Raises :class:`WorldModelNotAvailable` when no Edges dataset exists.
         """
@@ -355,6 +360,11 @@ class WorldModel:
             raise ValueError(f"unknown period {period!r}; expected one of {sorted(map(str, PERIODS))}")
         if period == LATEST_KNOWN and date is not None:
             raise ValueError("period='latest_known' picks the latest period itself; date= does not apply")
+        if columns is not None and (not isinstance(columns, list) or
+                                    any(not isinstance(column, str) or not column for column in columns)):
+            raise TypeError("columns must be a list of non-empty edge column names")
+        default_columns = EDGE_COLUMNS + (["reference_period"] if period == LATEST_KNOWN else [])
+        extra_columns = tuple(column for column in dict.fromkeys(columns or []) if column not in default_columns)
         cutoff, day = _pit.as_of_point(as_of)
         if date is not None:
             day = _pit.world_dates([date]).iloc[0]
@@ -370,12 +380,18 @@ class WorldModel:
                 f"{self.source.describe()}: the graph has no edges to return"
             )
         expression = None if stored is None else pc.field("relation").isin(stored)
-        parts = [self._read(family, cutoff, expression) for family in families]
+        parts = [self._read(family, cutoff, expression, extra_columns=extra_columns) for family in families]
+        available = {column for part in parts for column in part.columns}
+        missing = [column for column in extra_columns if column not in available]
+        if missing:
+            raise ValueError(f"edge column(s) absent from the selected shards at the cutoff: {missing}")
         parts = [p for p in parts if not p.empty]
         if not parts:
             empty = self._empty_edges()
             if period == LATEST_KNOWN:
                 empty["reference_period"] = empty["valid_from"]
+            for column in extra_columns:
+                empty[column] = pd.Series(dtype="object")
             return empty
         edges = pd.concat(parts, ignore_index=True)
 
@@ -406,10 +422,12 @@ class WorldModel:
                 else:
                     frames.append(edges[edges["relation"] == relation])
             edges = pd.concat(frames, ignore_index=True) if frames else edges.iloc[0:0]
-        columns = [c for c in EDGE_COLUMNS if c in edges.columns]
-        if period == LATEST_KNOWN:
-            columns.append("reference_period")
-        return edges[columns].sort_values(["relation", "src", "dst", "method"]).reset_index(drop=True)
+        projection = [column for column in default_columns if column in edges.columns]
+        for column in extra_columns:
+            if column not in edges:
+                edges[column] = None
+            projection.append(column)
+        return edges[projection].sort_values(["relation", "src", "dst", "method"]).reset_index(drop=True)
 
     @staticmethod
     def _relations(relations):
@@ -490,12 +508,12 @@ def resolve_panel(tickers, dates, *, pairs: bool = False, scheme: str = "ticker_
 
 
 def get_graph(as_of, relations=None, method=None, *, date=None, families=None, period=None,
-              revision=None, local_dir=None) -> pd.DataFrame:
+              revision=None, local_dir=None, columns: list[str] | None = None) -> pd.DataFrame:
     """Edges knowable at ``as_of`` and true on its date (or, with
     ``period="latest_known"``, of their latest period known then).
     See :meth:`WorldModel.get_graph`."""
     return _model(revision, local_dir).get_graph(
-        as_of, relations=relations, method=method, date=date, families=families, period=period
+        as_of, relations=relations, method=method, date=date, families=families, period=period, columns=columns
     )
 
 
