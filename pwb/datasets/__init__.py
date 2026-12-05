@@ -24,7 +24,9 @@ from . import prepared_cache as _prepared
 from .nominal import (  # noqa: F401  (re-exported)
     DISTRIBUTION_ROWS,
     NOMINAL_COLUMNS,
+    SPLIT_AFTER_LAST_BAR_DAYS,
     SPLITS_DATASET,
+    load_last_bars,
     load_splits,
     nominal_factor,
     nominal_price,
@@ -2147,7 +2149,12 @@ def load_dataset(
             )
         # From the split-adjusted columns, before ``adjust`` replaces them with
         # the dividend-adjusted ones.
-        df = nominal_price(df, assume_split_adjusted=True)
+        # The last bar of each symbol bounds its splits (see
+        # pwb.datasets.nominal): when nothing cut the dates, it is in the frame.
+        whole = window is None and shard_window is None and pit_top_n is None
+        last_bars = (pd.to_datetime(df["date"]).groupby(df["symbol"].astype(str)).max()
+                     if whole and len(df) else None)
+        df = nominal_price(df, assume_split_adjusted=True, last_bars=last_bars)
 
     if path in DAILY_PRICE_DATASETS:
         if adjust and "adj_close" in df.columns:
