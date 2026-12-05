@@ -3,6 +3,30 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
+## Unreleased: no price before a series' first real bar
+
+**`leading_fill="nan"` (default).** `run_strategy` back-filled its panel: before a symbol's
+first real bar its feed read that first bar, a price from the future, and a strategy reading
+a level there (a yield, a rate, a spread, a relative price) knew a value it could not have
+known. Those bars are now NaN; holes after the first bar are still forward-filled.
+
+- `leading_fill="bfill"` (or `PWB_LEADING_FILL=bfill`) is the 0.2.2 panel, for the transition.
+- `is_listed(data)` on the strategy; `BaseStrategy.is_tradable` answers `False` on NaN.
+- A non-zero `order_target_percent`/`order_target_value` on a bar without a price is dropped
+  and counted in `listing_audit` instead of being sized on NaN.
+- A strategy that raises under `"nan"` is printed and re-run once, from scratch, on the
+  back-filled panel: `run_report["leading_fill_used"] == "bfill"`, the exception in
+  `run_report["leading_fill_error"]`. A second exception propagates.
+- Recursive indicators do not recover: an `EMA` (and backtrader's `RSI`) on a late feed is NaN
+  for the whole run; a window indicator (`SMA`) is valid after `period` real bars.
+- Measured on 240 published strategies (190 that read bonds, forex, indices or rates before
+  the series starts, 40 other late series, 10 controls): 100 NAV identical, 138 changed
+  (median Sharpe change -0.001), 1 crash on the new version only, 1 timeout on both. Two
+  strategies are broken by the change: `regime_detection_based_risk_modeling_of_asset_classes`
+  crashes (`int(target / close[0])` on NaN; the fallback above now re-runs it under `"bfill"`)
+  and `diversifying_in_public_real_estate_the_ex_post_performance` goes flat (an expanding
+  window started at the panel's first bar). Both are fixed in the strategy with `is_listed(d)`.
+
 ## 0.2.2 (2026-12-04): `nominal_close` and the WM10 shock lists
 
 **`nominal_close`: the price a stock traded at on the date.** `Stocks-Daily-Price` has no

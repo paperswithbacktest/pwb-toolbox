@@ -61,7 +61,7 @@ class BuyOnce(BaseStrategy):
             self.buy(data=self.datas[0], size=10)
 
 
-def _run(prices, on):
+def _run(prices, on, **kwargs):
     with offline(prices):
         return be.run_strategy(
             indicator_cls=None,
@@ -72,6 +72,7 @@ def _run(prices, on):
             start_date="2020-12-01",
             cash=100_000.0,
             broker_kwargs={"commission": 0.0},
+            **kwargs,
         )
 
 
@@ -146,10 +147,15 @@ class MixedPanelTest(unittest.TestCase):
         self.assertNotAlmostEqual(price, self.prices.loc[self.EVE, ("USX", "open")])
 
     def test_the_leading_back_fill_is_unchanged(self):
-        strategy = _run(self.prices, self.EVE)
+        strategy = _run(self.prices, self.EVE, leading_fill="bfill")
         first = self.prices["NEW"].dropna().iloc[0]
         lead = strategy.bars[self.prices.index[0]]["NEW"]
         self.assertEqual(lead, tuple(first[["open", "high", "low", "close"]]))
+
+    def test_no_leading_price_by_default(self):
+        strategy = _run(self.prices, self.EVE)
+        lead = strategy.bars[self.prices.index[0]]["NEW"]
+        self.assertTrue(all(np.isnan(v) for v in lead))
 
 
 class WeekendTest(unittest.TestCase):
