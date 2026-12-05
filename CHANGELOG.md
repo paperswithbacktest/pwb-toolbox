@@ -3,6 +3,18 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
+## Unreleased: the interest a spot or a bond price leaves out
+
+**`pwb.datasets.fx_carry_return`, `bond_excess_return` and `short_rates`.** A backtest of
+`Forex-Daily-Price` books the spot change and never the interest differential, which for a
+carry trade is most of the return; a backtest of `Bonds-Daily-Price` books the price of a
+constant-maturity zero, without its yield. The new functions give, per pair or bond and per
+period, the spot (price) return, the `carry` a backtest of the spot is owed, and the total
+excess return, from the short rates of `Bonds-Daily-Price` read point in time (rates of `t`
+for the period from `t`, median of three quotes, ten days of staleness at most). Currencies
+without a bill yield (CHF, SEK, NOK, NZD...) raise unless `missing="nan"` or `"spot"`.
+Nothing in `run_strategy` changes.
+
 ## Unreleased: no price before a series' first real bar
 
 **`leading_fill="nan"` (default).** `run_strategy` back-filled its panel: before a symbol's

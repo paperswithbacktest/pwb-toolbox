@@ -3131,3 +3131,11 @@ from .french import (  # noqa: E402,F401  (Kenneth French's library, downloaded 
     load_french,
     load_french_blocks,
 )
+from .carry import (  # noqa: E402,F401  (needs load_dataset above)
+    COUNTRY_RATE_SOURCES,
+    CURRENCY_RATE_SOURCES,
+    CarryRateWarning,
+    bond_excess_return,
+    fx_carry_return,
+    short_rates,
+)

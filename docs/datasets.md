@@ -119,6 +119,34 @@ pwb_ds.load_dataset("Forex-Daily-Price", ["USDJPY", "JPYUSD"], to_usd=False)
 # USDJPY ~158 (raw) and JPYUSD ~0.0063 (its inverse)
 ```
 
+## Carry: `fx_carry_return`, `bond_excess_return`, `short_rates`
+
+A backtest that holds a `Forex-Daily-Price` pair books the spot change only, and one that
+holds a `Bonds-Daily-Price` series books the price of a constant-maturity zero. The papers
+report the excess return: spot change plus interest differential for a currency, return in
+excess of the local cash rate for a bond. These functions rebuild it from the short rates
+of `Bonds-Daily-Price` (3-month bills first, then 1M, 6M, 1Y).
+
+```python
+from pwb.datasets import fx_carry_return, bond_excess_return, short_rates
+
+short_rates(["USD", "JPY", "AUD"], start="2000-01-01")        # decimals, known at each close
+fx = fx_carry_return(["AUDUSD", "USDJPY"], frequency="M")      # long AUD, long JPY vs USD
+fx[["date", "symbol", "spot_return", "carry", "total_return"]]
+bond_excess_return(["IT10Y", "US10Y"], frequency="M")          # excess over the local cash rate
+```
+
+- **Point in time.** The period from the close of `t` to the close of `t'` earns the rates
+  quoted at `t` (ACT/365). Each quote is the median of itself and the two before it, so a
+  one-day bad print never becomes the rate, and a quote older than `max_stale_days` (10) is
+  no rate.
+- **Formula.** Currency: `S'/S * (1 + r_foreign tau) - (1 + r_usd tau)`; `carry` is that minus
+  the spot return, the credit a spot backtest is owed. Bond: the zero held from `t` to `t'`
+  (`(1 + y)^T / (1 + y')^(T - tau) - 1`) minus the local rate times `tau`.
+- **No rate.** CHF, SEK, NOK, NZD, DKK, MXN, SGD and most emerging currencies have no bill
+  yield in the catalogue. `missing="raise"` (default) names them, `"nan"` leaves their carry
+  NaN, `"spot"` gives them none and warns (`CarryRateWarning`).
+
 ## Minute bars: bound the read with `start`, `end` and `columns`
 
 `Stocks-1Min-Price`, `Cryptocurrencies-1Min-Price` and `Forex-1Min-Price` are
