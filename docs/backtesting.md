@@ -292,10 +292,23 @@ Nothing on the bar is later than the cut, so the `execution` check passes these 
 fills ("signal and fill at the 15:50 cut"). The fill is the last trade before the cut, not
 the closing auction, and pays the name's measured half-spread as any fill. US stocks and
 ETFs only (the names of `Stocks-Daily-Price` and `ETFs-Daily-Price`), from January 2010; the
-bars before the first cut are dropped, a day without a trade before the cut is a hole. The
-minute file is not split-adjusted, so each cut is rescaled to the daily bar by the ratio of
-the two opens. A strategy that loads its own daily prices (rather than reading its feeds)
-keeps seeing the full day: under `decision_time` read `d.high[0]`, `d.low[0]`, `d.close[0]`.
+bars before the first cut are dropped. `volume` is the volume traded up to the cut.
+
+- **Daily data the strategy loads itself is not cut.** Read `d.high[0]`, `d.low[0]`,
+  `d.close[0]`; the `execution` check says "strategy-loaded daily data are not cut", and
+  warns when the strategy's classes call `load_dataset` or `get_pricing`.
+- **No cut, no fill.** A last trade older than `decision_max_staleness` minutes (default
+  30), a day without minute bars, or a rejected adjustment factor leaves the day without a
+  cut: the feed repeats the previous cut and every order sent on that bar is refused.
+- **Half sessions.** A day on which no name trades at or after 13:00 closes at 13:00; the
+  cut moves as far before it (15:50 becomes 12:50).
+- **Adjustment.** The minute file is not split-adjusted: each day is rescaled by
+  `daily open / first regular minute`, kept within 2 % of the median of the last ten
+  (a dividend), snapped to a split ratio within 2 %, otherwise the day is rejected.
+- **Time zone and cost.** Bars are stamped in New York time (checked on a real shard,
+  `PWB_HUB_TESTS=1`). The file is read one monthly shard at a time (~350 MB each,
+  downloaded once into the Hub cache) and reduced to one row per day and name before the
+  next one.
 
 ### Long-short by quantiles
 

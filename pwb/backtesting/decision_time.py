@@ -2,10 +2,9 @@
 
 The harness's daily bar ends at the close, and its only fill is the next bar's
 open: a rule whose signal is set by a close (internal bar strength, a close
-reversal, a last-half-hour momentum) loses the night between that close and the
-next open, often all of its return. Filling at the same close instead
-(cheat-on-close) reads the price it trades at, which the ``execution`` check
-fails.
+reversal) loses the night between that close and the next open, often all of
+its return. Filling at the same close instead (cheat-on-close) reads the price
+it trades at, which the ``execution`` check fails.
 
 ``run_strategy(..., decision_time="15:50")`` takes the third way, the one a
 trader has: every daily bar is cut at 15:50 from ``Stocks-1Min-Price`` and the
@@ -13,26 +12,44 @@ market orders sent on it fill at that cut.
 
 * ``open`` -- the official open of the day, unchanged;
 * ``high`` / ``low`` -- the range of the regular-session minute bars stamped
-  before 15:50 (09:30 to 15:49, a bar stamped 15:49 closing at 15:50), never
+  before the cut (09:30 to 15:49, a bar stamped 15:49 closing at 15:50), never
   inside the open;
-* ``close`` -- the last trade stamped before 15:50.
+* ``close`` -- the last trade stamped before the cut;
+* ``volume`` -- the shares traded in those minutes.
 
-Nothing on the bar is later than 15:50, so whatever the strategy computes from
-it was known then, and an order sent in ``next()`` fills at that ``close``
-(cheat-on-close on the cut bar). The NAV is marked at the cut too: a position
-held a day earns 15:50 to 15:50. Two things it is not:
+Nothing on the bar is later than the cut, so whatever the strategy computes
+from its feeds was known then, and an order sent in ``next()`` fills at that
+``close`` (cheat-on-close on the cut bar). The NAV is marked at the cut. What
+the cut cannot reach is daily data the strategy loads itself
+(``load_dataset``, ``get_pricing``): those still hold the full day, and the
+``execution`` check says so.
 
-* not the official close: the fill is the last trade before the cut, not the
-  closing auction ten minutes later, and the spread charged on it is the
-  name's measured half-spread, as for any fill;
-* not available everywhere: only names in ``Stocks-1Min-Price`` (US stocks and
-  about 1,400 ETFs, January 2010 on). A name outside it is refused before
-  anything runs, and the bars before the first cut are dropped.
+Rules, each counted in ``run_report["decision_time"]``:
 
-The minute file is not split-adjusted (EWJ's 1-for-4 of 2016-11-07 shows
-unadjusted there), so each day's cut is rescaled to the adjusted daily bar by
-the ratio of the two opens -- the open being the one price of the day known
-before the cut.
+* **Time zone.** ``Stocks-1Min-Price`` stamps bars in naive New York time
+  (09:30 is the first regular bar; checked on a real shard by
+  ``tests/test_decision_time.py``, opt-in).
+* **Stale cut.** The last trade before the cut must be at most
+  ``max_staleness`` minutes old (default 30). Otherwise the day has no cut.
+* **No cut, no fill.** A day without a cut (stale, no minute bar, factor
+  rejected) is a hole: the feed repeats the previous cut, and every order the
+  strategy sends on it is refused (``Rejected``), never filled at a stale
+  price.
+* **Half sessions.** A day on which no name of the panel trades at or after
+  13:00 is an early close (13:00): the cut moves as far before 13:00 as it is
+  before 16:00 (15:50 becomes 12:50).
+* **Adjustment factor.** The minute file is not split-adjusted (EWJ's 1-for-4
+  of 2016-11-07 shows unadjusted there), so each day is rescaled to the
+  adjusted daily bar by ``daily open / first regular minute``, the one price of
+  the day known before the cut. That ratio is checked against the median of
+  the last accepted ones: within ``FACTOR_TOLERANCE`` (2 %, a dividend) it is
+  kept; within the same tolerance of a split ratio (2, 3, 4... or their
+  inverses) the reference moves to the snapped ratio; anything else rejects
+  the day (no cut).
+* **Memory.** The minute dataset is one parquet shard per month (~350 MB for
+  ``Stocks-1Min-Price``, downloaded once into the Hub cache); it is read one
+  month at a time, filtered on the panel's names, and reduced to one row per
+  day and name before the next month is read.
 """
 
 from __future__ import annotations
@@ -47,7 +64,23 @@ MINUTE_DATASET = "Stocks-1Min-Price"
 MINUTE_ROUTES = ("Stocks-Daily-Price", "ETFs-Daily-Price")
 SESSION_OPEN = "09:30"
 SESSION_CLOSE = "16:00"
+#: NYSE early close (the day before Independence Day, Black Friday, Christmas Eve).
+EARLY_CLOSE = "13:00"
+#: Default age limit, in minutes, of the last trade before the cut.
+MAX_STALENESS = 30
+#: Accepted distance of a day's factor from the reference (or from a split ratio).
+FACTOR_TOLERANCE = 0.02
+#: Split and reverse-split ratios a factor may jump by.
+SPLIT_RATIOS = tuple(sorted(
+    {1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 10.0, 12.0, 15.0, 20.0, 25.0, 30.0, 40.0, 50.0, 100.0}
+    | {1.0 / n for n in (1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 10.0, 12.0, 15.0, 20.0, 25.0, 30.0,
+                         40.0, 50.0, 100.0)}
+))
+#: Accepted factors the reference is the median of.
+FACTOR_WINDOW = 10
+MINUTE_COLUMNS = ["adj_open", "adj_high", "adj_low", "adj_close", "volume"]
 _HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+_SNAP_COLUMNS = ["m_open", "high", "low", "last", "last_stamp", "volume", "cut", "early_close", "stale"]
 
 
 def parse_decision_time(value) -> str:
@@ -59,6 +92,26 @@ def parse_decision_time(value) -> str:
             f"{SESSION_CLOSE} (New York), e.g. '15:50'"
         )
     return text
+
+
+def parse_max_staleness(value) -> int:
+    minutes = int(value)
+    if minutes <= 0:
+        raise ValueError(f"max_staleness={value!r}: a number of minutes, 1 or more")
+    return minutes
+
+
+def _minutes(hhmm: str) -> int:
+    return int(hhmm[:2]) * 60 + int(hhmm[3:5])
+
+
+def _hhmm(minutes: int) -> str:
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def cut_on_early_close(at: str) -> str:
+    """The cut of an early-close day: as far before 13:00 as ``at`` is before 16:00."""
+    return _hhmm(_minutes(EARLY_CLOSE) - (_minutes(SESSION_CLOSE) - _minutes(at)))
 
 
 def _route_name(route) -> str:
@@ -78,71 +131,155 @@ def check_routes(symbols, routes: dict) -> None:
         )
 
 
-def snapshot_bars(minute: pd.DataFrame, at: str) -> pd.DataFrame:
-    """One row per (day, symbol): the regular-session bars stamped before ``at``.
+def snapshot_bars(minute: pd.DataFrame, at: str, max_staleness: int = MAX_STALENESS) -> pd.DataFrame:
+    """One row per (day, symbol): the regular-session bars stamped before the day's cut.
 
-    ``minute`` has ``symbol``, ``datetime`` (naive New York time, as stored) and
-    ``adj_open``/``adj_high``/``adj_low``/``adj_close``. Returns ``m_open``
-    (first trade of the session), ``high``, ``low``, ``last`` (last trade
-    before ``at``), indexed by ``(date, symbol)``.
+    ``minute`` has ``symbol``, ``datetime`` (naive New York time, as stored),
+    ``adj_open``/``adj_high``/``adj_low``/``adj_close`` and optionally
+    ``volume``. Returns ``m_open`` (first regular trade), ``high``, ``low``,
+    ``last`` (last trade before the cut), ``last_stamp``, ``volume`` (summed
+    to the cut), ``cut`` (``"HH:MM"`` of the day), ``early_close`` and
+    ``stale`` (the last trade older than ``max_staleness`` minutes), indexed
+    by ``(date, symbol)``.
     """
     if minute is None or minute.empty:
-        return pd.DataFrame(columns=["m_open", "high", "low", "last"])
+        return pd.DataFrame(columns=_SNAP_COLUMNS,
+                            index=pd.MultiIndex.from_tuples([], names=["date", "symbol"]))
     stamp = pd.to_datetime(minute["datetime"])
     hhmm = stamp.dt.strftime("%H:%M")
-    keep = (hhmm >= SESSION_OPEN) & (hhmm < at)
-    bars = minute.loc[keep, ["symbol", "adj_open", "adj_high", "adj_low", "adj_close"]].copy()
-    bars["date"] = stamp[keep].dt.normalize()
+    regular = (hhmm >= SESSION_OPEN) & (hhmm < SESSION_CLOSE)
+    day = stamp.dt.normalize()
+    # an early close: no name of the panel trades at or after 13:00 that day
+    last_regular = hhmm[regular].groupby(day[regular]).max()
+    early_days = last_regular[last_regular < EARLY_CLOSE].index
+    early = day.isin(early_days)
+    cut_late = cut_on_early_close(at)
+    day_cut = pd.Series(np.where(early, cut_late, at), index=minute.index)
+    keep = regular & (hhmm < day_cut)
+    bars = minute.loc[keep].copy()
+    bars["date"] = day[keep]
     bars["_t"] = stamp[keep]
+    if "volume" not in bars:
+        bars["volume"] = np.nan
     bars = bars.sort_values(["symbol", "_t"], kind="mergesort")
     grouped = bars.groupby(["date", "symbol"], sort=True)
-    return pd.DataFrame({
+    out = pd.DataFrame({
         "m_open": grouped["adj_open"].first(),
         "high": grouped["adj_high"].max(),
         "low": grouped["adj_low"].min(),
         "last": grouped["adj_close"].last(),
+        "last_stamp": grouped["_t"].last(),
+        "volume": grouped["volume"].sum(min_count=1),
     })
+    dates = out.index.get_level_values("date")
+    is_early = dates.isin(early_days)
+    out["early_close"] = is_early
+    out["cut"] = np.where(is_early, cut_late, at)
+    # a bar stamped hh:mm closes at hh:mm + 1: its age at the cut is cut - (stamp + 1 min)
+    cut_ts = dates + pd.to_timedelta([_minutes(c) for c in out["cut"]], unit="m")
+    age = (cut_ts - (out["last_stamp"].to_numpy() + pd.Timedelta(minutes=1))) / pd.Timedelta(minutes=1)
+    out["stale"] = np.asarray(age) > max_staleness
+    return out
 
 
-def cut_panel(pivot_df: pd.DataFrame, snaps: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
+def adjustment_factors(opens: pd.Series, m_open: pd.Series, tolerance: float = FACTOR_TOLERANCE):
+    """``(factor, rejected)`` per day: ``opens / m_open`` checked against its recent median.
+
+    A day's raw ratio within ``tolerance`` of the reference (median of the last
+    ``FACTOR_WINDOW`` accepted ratios) is kept as is -- a dividend moves it by
+    that much. Within ``tolerance`` of the reference times a split ratio, the
+    snapped value is used and becomes the new reference. Anything else is
+    rejected (NaN factor, the day listed). The first ratio of a name is taken
+    as it is: there is nothing to check it against.
+    """
+    raw = (opens / m_open).where(lambda s: np.isfinite(s) & (s > 0))
+    factor = pd.Series(np.nan, index=raw.index)
+    rejected = []
+    history: list[float] = []
+    log_ratios = np.log(np.asarray(SPLIT_RATIOS))
+    for day, value in raw.dropna().items():
+        if not history:
+            factor[day] = value
+            history.append(value)
+            continue
+        ref = float(np.median(history[-FACTOR_WINDOW:]))
+        q = value / ref
+        if abs(q - 1.0) <= tolerance:
+            factor[day] = value
+            history.append(value)
+            continue
+        ratio = float(SPLIT_RATIOS[int(np.argmin(np.abs(log_ratios - np.log(q))))])
+        if abs(q / ratio - 1.0) <= tolerance:
+            factor[day] = ref * ratio
+            history = [ref * ratio]
+            continue
+        rejected.append(day)
+    return factor, rejected
+
+
+def cut_panel(pivot_df: pd.DataFrame, snaps: pd.DataFrame,
+              tolerance: float = FACTOR_TOLERANCE) -> tuple[pd.DataFrame, dict, dict]:
     """The daily ``(symbol, field)`` panel with every bar cut at the decision time.
 
-    A daily bar without a cut (no trade before the time, no minute file that
-    day) loses its prices: it becomes a hole, forward-filled like any other.
-    Rows before the first cut of any name are dropped. Returns the panel and
-    counts for ``run_report["decision_time"]``.
+    Returns the panel, the counts for ``run_report["decision_time"]`` and
+    ``{symbol: set of dates}``, the daily bars left without a cut (holes the
+    harness refuses to fill on). Rows before the first cut of any name are
+    dropped.
     """
     out = pivot_df.copy()
     symbols = list(pivot_df.columns.get_level_values(0).unique())
-    daily_bars = 0
-    cut_bars = 0
+    counts = {"daily_bars": 0, "cut_bars": 0, "stale": 0, "no_minute_bar": 0, "factor_rejected": 0}
+    rejected_days = {}
+    uncut = {}
     first = None
+    early_days = set()
     for symbol in symbols:
         opens = pivot_df[(symbol, "open")]
-        has_bar = pivot_df[(symbol, "close")].notna()
-        daily_bars += int(has_bar.sum())
+        closes = pivot_df[(symbol, "close")]
+        has_bar = closes.notna()
+        counts["daily_bars"] += int(has_bar.sum())
         try:
             s = snaps.xs(symbol, level="symbol")
         except KeyError:
             s = pd.DataFrame(columns=snaps.columns)
         s = s.reindex(pivot_df.index)
-        factor = opens / s["m_open"]
-        factor = factor.where(np.isfinite(factor) & (factor > 0))
+        early_days.update(s.index[s["early_close"].eq(True).to_numpy()])
+        factor, rejected = adjustment_factors(opens.where(has_bar), s["m_open"], tolerance)
+        if rejected:
+            rejected_days[symbol] = [str(pd.Timestamp(d).date()) for d in rejected]
+        stale = s["stale"].eq(True)
         last = s["last"] * factor
         high = np.fmax(s["high"] * factor, opens)
         low = np.fmin(s["low"] * factor, opens)
-        ok = has_bar & last.notna() & opens.notna()
-        cut_bars += int(ok.sum())
+        ok = has_bar & last.notna() & opens.notna() & ~stale
+        counts["cut_bars"] += int(ok.sum())
+        counts["stale"] += int((has_bar & stale).sum())
+        counts["no_minute_bar"] += int((has_bar & s["last"].isna()).sum())
+        counts["factor_rejected"] += len(rejected)
+        missing = has_bar & ~ok
+        if missing.any():
+            uncut[symbol] = set(missing.index[missing.to_numpy()])
         if ok.any():
             day = ok.index[ok.to_numpy()].min()
             first = day if first is None else min(first, day)
-        for field, values in (("open", opens), ("high", high), ("low", low), ("close", last)):
-            if (symbol, field) in out.columns:
-                out[(symbol, field)] = values.where(ok)
-        # a field the cut does not rebuild (volume...) would still tell the day's end
         for field in pivot_df[symbol].columns:
-            if field not in ("open", "high", "low", "close"):
-                out[(symbol, field)] = np.nan
+            if field == "open":
+                values = opens
+            elif field == "high":
+                values = high
+            elif field == "low":
+                values = low
+            elif field == "close":
+                values = last
+            elif field == "volume":
+                values = s["volume"].astype(float)
+            elif field.startswith("nominal_") and field[len("nominal_"):] in ("open", "high", "low", "close"):
+                # the split ratio of the date, a corporate action known before the cut
+                ratio = pivot_df[(symbol, "nominal_close")] / closes if (symbol, "nominal_close") in pivot_df else np.nan
+                values = {"open": opens, "high": high, "low": low, "close": last}[field[len("nominal_"):]] * ratio
+            else:
+                values = pd.Series(np.nan, index=pivot_df.index)
+            out[(symbol, field)] = pd.Series(values, index=pivot_df.index).where(ok)
     if first is None:
         raise ValueError(
             f"decision_time: no bar of {MINUTE_DATASET} before the cut for any of "
@@ -150,14 +287,23 @@ def cut_panel(pivot_df: pd.DataFrame, snaps: pd.DataFrame) -> tuple[pd.DataFrame
         )
     dropped = int((out.index < first).sum())
     out = out.loc[out.index >= first]
+    uncut = {k: {d for d in v if d >= first} for k, v in uncut.items()}
+    uncut = {k: v for k, v in uncut.items() if v}
     info = {
         "first_bar": str(pd.Timestamp(first).date()),
-        "daily_bars": daily_bars,
-        "cut_bars": cut_bars,
-        "bars_without_cut": daily_bars - cut_bars,
+        **counts,
+        "bars_without_cut": counts["daily_bars"] - counts["cut_bars"],
         "rows_dropped_before_first_cut": dropped,
+        "early_close_days": sorted(str(pd.Timestamp(d).date()) for d in early_days if d >= first),
+        "factor_rejected_days": rejected_days,
     }
-    return out, info
+    return out, info, uncut
+
+
+def _months(start, end):
+    first = pd.Timestamp(start).to_period("M")
+    last = pd.Timestamp(end).to_period("M")
+    return list(pd.period_range(first, last, freq="M"))
 
 
 def load_minute(symbols, start, end, loader=None) -> pd.DataFrame:
@@ -171,17 +317,66 @@ def load_minute(symbols, start, end, loader=None) -> pd.DataFrame:
         symbols=list(symbols),
         start=str(pd.Timestamp(start).date()),
         end=str(pd.Timestamp(end).date()),
-        columns=["adj_open", "adj_high", "adj_low", "adj_close"],
+        columns=list(MINUTE_COLUMNS),
     )
 
 
-def apply(pivot_df: pd.DataFrame, routes: dict, at: str, loader=None) -> tuple[pd.DataFrame, dict]:
+def load_snapshots(symbols, start, end, at, max_staleness=MAX_STALENESS, loader=None) -> pd.DataFrame:
+    """``snapshot_bars`` month by month: one shard read, reduced, then the next."""
+    parts = []
+    lo, hi = pd.Timestamp(start), pd.Timestamp(end)
+    for month in _months(lo, hi):
+        a = max(lo, month.start_time.normalize())
+        b = min(hi, month.end_time.normalize())
+        minute = load_minute(symbols, a, b, loader=loader)
+        if minute is not None and not minute.empty:
+            parts.append(snapshot_bars(minute, at, max_staleness))
+        del minute
+    if not parts:
+        return snapshot_bars(None, at, max_staleness)
+    return pd.concat(parts).sort_index()
+
+
+def apply(pivot_df: pd.DataFrame, routes: dict, at: str, max_staleness: int = MAX_STALENESS,
+          loader=None) -> tuple[pd.DataFrame, dict, dict]:
     """Load the minute bars and cut the panel: what ``run_strategy`` calls."""
     symbols = list(pivot_df.columns.get_level_values(0).unique())
     check_routes(symbols, routes)
     start = max(pivot_df.index.min(), pd.Timestamp("2010-01-01"))
-    minute = load_minute(symbols, start, pivot_df.index.max(), loader=loader)
-    panel, info = cut_panel(pivot_df, snapshot_bars(minute, at))
+    snaps = load_snapshots(symbols, start, pivot_df.index.max(), at, max_staleness, loader=loader)
+    panel, info, uncut = cut_panel(pivot_df, snaps)
     info["time"] = at
+    info["max_staleness_minutes"] = max_staleness
     info["fill"] = "cheat-on-close on the cut bar: the last trade before the decision time"
-    return panel, info
+    return panel, info, uncut
+
+
+def refuse_uncut(broker, uncut: dict, audit: dict | None = None) -> dict:
+    """Make ``broker`` reject any order sent on a bar left without a cut.
+
+    Such a bar is a hole the harness forward-fills: its close is an earlier
+    cut, and a fill there would be at a stale price. Returns
+    ``{symbol: {"orders": n, "first": date, "last": date}}``.
+    """
+    audit = {} if audit is None else audit
+    if not uncut:
+        return audit
+    days = {s: {pd.Timestamp(d).date() for d in v} for s, v in uncut.items()}
+    original = broker.submit
+
+    def submit(order, check=True):
+        data = order.data
+        holes = days.get(getattr(data, "_name", None))
+        if holes:
+            today = data.datetime.date(0)
+            if today in holes:
+                entry = audit.setdefault(data._name, {"orders": 0, "first": today, "last": today})
+                entry["orders"] += 1
+                entry["last"] = today
+                order.reject(broker)
+                broker.notify(order)
+                return order
+        return original(order, check=check)
+
+    broker.submit = submit
+    return audit

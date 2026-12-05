@@ -974,6 +974,30 @@ def _signed(order) -> float:
     return size if order.isbuy() else -size
 
 
+def _strategy_class_sources(strategy_cls) -> list:
+    """``[(name, source)]`` of the strategy's own classes, not the harness's bases."""
+    import inspect
+
+    out = []
+    for klass in getattr(strategy_cls, "__mro__", ()):
+        module = getattr(klass, "__module__", "") or ""
+        if module.split(".")[0] in ("pwb", "pwb_toolbox", "backtrader", "tradewind", "builtins"):
+            continue
+        try:
+            out.append((klass.__qualname__, inspect.getsource(klass)))
+        except (OSError, TypeError):
+            continue
+    return out
+
+
+def _loads_daily_data(sources) -> bool:
+    """Whether the strategy's code loads prices itself, which ``decision_time`` does not cut."""
+    for _, code in sources or ():
+        if any(call in str(code) for call in ("load_dataset(", "get_pricing(")):
+            return True
+    return False
+
+
 def _cheat_on_close(broker) -> bool:
     """Whether market orders fill at the close of the bar they were placed on.
 
@@ -1720,6 +1744,7 @@ def run_strategy(
     nominal=False,
     leading_fill=None,
     decision_time=None,
+    decision_max_staleness=None,
 ):
     """Run a tactical asset allocation strategy with Backtrader (or Tradewind).
 
@@ -1939,13 +1964,22 @@ def run_strategy(
     order sent in ``next()`` fills at that close (cheat-on-close on a bar that
     holds nothing later than the time), and the NAV is marked there. US stocks
     and ETFs only, from January 2010; the bars before the first cut are
-    dropped. ``run_report["decision_time"]`` counts the bars cut and those
-    without a trade before the time. ``None`` (default): the daily bar and the
-    next open, as before.
+    dropped. A cut whose last trade is older than ``decision_max_staleness``
+    minutes (default 30), a day without minute bars, or a day whose adjustment
+    factor is rejected has no cut: the feed repeats the previous cut and every
+    order sent on that bar is refused, never filled at a stale price. Early
+    closes (no trade at or after 13:00) move the cut as far before 13:00 as it
+    is before 16:00. ``run_report["decision_time"]`` counts all of it. Daily
+    data the strategy loads itself is not cut: the ``execution`` check warns
+    when the strategy's code loads prices. ``None`` (default): the daily bar
+    and the next open, as before.
     """
     _check_engine(engine)
     if decision_time is not None:
         decision_time = _decision_time.parse_decision_time(decision_time)
+        decision_max_staleness = _decision_time.parse_max_staleness(
+            _decision_time.MAX_STALENESS if decision_max_staleness is None else decision_max_staleness
+        )
         if futures:
             raise ValueError("decision_time applies to stocks and ETFs, not to futures")
     if futures:
@@ -2019,14 +2053,20 @@ def run_strategy(
     # does not carry it through every operation below.
     routes = dict(pivot_df.attrs.pop("pwb_routes", None) or {})
     decision_info = None
+    decision_uncut = {}
+    decision_refused = {}
     if decision_time is not None:
         # Before anything reads the panel: sessions, era cuts, listings and
         # fills all see the cut bars, never a price after the decision time.
-        pivot_df, decision_info = _decision_time.apply(pivot_df, routes, decision_time)
+        pivot_df, decision_info, decision_uncut = _decision_time.apply(
+            pivot_df, routes, decision_time, decision_max_staleness
+        )
         print(
             f"Decision time: bars cut at {decision_time} from {decision_info['first_bar']}, "
             f"{decision_info['cut_bars']} of {decision_info['daily_bars']} daily bars "
-            f"({decision_info['bars_without_cut']} without a trade before the cut)"
+            f"({decision_info['bars_without_cut']} without a cut: {decision_info['stale']} stale, "
+            f"{decision_info['no_minute_bar']} without a minute bar, "
+            f"{decision_info['factor_rejected']} with a rejected factor; orders there are refused)"
         )
     # Which years each symbol actually has a bar in, read before the fill
     # below erases the holes. The cost schedule charges the floor in a year
@@ -2182,6 +2222,8 @@ def run_strategy(
             # market order sent on it fills at a price the strategy has seen
             # and nothing later.
             cerebro.broker.set_coc(True)
+            decision_refused.clear()
+            _decision_time.refuse_uncut(cerebro.broker, decision_uncut, audit=decision_refused)
         if "commission" not in run_broker_kwargs:
             schemes = _apply_per_symbol_commissions(
                 cerebro.broker,
@@ -2227,6 +2269,9 @@ def run_strategy(
                 strategy.order_journal = strategy.analyzers.pwb_journal.get_analysis()
                 strategy.broker_flags = _checks.broker_flags(cerebro.broker)
                 strategy.broker_flags["decision_time"] = decision_time
+                strategy.broker_flags["loads_daily_data"] = _loads_daily_data(
+                    _strategy_class_sources(strategy_cls)
+                )
             except Exception as exc:  # noqa: BLE001
                 strategy.order_journal = None
                 strategy.order_journal_error = f"{type(exc).__name__}: {exc}"
@@ -2326,7 +2371,13 @@ def run_strategy(
             "day_count": "ACT/365",
         }
         report["same_bar_orders"] = _same_bar_report(strategy._pwb_same_bar_rec)
-        report["decision_time"] = decision_info
+        report["decision_time"] = None if decision_info is None else dict(
+            decision_info,
+            refused_orders={
+                k: {**v, "first": str(v["first"]), "last": str(v["last"])}
+                for k, v in decision_refused.items()
+            },
+        )
         strategy.same_bar_orders = report["same_bar_orders"]
         strategy.exposure_cap = report["exposure_cap"]
         strategy.requested_long = as_published.requested_long

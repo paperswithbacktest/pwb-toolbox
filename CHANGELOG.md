@@ -3,14 +3,19 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
-## Unreleased: no price before a series' first real bar
+## Unreleased (0.2.4): `decision_time`
 
 **`decision_time="HH:MM"` (opt-in, default `None`).** `run_strategy` can cut every daily bar
 at a time of day from `Stocks-1Min-Price` (open of the day, high/low/last of the minutes
 before the time) and fill the market orders sent on it at that cut, so a rule set by a close
 trades near that close without reading a price it could not have seen. The `execution`
-check passes those same-bar fills; `run_report["decision_time"]` counts the bars cut. US
-stocks and ETFs, from January 2010. Without the argument nothing changes.
+check passes those same-bar fills (and warns when the strategy loads prices itself, which
+the cut does not reach); `run_report["decision_time"]` counts the bars cut. A stale cut
+(`decision_max_staleness`, 30 min), a missing minute bar or a rejected adjustment factor
+leaves the day without a cut, and orders on it are refused. Early closes move the cut before
+13:00. US stocks and ETFs, from January 2010. Without the argument nothing changes.
+
+## Unreleased: no price before a series' first real bar
 
 **`leading_fill="nan"` (default).** `run_strategy` back-filled its panel: before a symbol's
 first real bar its feed read that first bar, a price from the future, and a strategy reading

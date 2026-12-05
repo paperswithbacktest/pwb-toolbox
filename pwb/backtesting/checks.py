@@ -497,9 +497,15 @@ def _check_execution_timing(journal: dict, flags: dict) -> dict:
         # Bars cut at the decision time (``decision_time.py``): the close the
         # order fills at is the last price the strategy could read, so a fill
         # on the signal bar is the intended one, not a look at the future.
-        return _item("execution", "pass",
-                     f"signal and fill at the {cut} cut of the bar (decision_time); "
-                     f"{same} of {fills} fills on their signal bar", detail)
+        summary = (f"signal and fill at the {cut} cut of the bar (decision_time); "
+                   f"{same} of {fills} fills on their signal bar; "
+                   "strategy-loaded daily data are not cut")
+        if flags.get("loads_daily_data"):
+            # load_dataset/get_pricing in the strategy: full-day prices the cut
+            # does not reach, read on the bar the order fills on.
+            return _item("execution", "warn",
+                         summary + " and this strategy loads prices itself", detail)
+        return _item("execution", "pass", summary, detail)
     if same > EXECUTION_SAME_BAR_TOLERANCE:
         why = []
         if flags.get("coc"):
