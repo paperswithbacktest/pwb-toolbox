@@ -17,7 +17,8 @@ jobs:
         python-version: ["3.10", "3.12"]
     env:
       TQDM_DISABLE: "1"
-      TRADEWIND_REF: 2d899b9b44cab4d34ddfaf7e8f72fe67dd57ab8f
+      TRADEWIND_REF: 732a07d404ef3712d0143a5907f27f01acc447fb
+      PWB_BACKTRADER_REF: a08ae3aed921a634061a61d1da84afb9e01aa24b
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -25,6 +26,8 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: python -m pip install --upgrade pip
       - run: python -m pip install "tradewind @ git+https://github.com/paperswithbacktest/tradewind@${TRADEWIND_REF}"
+      # Until pwb-backtrader 1.9.78.126 is on PyPI (then drop this line).
+      - run: python -m pip install "pwb-backtrader @ git+https://github.com/paperswithbacktest/pwb-backtrader@${PWB_BACKTRADER_REF}"
       - run: python -m pip install -e . "pandas==2.3.*" "numpy==2.2.*" "pytest>=8"
       - run: python -c "import backtrader, tradewind; print('engines:', backtrader.__name__, tradewind.__name__)"
       # The default engine (Tradewind since 0.1.56).
