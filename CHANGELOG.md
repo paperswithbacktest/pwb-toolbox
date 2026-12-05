@@ -5,6 +5,13 @@ with 0.1.56.
 
 ## Unreleased: no price before a series' first real bar
 
+**`decision_time="HH:MM"` (opt-in, default `None`).** `run_strategy` can cut every daily bar
+at a time of day from `Stocks-1Min-Price` (open of the day, high/low/last of the minutes
+before the time) and fill the market orders sent on it at that cut, so a rule set by a close
+trades near that close without reading a price it could not have seen. The `execution`
+check passes those same-bar fills; `run_report["decision_time"]` counts the bars cut. US
+stocks and ETFs, from January 2010. Without the argument nothing changes.
+
 **`leading_fill="nan"` (default).** `run_strategy` back-filled its panel: before a symbol's
 first real bar its feed read that first bar, a price from the future, and a strategy reading
 a level there (a yield, a rate, a spread, a relative price) knew a value it could not have

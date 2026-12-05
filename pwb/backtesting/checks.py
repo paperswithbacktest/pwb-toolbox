@@ -17,7 +17,9 @@ Four checks, each a rule with its thresholds declared below:
 * ``universe`` -- a point-in-time universe passes; a fixed list of today's
   stocks replayed over a long history warns (survivorship bias).
 * ``execution`` -- from the run's own order journal: an order filled on the
-  bar whose data produced it (cheat-on-close, cheat-on-open) fails. An
+  bar whose data produced it (cheat-on-close, cheat-on-open) fails, unless the
+  run cut its bars at a ``decision_time``: the bar then holds nothing later
+  than the price it fills at, and such fills pass. An
   ``order_target_*`` sent on a name that already had an open order on the
   same bar (``run_report["same_bar_orders"]``) turns a ``pass`` into a
   ``warn``: it was sized on the position before the first order fills, and
@@ -485,10 +487,19 @@ def _check_execution_timing(journal: dict, flags: dict) -> dict:
         "orderTypes": journal["exectypes"],
         "cheatOnClose": flags.get("coc", False),
         "cheatOnOpen": flags.get("coo", False),
+        "decisionTime": flags.get("decision_time"),
         "tolerance": EXECUTION_SAME_BAR_TOLERANCE,
     }
     if not fills:
         return _item("execution", "warn", "no order filled — nothing to check", detail)
+    cut = flags.get("decision_time")
+    if cut and flags.get("coc") and not flags.get("coo"):
+        # Bars cut at the decision time (``decision_time.py``): the close the
+        # order fills at is the last price the strategy could read, so a fill
+        # on the signal bar is the intended one, not a look at the future.
+        return _item("execution", "pass",
+                     f"signal and fill at the {cut} cut of the bar (decision_time); "
+                     f"{same} of {fills} fills on their signal bar", detail)
     if same > EXECUTION_SAME_BAR_TOLERANCE:
         why = []
         if flags.get("coc"):
