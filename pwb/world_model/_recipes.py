@@ -11,6 +11,7 @@ import pyarrow.parquet as pq
 
 from ._source import HubSource, LocalSource, ORGANISATION, WorldModelNotAvailable, scan
 
+EVENT_RECIPE_METHOD = "events:v2:filings-and-earnings-surprises"
 RECIPE_FAMILY = {"text_similar": "TextSimilarity", "concerns": "Events", "nav_corr": "Strategy"}
 
 

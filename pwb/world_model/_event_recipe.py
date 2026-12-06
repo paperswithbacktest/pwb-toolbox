@@ -6,11 +6,11 @@ from hashlib import sha256
 import pandas as pd
 
 from ._pit import NEW_YORK
+from ._recipes import EVENT_RECIPE_METHOD
 
 DISCLOSURES = "Stocks-Daily-Disclosures8K"
 TEXT = "Stocks-Daily-Text8K"
 EARNINGS = "Stocks-Weekly-EarningSurprise"
-METHOD = "events:v2:filings-and-earnings-surprises"
 
 
 def _event_id(kind, key):
@@ -92,6 +92,6 @@ def recipe(disclosures, text, earnings, cutoff, resolve_panel):
                              relation="concerns", weight=1.0, sign=None, valid_from=event["date"],
                              valid_to=event["date"] + pd.Timedelta(days=1), known_at=known_at,
                              source=event["source"], source_doc=event["key"],
-                             confidence=destination.confidence, method=METHOD,
+                             confidence=destination.confidence, method=EVENT_RECIPE_METHOD,
                              evidence=evidence if len(evidence) <= 300 else evidence[:299].rstrip() + "…"))
     return pd.DataFrame.from_records(rows)

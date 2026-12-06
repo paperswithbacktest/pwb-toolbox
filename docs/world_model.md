@@ -119,11 +119,14 @@ Include the input dataset revisions in the pin for repeatable results. A
 local `Strategies-NAV` directory also requires `publication.json` with
 `tag` (the `YYYY-MM-DD` NAV tag) and `published_at` (an ISO 8601 timestamp
 with its timezone). Expect a cold text recipe to read the input shards. It
-keeps term counts for at most two calendar years at once. The existing
-materialized datasets remain readable through `families=[...]`. When the
-inputs are absent, matching materialized edges remain available through
-ordinary graph discovery. If no graph or recipe can be read,
-`get_graph` raises `WorldModelNotAvailable`.
+keeps term counts for at most two calendar years at once.
+
+Published graph families remain the default until parity is established.
+Use `families=[...]` to select an archived family. The events recipe uses a
+new method because the inputs and event set differ from the archive;
+select it explicitly with `method="events:v2:filings-and-earnings-surprises"`.
+If the selected archive or necessary input is absent and no fallback can
+be read, `get_graph` raises `WorldModelNotAvailable`.
 
 ## Pinning and local builds
 

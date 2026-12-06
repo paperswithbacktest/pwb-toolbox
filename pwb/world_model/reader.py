@@ -12,7 +12,7 @@ import pyarrow.compute as pc
 import pyarrow.dataset as ds
 
 from . import _pit
-from ._recipes import RECIPE_FAMILY, read_recipe
+from ._recipes import EVENT_RECIPE_METHOD, RECIPE_FAMILY, read_recipe
 from ._source import (
     EDGES_PREFIX,
     ENTITIES,
@@ -374,15 +374,20 @@ class WorldModel:
 
         # Default discovery keeps using the materialized graph. An explicit
         # relation can request its recipe when the necessary inputs are present.
-        requested_families = None if families is None else {f.removeprefix(EDGES_PREFIX) for f in families}
+        available_families = None
+        if families is None and stored and any(relation in RECIPE_FAMILY for relation in stored):
+            available_families = self.edge_families()
         computed = []
         selected = set()
         for relation in stored or ():
             family = RECIPE_FAMILY.get(relation)
-            if family is None or requested_families is not None:
+            if family is None or families is not None:
                 continue
+            new_events = relation == "concerns" and method == EVENT_RECIPE_METHOD
+            if EDGES_PREFIX + family in available_families and not new_events:
+                continue  # A published generation remains authoritative until parity is established.
             if relation == "concerns" and method == "events:v1":
-                continue  # This archived method used a different earnings source and included FOMC.
+                continue
             try:
                 frame = read_recipe(self, relation, cutoff)
             except WorldModelNotAvailable:
@@ -393,7 +398,7 @@ class WorldModel:
         remaining = None if stored is None else [r for r in stored if r not in selected]
         if remaining is None or remaining:
             if families is None:
-                families = self.edge_families()
+                families = self.edge_families() if available_families is None else available_families
             families = [f if f.startswith(EDGES_PREFIX) else EDGES_PREFIX + f for f in families]
             if not families and not selected:
                 raise WorldModelNotAvailable(

@@ -12,7 +12,7 @@ import scipy.sparse as sp
 
 from pwb.world_model import WorldModel, _text_recipes
 
-from test_world_model import ENTITIES_SCHEMA, IDENTIFIERS_SCHEMA, entity, ident, write_table
+from test_world_model import EDGES_SCHEMA, ENTITIES_SCHEMA, IDENTIFIERS_SCHEMA, edge, entity, ident, write_table
 
 
 def write_input(path, name, rows):
@@ -99,6 +99,16 @@ def test_events_exclude_earlier_snapshots_of_unannounced_earnings(tmp_path):
     result = wm.get_graph("2020-03-13", "concerns", period="latest_known")
     assert set(result["source_doc"]) == {"0000000010-20-000001", "AAA:2020-03-13"}
     assert set(result["dst"]) == {"ISSUER"}
+
+    write_table(tmp_path / "WorldModel-Edges-Events", [
+        edge("ARCHIVED", "ISSUER", "concerns", "2020-03-10", "2020-03-11", "2020-03-10", method="events:v1"),
+    ], EDGES_SCHEMA)
+    archived = wm.get_graph("2020-03-13", "concerns", period="latest_known")
+    assert archived["src"].tolist() == ["ARCHIVED"]
+    selected = wm.get_graph("2020-03-13", "concerns", period="latest_known",
+                            method="events:v2:filings-and-earnings-surprises")
+    assert set(selected["source_doc"]) == {"0000000010-20-000001", "AAA:2020-03-13"}
+
 
 
 def test_nav_uses_tagged_snapshot_and_returns_window_correlations(tmp_path):
