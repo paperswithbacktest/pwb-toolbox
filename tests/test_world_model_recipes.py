@@ -1,0 +1,126 @@
+"""Recipe integration tests using source-shaped local Parquet shards."""
+
+from datetime import date
+import json
+
+import numpy as np
+import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+import scipy.sparse as sp
+
+from pwb.world_model import WorldModel, _text_recipes
+
+from test_world_model import ENTITIES_SCHEMA, IDENTIFIERS_SCHEMA, entity, ident, write_table
+
+
+def write_input(path, name, rows):
+    directory = path / name
+    directory.mkdir(exist_ok=True)
+    pq.write_table(pa.Table.from_pylist(rows), directory / "train-00000-of-00001.parquet")
+    return directory
+
+
+def test_text_peers_uses_filing_times_and_the_papers_feature_space(tmp_path):
+    identities = [ident(f"E{i}", str(i).zfill(10), "2017-01-01", None, "2017-01-01", scheme="cik")
+                  for i in range(1, 104)]
+    write_table(tmp_path / "WorldModel-Identifiers", identities, IDENTIFIERS_SCHEMA)
+    companies = {row["entity_id"] for row in identities}
+    write_table(tmp_path / "WorldModel-Entities", [entity(i, i, "2017-01-01", None, "2017-01-01")
+                                                  for i in sorted(companies)], ENTITIES_SCHEMA)
+
+    def filing(i, day, terms, acceptance=None):
+        return dict(cik=str(i).zfill(10), symbol=f"S{i}", date=date.fromisoformat(day),
+                    section="business", text=terms,
+                    filing_url=f"https://www.sec.gov/{i:010d}-{day[2:4]}-000001",
+                    acceptance_datetime=acceptance)
+
+    rows = [filing(1, "2019-04-04", "turbine rotor blade")]
+    rows.extend(filing(i, "2019-04-04", "restaurant menu lunch") for i in range(2, 102))
+    rows.extend([filing(102, "2020-03-10", "turbine rotor blade", "2020-03-10T14:00:00Z"),
+                 filing(103, "2020-03-10", "turbine rotor blade", "2020-03-10T18:00:00Z")])
+    write_input(tmp_path, "Stocks-Yearly-Sections10K", rows)
+
+    wm = WorldModel(local_dir=tmp_path)
+    assert wm.get_graph("2020-03-10T13:59:59Z", "text_similar").empty
+    result = wm.get_graph("2020-03-10T14:00:00Z", "text_similar")
+    assert result[["src", "dst"]].values.tolist() == [["E1", "E102"]]
+    assert result["weight"].iloc[0] == pytest.approx(1.0, abs=1e-6)
+    assert result["known_at"].iloc[0] == pd.Timestamp("2020-03-10T14:00:00Z")
+    assert result["source_doc"].iloc[0] == "0000000102-20-000001"
+
+
+def test_text_recipe_primitives_match_published_lazy_prices_cosine():
+    # Expected from published/lazy_prices/strategy.py at fb2548530965, with
+    # matched business and risk-factor sections summed before normalization.
+    def year(rows, day):
+        return pd.DataFrame([
+            dict(cik="1", symbol="AAA", section=section, date=day, text=text,
+                 filing_url=f"https://www.sec.gov/0000000001-{day[2:4]}-000001")
+            for section, text in rows
+        ])
+
+    _, previous = _text_recipes.year_features(year([
+        ("business", "the rotor rotor drives wing"), ("risk_factors", "weather flood"),
+    ], "2019-03-10"))
+    _, current = _text_recipes.year_features(year([
+        ("business", "rotor drives propulsion"), ("risk_factors", "weather litigation"),
+    ], "2020-03-10"))
+    idf = _text_recipes.idf(previous)
+    aggregate = sp.csr_matrix([[1, 1]], dtype=np.float32)
+    old_vector = _text_recipes.weigh((aggregate @ previous).tocsr(), idf)
+    new_vector = _text_recipes.weigh((aggregate @ current).tocsr(), idf)
+    assert new_vector.multiply(old_vector).sum() == pytest.approx(0.516031027, abs=1e-6)
+
+
+def test_events_exclude_earlier_snapshots_of_unannounced_earnings(tmp_path):
+    identities = [
+        ident("ISSUER", "0000000010", "2017-01-01", None, "2017-01-01", scheme="cik"),
+        ident("ISSUER", "AAA", "2017-01-01", None, "2017-01-01"),
+    ]
+    write_table(tmp_path / "WorldModel-Identifiers", identities, IDENTIFIERS_SCHEMA)
+    companies = {row["entity_id"] for row in identities}
+    write_table(tmp_path / "WorldModel-Entities", [entity(i, i, "2017-01-01", None, "2017-01-01")
+                                                  for i in sorted(companies)], ENTITIES_SCHEMA)
+    filing = dict(symbol="AAA", cik="0000000010", date=date(2020, 3, 10),
+                  accession_number="0000000010-20-000001")
+    write_input(tmp_path, "Stocks-Daily-Disclosures8K", [dict(filing, primary_category="operations")])
+    write_input(tmp_path, "Stocks-Daily-Text8K", [filing])
+    write_input(tmp_path, "Stocks-Weekly-EarningSurprise", [
+        dict(symbol="AAA", datetime=pd.Timestamp("2020-03-09"), date_pub=date(2020, 3, 13), eps_surprise=0.15),
+    ])
+
+    wm = WorldModel(local_dir=tmp_path)
+    assert wm.get_graph("2020-03-10T20:00:00Z", "concerns", period="latest_known").empty
+    result = wm.get_graph("2020-03-12", "concerns", period="latest_known")
+    assert result["source_doc"].tolist() == ["0000000010-20-000001"]
+    assert result["known_at"].iloc[0] == pd.Timestamp("2020-03-11T03:59:59Z")
+    result = wm.get_graph("2020-03-13", "concerns", period="latest_known")
+    assert set(result["source_doc"]) == {"0000000010-20-000001", "AAA:2020-03-13"}
+    assert set(result["dst"]) == {"ISSUER"}
+
+
+def test_nav_uses_tagged_snapshot_and_returns_window_correlations(tmp_path):
+    rng = np.random.default_rng(42)
+    rows = []
+    dates = pd.date_range("2014-12-31", "2020-12-31", freq="ME")
+    shared, idiosyncratic = rng.normal(0, 0.02, (2, len(dates)))
+    for slug, returns in {"one": shared + idiosyncratic, "two": shared - idiosyncratic,
+                          "three": shared, "four": shared + rng.normal(0, 0.01, len(dates))}.items():
+        rows.extend({"slug": slug, "date": day.date(), "value": nav}
+                    for day, nav in zip(dates, np.cumprod(1 + returns)))
+    directory = write_input(tmp_path, "Strategies-NAV", rows)
+    (directory / "publication.json").write_text(json.dumps({
+        "tag": "2020-12-31", "published_at": "2021-01-05T16:30:00Z",
+    }))
+
+    wm = WorldModel(local_dir=tmp_path)
+    before = wm.get_graph("2021-01-05T16:29:59Z", "nav_corr", period="latest_known")
+    assert before.empty
+    result = wm.get_graph("2021-01-05T16:30:00Z", "nav_corr", period="latest_known")
+    assert not result.empty
+    assert set(result["known_at"]) == {pd.Timestamp("2021-01-05T16:30:00Z")}
+    assert result["source_doc"].str.endswith("@2020-12-31").all()
+    assert result["weight"].between(-1, 1).all()
+    assert (result["weight"] < -0.5).any()

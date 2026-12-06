@@ -12,6 +12,7 @@ import pyarrow.compute as pc
 import pyarrow.dataset as ds
 
 from . import _pit
+from ._recipes import RECIPE_FAMILY, read_recipe
 from ._source import (
     EDGES_PREFIX,
     ENTITIES,
@@ -27,7 +28,7 @@ from ._source import (
 #: reader checks a caller's spelling without importing the producer's code.
 RELATIONS = frozenset({
     "io_flow", "customer_of", "supplier_to", "geo_exposure", "text_similar", "text_change",
-    "tech_similar", "common_owner", "port_exposure", "issuer_of", "in_sector",
+    "tech_similar", "common_owner", "port_exposure", "issuer_of", "in_sector", "concerns", "nav_corr",
 })
 #: Relations never stored: ``supplier_to`` is ``customer_of`` reversed;
 #: ``in_sector`` comes from the Sectors table.
@@ -371,16 +372,39 @@ class WorldModel:
         requested = self._relations(relations)
         stored = None if requested is None else sorted({DERIVED.get(r, r) for r in requested})
 
-        if families is None:
-            families = self.edge_families()
-        families = [f if f.startswith(EDGES_PREFIX) else EDGES_PREFIX + f for f in families]
-        if not families:
-            raise WorldModelNotAvailable(
-                f"no {EDGES_PREFIX}<Family> dataset is published yet in "
-                f"{self.source.describe()}: the graph has no edges to return"
-            )
-        expression = None if stored is None else pc.field("relation").isin(stored)
-        parts = [self._read(family, cutoff, expression, extra_columns=extra_columns) for family in families]
+        # Default discovery keeps using the materialized graph. An explicit
+        # relation can request its recipe when the necessary inputs are present.
+        requested_families = None if families is None else {f.removeprefix(EDGES_PREFIX) for f in families}
+        computed = []
+        selected = set()
+        for relation in stored or ():
+            family = RECIPE_FAMILY.get(relation)
+            if family is None or requested_families is not None:
+                continue
+            if relation == "concerns" and method == "events:v1":
+                continue  # This archived method used a different earnings source and included FOMC.
+            try:
+                frame = read_recipe(self, relation, cutoff)
+            except WorldModelNotAvailable:
+                continue  # Existing materialized generations remain readable.
+            selected.add(relation)
+            if not frame.empty:
+                computed.append(_pit.typed(frame))
+        remaining = None if stored is None else [r for r in stored if r not in selected]
+        if remaining is None or remaining:
+            if families is None:
+                families = self.edge_families()
+            families = [f if f.startswith(EDGES_PREFIX) else EDGES_PREFIX + f for f in families]
+            if not families and not selected:
+                raise WorldModelNotAvailable(
+                    f"no {EDGES_PREFIX}<Family> dataset is published yet in "
+                    f"{self.source.describe()}: the graph has no edges to return"
+                )
+            expression = None if remaining is None else pc.field("relation").isin(remaining)
+            parts = [self._read(family, cutoff, expression, extra_columns=extra_columns) for family in families]
+        else:
+            parts = []
+        parts.extend(computed)
         available = {column for part in parts for column in part.columns}
         missing = [column for column in extra_columns if column not in available]
         if missing:

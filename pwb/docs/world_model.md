@@ -102,8 +102,28 @@ Returns the edges (`src`, `dst`, `relation`, `weight`, `sign`, `valid_from`,
 edges = wm.get_graph("2026-01-01", relations="io_flow", period="latest_known")
 ```
 
-While no `WorldModel-Edges-<Family>` dataset is published, `get_graph` raises
-`WorldModelNotAvailable` and says so.
+An explicit relation can be calculated from dated inputs:
+
+| Relation | Inputs and timing |
+| --- | --- |
+| `text_similar` | `Stocks-Yearly-Sections10K`. Cosine between business sections using the preceding year's IDF. The filing acceptance is used when available; a date-only filing becomes available at 23:59:59 New York time. |
+| `concerns` | `Stocks-Daily-Disclosures8K`, `Stocks-Daily-Text8K`, and `Stocks-Weekly-EarningSurprise`. An event needs both an available observation and an available issuer link. An earnings surprise also needs its release date. |
+| `nav_corr` | `Strategies-NAV`. Correlations of residual monthly returns over disjoint 36-month windows. No window is visible before publication of the pinned, dated NAV snapshot. |
+
+```python
+events = wm.get_graph("2025-03-03", relations="concerns", period="latest_known")
+correlations = wm.get_graph("2026-01-01", relations="nav_corr", period="latest_known")
+```
+
+Include the input dataset revisions in the pin for repeatable results. A
+local `Strategies-NAV` directory also requires `publication.json` with
+`tag` (the `YYYY-MM-DD` NAV tag) and `published_at` (an ISO 8601 timestamp
+with its timezone). Expect a cold text recipe to read the input shards. It
+keeps term counts for at most two calendar years at once. The existing
+materialized datasets remain readable through `families=[...]`. When the
+inputs are absent, matching materialized edges remain available through
+ordinary graph discovery. If no graph or recipe can be read,
+`get_graph` raises `WorldModelNotAvailable`.
 
 ## Pinning and local builds
 

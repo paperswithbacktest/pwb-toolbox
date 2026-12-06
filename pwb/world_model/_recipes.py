@@ -1,0 +1,100 @@
+"""Input selection for World Model edge recipes."""
+
+from datetime import date
+import json
+from pathlib import Path
+
+import pandas as pd
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
+
+from ._source import HubSource, LocalSource, ORGANISATION, WorldModelNotAvailable, scan
+
+RECIPE_FAMILY = {"text_similar": "TextSimilarity", "concerns": "Events", "nav_corr": "Strategy"}
+
+
+def _dataset(paths, cutoff, columns, date_column, *, year=None, section=None):
+    if not paths:
+        return pd.DataFrame()
+    field = pq.read_schema(paths[0]).field(date_column)
+
+    def boundary(day):
+        if pa.types.is_string(field.type) or pa.types.is_large_string(field.type):
+            return day.isoformat()
+        if pa.types.is_timestamp(field.type):
+            return pd.Timestamp(day, tz=field.type.tz).to_pydatetime()
+        return day
+
+    end = cutoff.tz_convert("America/New_York").date() + pd.Timedelta(days=1)
+    if year is not None:
+        end = min(end, date(year + 1, 1, 1))
+    expression = pc.field(date_column) < boundary(end)
+    if year is not None:
+        expression &= pc.field(date_column) >= boundary(date(year, 1, 1))
+    if section is not None:
+        expression &= pc.field("section") == section
+    table = scan(paths, columns=list(columns), filter=expression, extra_columns=("acceptance_datetime",)
+                 if "acceptance_datetime" in columns else ())
+    return table.to_pandas() if table is not None else pd.DataFrame()
+
+
+def _nav_publication(source):
+    name = "Strategies-NAV"
+    if isinstance(source, LocalSource):
+        path = Path(source._directory(name)) / "publication.json"
+        if not path.is_file():
+            raise WorldModelNotAvailable(f"{name} requires publication.json with the pinned tag and publication time")
+        metadata = json.loads(path.read_text())
+        return metadata["tag"], pd.Timestamp(metadata["published_at"])
+    if not isinstance(source, HubSource):
+        raise WorldModelNotAvailable("Unsupported NAV snapshot source")
+    from huggingface_hub import HfApi
+
+    api = HfApi(token=source.token)
+    repo = f"{ORGANISATION}/{name}"
+    sha, _ = source.snapshot(name)
+    published = api.list_repo_commits(repo, repo_type="dataset", revision=sha)[0].created_at
+    tags = []
+    for tag in api.list_repo_refs(repo, repo_type="dataset").tags:
+        if tag.target_commit != sha:
+            continue
+        try:
+            tags.append(date.fromisoformat(tag.name))
+        except ValueError:
+            continue
+    if not tags:
+        raise WorldModelNotAvailable(f"{name}@{sha[:8]} has no dated NAV tag")
+    return max(tags).isoformat(), pd.Timestamp(published)
+
+
+def read_recipe(model, relation, cutoff):
+    source = model.source
+    if relation == "text_similar":
+        from ._text_recipes import PEER_SECTION, recipe
+
+        paths = source.files("Stocks-Yearly-Sections10K", max_year=cutoff.year)
+        columns = ("cik", "date", "symbol", "section", "text", "filing_url", "acceptance_datetime")
+
+        def load(year):
+            return _dataset(paths, cutoff, columns, "date", year=year, section=PEER_SECTION)
+
+        return recipe(load, range(2003, cutoff.year + 1), cutoff, model.resolve_panel)
+    if relation == "concerns":
+        from ._event_recipe import DISCLOSURES, EARNINGS, TEXT, recipe
+
+        basic = ("symbol", "date", "cik", "accession_number")
+        disclosures = _dataset(source.files(DISCLOSURES, max_year=cutoff.year), cutoff,
+                               (*basic, "primary_category", "secondary_category", "tertiary_category"), "date")
+        text = _dataset(source.files(TEXT, max_year=cutoff.year), cutoff, basic, "date")
+        earnings = _dataset(source.files(EARNINGS, max_year=cutoff.year), cutoff, ("symbol", "datetime", "date_pub", "eps_surprise"), "datetime")
+        return recipe(disclosures, text, earnings, cutoff, model.resolve_panel)
+    if relation == "nav_corr":
+        from ._nav_recipe import recipe
+
+        tag, publication = _nav_publication(source)
+        if publication > cutoff:
+            return pd.DataFrame()
+        nav = _dataset(source.files("Strategies-NAV", max_year=cutoff.year), cutoff, ("slug", "date", "value"), "date")
+        return recipe([nav], tag, publication, cutoff)
+    raise ValueError(f"Unknown graph recipe: {relation}")
