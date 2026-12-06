@@ -12,6 +12,7 @@ import pyarrow.compute as pc
 import pyarrow.dataset as ds
 
 from . import _pit
+from ._security_recipe import CLASS_COLUMNS, SECURITY_MASTER, issuer_edges
 from ._source import (
     EDGES_PREFIX,
     ENTITIES,
@@ -326,7 +327,9 @@ class WorldModel:
         relations : str or list of str, optional
             Relations to return (§4 vocabulary); default every stored one.
             ``supplier_to`` is derived from ``customer_of`` (``src``/``dst``
-            swapped); ``in_sector`` is not served by this reader.
+            swapped). An explicit ``issuer_of`` request can derive edges from
+            SecurityMaster; an explicit ``families`` still reads stored edges.
+            ``in_sector`` is not served by this reader.
         method : str, list of str, ``"latest"`` or ``"all"``, optional
             Extractor(s) to read. Default (``None`` / ``"latest"``): for each
             relation, the method whose latest publication visible at ``as_of``
@@ -371,21 +374,39 @@ class WorldModel:
         requested = self._relations(relations)
         stored = None if requested is None else sorted({DERIVED.get(r, r) for r in requested})
 
-        if families is None:
-            families = self.edge_families()
-        families = [f if f.startswith(EDGES_PREFIX) else EDGES_PREFIX + f for f in families]
-        if not families:
-            raise WorldModelNotAvailable(
-                f"no {EDGES_PREFIX}<Family> dataset is published yet in "
-                f"{self.source.describe()}: the graph has no edges to return"
-            )
-        expression = None if stored is None else pc.field("relation").isin(stored)
-        parts = [self._read(family, cutoff, expression, extra_columns=extra_columns) for family in families]
+        derived_issuer = None
+        if families is None and stored and "issuer_of" in stored:
+            try:
+                paths = self.source.files(SECURITY_MASTER, max_year=cutoff.year)
+            except WorldModelNotAvailable:
+                pass  # The linked snapshot is not available; try stored edges.
+            else:
+                paths = [path for path in paths
+                         if not {"price-series", "security-entities"}.intersection(path.split("/"))]
+                master = _frame(scan(paths, columns=CLASS_COLUMNS, filter=_known_filter(cutoff)),
+                                CLASS_COLUMNS)
+                derived_issuer = issuer_edges(master, cutoff)
+                stored.remove("issuer_of")
+
+        parts = []
+        if stored is None or stored or derived_issuer is None:
+            if families is None:
+                families = self.edge_families()
+            families = [f if f.startswith(EDGES_PREFIX) else EDGES_PREFIX + f for f in families]
+            if not families and derived_issuer is None:
+                raise WorldModelNotAvailable(
+                    f"no {EDGES_PREFIX}<Family> dataset is published yet in "
+                    f"{self.source.describe()}: the graph has no edges to return"
+                )
+            expression = None if stored is None else pc.field("relation").isin(stored)
+            parts = [self._read(family, cutoff, expression, extra_columns=extra_columns) for family in families]
         available = {column for part in parts for column in part.columns}
         missing = [column for column in extra_columns if column not in available]
         if missing:
             raise ValueError(f"edge column(s) absent from the selected shards at the cutoff: {missing}")
         parts = [p for p in parts if not p.empty]
+        if derived_issuer is not None and not derived_issuer.empty:
+            parts.append(derived_issuer)
         if not parts:
             empty = self._empty_edges()
             if period == LATEST_KNOWN:
@@ -402,8 +423,14 @@ class WorldModel:
 
         if period == LATEST_KNOWN:
             edges = _pit.latest_period(edges, EDGE_KEYS, cutoff)
-        else:
+        elif derived_issuer is None:
             edges = _pit.latest_publication(edges, EDGE_KEYS, cutoff)
+        else:
+            # The recipe recomputes all its intervals at the cutoff, and two
+            # dates can have distinct evidence within one projection.
+            is_issuer = (edges["relation"] == "issuer_of") & (edges["source"] == SECURITY_MASTER)
+            edges = pd.concat([_pit.latest_publication(edges[~is_issuer], EDGE_KEYS, cutoff),
+                               edges[is_issuer]], ignore_index=True)
         if method is None or method == "latest":
             edges = self._latest_method(edges)
         if period == LATEST_KNOWN:
