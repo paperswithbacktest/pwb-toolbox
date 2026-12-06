@@ -216,6 +216,7 @@ def recipe(frames, tag: str, publication, cutoff, *, top_k: int = TOP_K):
     if publication > cutoff:
         return pd.DataFrame()
     tag_day = date.fromisoformat(tag)
+    frames = [frame.loc[pd.to_datetime(frame["date"]).dt.date <= tag_day] for frame in frames if not frame.empty]
     frames = [frame for frame in frames if not frame.empty]
     if not frames:
         return pd.DataFrame()

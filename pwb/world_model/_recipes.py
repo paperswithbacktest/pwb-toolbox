@@ -8,17 +8,32 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
+from pyarrow import fs
 
-from ._source import HubSource, LocalSource, ORGANISATION, WorldModelNotAvailable, scan
+from ._source import HubSource, LocalSource, ORGANISATION, WorldModelNotAvailable, in_window, scan, shard_year
 
 EVENT_RECIPE_METHOD = "events:v2:filings-and-earnings-surprises"
 RECIPE_FAMILY = {"text_similar": "TextSimilarity", "concerns": "Events", "nav_corr": "Strategy"}
 
 
-def _dataset(paths, cutoff, columns, date_column, *, year=None, section=None):
+def _projected_paths(source, name, cutoff):
+    if isinstance(source, HubSource):
+        from huggingface_hub import HfFileSystem
+
+        sha, shards = source.snapshot(name)
+        prefix = f"datasets/{ORGANISATION}/{name}@{sha}"
+        paths = [f"{prefix}/{name}" for name in in_window(shards, cutoff.year)]
+        return paths, fs.PyFileSystem(fs.FSSpecHandler(HfFileSystem(token=source.token)))
+    return source.files(name, max_year=cutoff.year), None
+
+
+def _dataset(inputs, cutoff, columns, date_column, *, year=None, section=None):
+    paths, filesystem = inputs
+    if year is not None:
+        paths = [path for path in paths if shard_year(path) in (None, year)]
     if not paths:
         return pd.DataFrame()
-    field = pq.read_schema(paths[0]).field(date_column)
+    field = pq.read_schema(paths[0], filesystem=filesystem).field(date_column)
 
     def boundary(day):
         if pa.types.is_string(field.type) or pa.types.is_large_string(field.type):
@@ -35,8 +50,8 @@ def _dataset(paths, cutoff, columns, date_column, *, year=None, section=None):
         expression &= pc.field(date_column) >= boundary(date(year, 1, 1))
     if section is not None:
         expression &= pc.field("section") == section
-    table = scan(paths, columns=list(columns), filter=expression, extra_columns=("acceptance_datetime",)
-                 if "acceptance_datetime" in columns else ())
+    optional = ("acceptance_datetime",) if "acceptance_datetime" in columns else ()
+    table = scan(paths, columns=list(columns), filter=expression, extra_columns=optional, filesystem=filesystem)
     return table.to_pandas() if table is not None else pd.DataFrame()
 
 
@@ -74,21 +89,23 @@ def read_recipe(model, relation, cutoff):
     if relation == "text_similar":
         from ._text_recipes import PEER_SECTION, recipe
 
-        paths = source.files("Stocks-Yearly-Sections10K", max_year=cutoff.year)
+        inputs = _projected_paths(source, "Stocks-Yearly-Sections10K", cutoff)
+        shard_years = [shard_year(path) for path in inputs[0]]
+        first_year = min(shard_years) if shard_years and None not in shard_years else 1994
         columns = ("cik", "date", "symbol", "section", "text", "filing_url", "acceptance_datetime")
 
         def load(year):
-            return _dataset(paths, cutoff, columns, "date", year=year, section=PEER_SECTION)
+            return _dataset(inputs, cutoff, columns, "date", year=year, section=PEER_SECTION)
 
-        return recipe(load, range(2003, cutoff.year + 1), cutoff, model.resolve_panel)
+        return recipe(load, range(first_year, cutoff.year + 1), cutoff, model.resolve_panel)
     if relation == "concerns":
         from ._event_recipe import DISCLOSURES, EARNINGS, TEXT, recipe
 
         basic = ("symbol", "date", "cik", "accession_number")
-        disclosures = _dataset(source.files(DISCLOSURES, max_year=cutoff.year), cutoff,
+        disclosures = _dataset(_projected_paths(source, DISCLOSURES, cutoff), cutoff,
                                (*basic, "primary_category", "secondary_category", "tertiary_category"), "date")
-        text = _dataset(source.files(TEXT, max_year=cutoff.year), cutoff, basic, "date")
-        earnings = _dataset(source.files(EARNINGS, max_year=cutoff.year), cutoff, ("symbol", "datetime", "date_pub", "eps_surprise"), "datetime")
+        text = _dataset(_projected_paths(source, TEXT, cutoff), cutoff, basic, "date")
+        earnings = _dataset(_projected_paths(source, EARNINGS, cutoff), cutoff, ("symbol", "datetime", "date_pub", "eps_surprise"), "datetime")
         return recipe(disclosures, text, earnings, cutoff, model.resolve_panel)
     if relation == "nav_corr":
         from ._nav_recipe import recipe
@@ -96,6 +113,6 @@ def read_recipe(model, relation, cutoff):
         tag, publication = _nav_publication(source)
         if publication > cutoff:
             return pd.DataFrame()
-        nav = _dataset(source.files("Strategies-NAV", max_year=cutoff.year), cutoff, ("slug", "date", "value"), "date")
+        nav = _dataset(_projected_paths(source, "Strategies-NAV", cutoff), cutoff, ("slug", "date", "value"), "date")
         return recipe([nav], tag, publication, cutoff)
     raise ValueError(f"Unknown graph recipe: {relation}")

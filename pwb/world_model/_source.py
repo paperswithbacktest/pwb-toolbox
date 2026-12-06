@@ -25,7 +25,7 @@ INPUT_OUTPUT = EDGES_PREFIX + "InputOutput"
 #: A directory holding one sub-directory per table (``WorldModel-Identifiers/``...).
 LOCAL_DIR_ENV = "PWB_WORLD_MODEL_DIR"
 
-_SHARD_YEAR = re.compile(r"(?:^|/)[^/]*?(\d{4})\.parquet$")
+_SHARD_YEAR = re.compile(r"(?:^|/)[^/]*?(?<!\d)(\d{4})(?:-\d{2})?\.parquet$")
 
 
 class WorldModelNotAvailable(LookupError):
@@ -45,11 +45,11 @@ def in_window(paths: list[str], max_year) -> list[str]:
     return [p for p in paths if (shard_year(p) is None or shard_year(p) <= max_year)]
 
 
-def scan(paths: list[str], columns=None, filter=None, *, extra_columns=()) -> pa.Table | None:
+def scan(paths: list[str], columns=None, filter=None, *, extra_columns=(), filesystem=None) -> pa.Table | None:
     """Filtered read of Parquet files; ``None`` when there is no file."""
     if not paths:
         return None
-    dataset = ds.dataset(sorted(paths), format="parquet")
+    dataset = ds.dataset(sorted(paths), format="parquet", filesystem=filesystem)
     if extra_columns:
         # Older shards can predate an optional edge field. Keep their rows and
         # read the field as null there, using its type from a newer shard.

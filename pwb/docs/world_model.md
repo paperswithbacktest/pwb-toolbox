@@ -119,7 +119,8 @@ Include the input dataset revisions in the pin for repeatable results. A
 local `Strategies-NAV` directory also requires `publication.json` with
 `tag` (the `YYYY-MM-DD` NAV tag) and `published_at` (an ISO 8601 timestamp
 with its timezone). Expect a cold text recipe to read the input shards. It
-keeps term counts for at most two calendar years at once.
+keeps term counts for at most two calendar years at once. Remote recipes
+read only the required Parquet columns at the pinned revision.
 
 Published graph families remain the default until parity is established.
 Use `families=[...]` to select an archived family. The events recipe uses a

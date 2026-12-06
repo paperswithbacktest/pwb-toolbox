@@ -10,7 +10,7 @@ import pyarrow.parquet as pq
 import pytest
 import scipy.sparse as sp
 
-from pwb.world_model import WorldModel, _text_recipes
+from pwb.world_model import WorldModel, _nav_recipe, _text_recipes
 
 from test_world_model import EDGES_SCHEMA, ENTITIES_SCHEMA, IDENTIFIERS_SCHEMA, edge, entity, ident, write_table
 
@@ -120,6 +120,11 @@ def test_nav_uses_tagged_snapshot_and_returns_window_correlations(tmp_path):
                           "three": shared, "four": shared + rng.normal(0, 0.01, len(dates))}.items():
         rows.extend({"slug": slug, "date": day.date(), "value": nav}
                     for day, nav in zip(dates, np.cumprod(1 + returns)))
+    # This series would meet the minimum history only by counting a bar
+    # after the NAV tag. It must remain absent even after publication.
+    partial = pd.date_range("2018-01-31", "2020-12-31", freq="ME").append(pd.DatetimeIndex(["2021-01-02"]))
+    values = np.cumprod(1 + rng.normal(0, 0.02, len(partial)))
+    rows.extend({"slug": "short", "date": day.date(), "value": nav} for day, nav in zip(partial, values))
     directory = write_input(tmp_path, "Strategies-NAV", rows)
     (directory / "publication.json").write_text(json.dumps({
         "tag": "2020-12-31", "published_at": "2021-01-05T16:30:00Z",
@@ -134,3 +139,5 @@ def test_nav_uses_tagged_snapshot_and_returns_window_correlations(tmp_path):
     assert result["source_doc"].str.endswith("@2020-12-31").all()
     assert result["weight"].between(-1, 1).all()
     assert (result["weight"] < -0.5).any()
+    short = _nav_recipe._strategy_entity("short", "2020-12-31")
+    assert short not in set(result["src"]) | set(result["dst"])
