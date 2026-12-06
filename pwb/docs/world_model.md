@@ -102,8 +102,17 @@ Returns the edges (`src`, `dst`, `relation`, `weight`, `sign`, `valid_from`,
 edges = wm.get_graph("2026-01-01", relations="io_flow", period="latest_known")
 ```
 
-While no `WorldModel-Edges-<Family>` dataset is published, `get_graph` raises
-`WorldModelNotAvailable` and says so.
+An explicit `relations="issuer_of"` request derives company-to-share-class
+edges from the linked SecurityMaster snapshot, when that snapshot is
+available. The class identifier remains stable through ticker changes.
+The recipe uses only class evidence available at `as_of` and omits disputed
+overlaps. A ticker with no evidenced share-class identifier can still be in
+SecurityMaster. Pin the snapshot when reproducing a historical query. A local
+read uses its selected generation, whose history can be incomplete.
+
+Without a linked snapshot, an `issuer_of` request can still use stored
+edges. An explicit `families=` always uses stored edges. If neither source
+is available, `get_graph` raises `WorldModelNotAvailable`.
 
 ## Pinning and local builds
 
