@@ -8,8 +8,21 @@ from . import _pit
 
 SECURITY_MASTER = "Stocks-Daily-SecurityMaster"
 ISSUER_METHOD = "reference:v0.2"
+# v2 (data-api #283, 8 Dec 2026): known_at is the earliest public proof of each
+# fact; a closed interval is also published open until its end was public.
+BOUNDARY_SCHEMA_METADATA = {b"pwb.security_master.known_at": b"dated_evidence_versions_v2"}
+IDENTITY_VERSION_KEY = ["entity_id", "ticker", "valid_from"]
+SERIES_VERSION_KEY = ["series_symbol", "entity_id", "valid_from"]
+
+
+def latest_versions(frame: pd.DataFrame, key: list[str]) -> pd.DataFrame:
+    """The reading rule of a v2 generation: per key, the latest version among those already filtered by cutoff."""
+    if frame.empty:
+        return frame
+    order = frame.sort_values("known_at", kind="stable")
+    return order.drop_duplicates(key, keep="last").sort_index().reset_index(drop=True)
 CLASS_COLUMNS = [
-    "entity_id", "security_entity_id", "share_class_figi", "valid_from", "valid_to", "known_at",
+    "entity_id", "security_entity_id", "share_class_figi", "valid_from", "valid_to", "known_at", "ticker",
 ]
 
 

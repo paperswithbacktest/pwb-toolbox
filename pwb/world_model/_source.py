@@ -244,7 +244,10 @@ class HubSource:
 
             failure, status = _http_status(exc)
             if isinstance(failure, RepositoryNotFoundError) and status == 404:
-                raise WorldModelUnpublished(f"{table}: no published repository at the selected revision") from exc
+                raise WorldModelNotAvailable(
+                    f"{repo_id} returned 404; the repository may be absent or private "
+                    "and inaccessible to the supplied credentials."
+                ) from exc
             raise _access_error(repo_id, "could not be read", exc) from exc
         selected = None
         if "manifest.json" in files:
