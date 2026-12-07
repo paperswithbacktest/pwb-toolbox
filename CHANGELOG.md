@@ -9,8 +9,8 @@ with 0.1.56.
 "close"])` since the first commit of the engine, so every feed read `data.volume` as NaN, on
 both engines. 380 published strategies read it (size, turnover, liquidity screens, Amihud);
 they computed on NaN, which in most of them means a screen that kept nothing, a fallback
-value, or a liquidity filter that never filtered. The list is in the pull request
-(`affected_strategies.txt`). The futures path's other symbols load it too.
+value, or a liquidity filter that never filtered. The list is in the body of pull request
+#123. The futures path's other symbols load it too.
 
 - Stocks and ETFs read the volume of their dataset. A real bar whose source has no volume
   reads NaN (it is not forward-filled). A forward-filled bar (a hole, another market's
@@ -20,8 +20,11 @@ value, or a liquidity filter that never filtered. The list is in the pull reques
 - A symbol without volume reads what its dataset stores: `Forex-Daily-Price` stores 0 (EURUSD,
   GBPUSD read 0 on every bar); a dataset or a symbol with no volume at all has no volume column
   in the panel and reads NaN, as before. Nothing raises. `get_pricing` asked for a field no
-  loaded dataset has returns NaN for it instead of raising `KeyError`. A strategy dividing by
-  the volume must guard against 0 and NaN alike.
+  loaded dataset has returns NaN for it instead of raising `KeyError`, with a `UserWarning`
+  naming the field, the datasets loaded and the fields they have; "volume" read only from
+  `VOLUMELESS_PRICE_DATASETS` (forex, indices, crypto, bonds, commodities) stays silent, so
+  their backtests print nothing. A strategy dividing by the volume must guard against 0 and
+  NaN alike.
 - Execution and costs do not change: the volume is only read. backtrader's default broker has
   no `filler` and Tradewind's default fill model is `NextBarFillModel`; neither caps a fill on
   the volume (Tradewind's `VolumeShareFillModel` exists only in the opt-in `realistic`

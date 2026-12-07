@@ -11,6 +11,7 @@ volume gets the same fills and the same NAV, to the last bit.
 """
 
 import unittest
+import warnings
 from unittest import mock
 
 import numpy as np
@@ -58,6 +59,32 @@ def _volumes():
         "AAA": rng.integers(1_000, 50_000, N).astype(float),
         "BBB": rng.integers(1_000, 50_000, N).astype(float),
     }
+
+
+def _pricing(symbol, repo, fields, volume=None, drop=()):
+    """``get_pricing`` on three rows of ``symbol`` routed to ``repo``, offline."""
+    rows = pd.DataFrame({
+        "date": pd.bdate_range("2020-01-01", periods=3),
+        "symbol": symbol,
+        "open": [1.1, 1.2, 1.3], "high": [1.1, 1.2, 1.3],
+        "low": [1.1, 1.2, 1.3], "close": [1.1, 1.2, 1.3],
+    })
+    if volume is not None:
+        rows["volume"] = volume
+    rows = rows.drop(columns=list(drop))
+    universe = pd.DataFrame({"symbol": [symbol], "repo_id": [f"paperswithbacktest/{repo}"]})
+
+    def load(repo_id, symbols=None, **kwargs):
+        return universe.copy() if repo_id == "Universe-Daily-Price" else rows.copy()
+
+    get_pricing = getattr(pwb_ds.get_pricing, "__wrapped__", pwb_ds.get_pricing)
+    with mock.patch.object(pwb_ds, "load_dataset", load), \
+            mock.patch.object(pwb_ds, "_load_for_pricing", lambda *a, **k: rows.copy()), \
+            mock.patch.object(pwb_ds, "_bare_symbol_routes",
+                              lambda u: {symbol: f"paperswithbacktest/{repo}"}), \
+            mock.patch.object(pwb_ds, "_arbitrated_symbols", lambda u: set()), \
+            mock.patch.object(pwb_ds, "_dated_names", lambda u: {}):
+        return get_pricing([symbol], fields=fields, start_date="2020-01-01", end_date="2020-12-31")
 
 
 class ReadVolume(BaseStrategy):
@@ -147,33 +174,44 @@ class LoadsVolumeTest(unittest.TestCase):
         self.assertIn("volume", asked["fields"])
 
     def test_get_pricing_returns_nan_for_a_field_no_dataset_has(self):
-        """A forex-only panel asked for volume: no KeyError, no volume column."""
-        rows = pd.DataFrame({
-            "date": pd.bdate_range("2020-01-01", periods=3).repeat(1),
-            "symbol": "EURUSD",
-            "open": [1.1, 1.2, 1.3], "high": [1.1, 1.2, 1.3],
-            "low": [1.1, 1.2, 1.3], "close": [1.1, 1.2, 1.3],
-        })
-        universe = pd.DataFrame({"symbol": ["EURUSD"], "repo_id": ["paperswithbacktest/Forex-Daily-Price"]})
-
-        def load(repo_id, symbols=None, **kwargs):
-            return universe.copy() if repo_id == "Universe-Daily-Price" else rows.copy()
-
-        with mock.patch.object(pwb_ds, "load_dataset", load), \
-                mock.patch.object(pwb_ds, "_load_for_pricing", lambda *a, **k: rows.copy()), \
-                mock.patch.object(pwb_ds, "_bare_symbol_routes",
-                                  lambda u: {"EURUSD": "paperswithbacktest/Forex-Daily-Price"}), \
-                mock.patch.object(pwb_ds, "_arbitrated_symbols", lambda u: set()), \
-                mock.patch.object(pwb_ds, "_dated_names", lambda u: {}):
-            out = pwb_ds.get_pricing.__wrapped__(
-                ["EURUSD"], fields=["open", "high", "low", "close", "volume"],
-                start_date="2020-01-01", end_date="2020-12-31",
-            ) if hasattr(pwb_ds.get_pricing, "__wrapped__") else pwb_ds.get_pricing(
-                ["EURUSD"], fields=["open", "high", "low", "close", "volume"],
-                start_date="2020-01-01", end_date="2020-12-31",
-            )
+        """A forex-only panel asked for volume: no KeyError, no volume column, no warning."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            out = _pricing("EURUSD", "Forex-Daily-Price", ["open", "high", "low", "close", "volume"])
         self.assertEqual(sorted(out["EURUSD"].columns), ["close", "high", "low", "open"])
         self.assertEqual(list(out[("EURUSD", "close")]), [1.1, 1.2, 1.3])
+
+
+class MissingFieldWarningTest(unittest.TestCase):
+    """A field no loaded dataset provides is NaN, and says so -- unless it is expected."""
+
+    FIELDS = ["open", "high", "low", "close", "volume"]
+
+    def test_volume_missing_from_a_stock_dataset_warns(self):
+        with self.assertWarns(UserWarning) as caught:
+            out = _pricing("AAA", "Stocks-Daily-Price", self.FIELDS)
+        message = str(caught.warning)
+        self.assertIn("'volume'", message)
+        self.assertIn("Stocks-Daily-Price", message)
+        self.assertIn("close", message)  # the fields that are there
+        self.assertNotIn("volume", list(out["AAA"].columns))
+
+    def test_volume_missing_from_known_volumeless_datasets_is_silent(self):
+        for repo in sorted(pwb_ds.VOLUMELESS_PRICE_DATASETS):
+            with self.subTest(repo=repo), warnings.catch_warnings():
+                warnings.simplefilter("error")
+                _pricing("XYZ", repo, self.FIELDS)
+
+    def test_another_missing_field_warns_even_on_those_datasets(self):
+        with self.assertWarns(UserWarning) as caught:
+            _pricing("EURUSD", "Forex-Daily-Price", ["close", "open"], drop=("open",))
+        self.assertIn("'open'", str(caught.warning))
+
+    def test_a_field_that_is_there_is_silent(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            out = _pricing("AAA", "Stocks-Daily-Price", self.FIELDS, volume=[10.0, 20.0, 30.0])
+        self.assertEqual(list(out[("AAA", "volume")]), [10.0, 20.0, 30.0])
 
 
 class VolumeOnTheFeedTest(unittest.TestCase):
