@@ -119,7 +119,8 @@ class WorldModel:
         expression = _known_filter(cutoff)
         if filter is not None:
             expression = expression & filter
-        files = self.source.files(table, max_year=cutoff.year)
+        unified = self.source.unified_edge_files(table, cutoff.year) if isinstance(self.source, LocalSource) else None
+        files = self.source.files(table, max_year=cutoff.year) if unified is None else unified
         if table == IDENTIFIERS:
             empty = IDENTIFIER_COLUMNS
         elif table == ENTITIES:
@@ -127,6 +128,11 @@ class WorldModel:
         else:
             empty = EDGE_COLUMNS
         scanned = scan(files, columns=columns, filter=expression, extra_columns=extra_columns)
+        if unified is not None and scanned is not None:
+            storage = {"family"}
+            if table != EDGES_PREFIX + "SupplyChain":
+                storage.add("resolution")
+            scanned = scanned.drop([name for name in scanned.column_names if name in storage])
         return _frame(scanned, columns or empty, keep_schema=bool(extra_columns))
 
     # ------------------------------------------------------------------

@@ -21,6 +21,7 @@ ORGANISATION = "paperswithbacktest"
 ENTITIES = "WorldModel-Entities"
 IDENTIFIERS = "WorldModel-Identifiers"
 EDGES_PREFIX = "WorldModel-Edges-"
+UNIFIED_EDGES = "WorldModel-Edges"
 INPUT_OUTPUT = EDGES_PREFIX + "InputOutput"
 #: A directory holding one sub-directory per table (``WorldModel-Identifiers/``...).
 LOCAL_DIR_ENV = "PWB_WORLD_MODEL_DIR"
@@ -191,12 +192,57 @@ class LocalSource:
             raise WorldModelNotAvailable(f"{table}: no Parquet file under {directory}")
         return in_window(sorted(paths), max_year)
 
+    def _edge_catalogue(self):
+        try:
+            root = Path(self._directory(UNIFIED_EDGES)).resolve()
+        except WorldModelUnpublished:
+            return None, {}
+        try:
+            manifest = json.loads((root / "manifest.json").read_bytes())
+            families = manifest["families"]
+            if manifest["schema_version"] != 1 or not isinstance(families, dict) or any(
+                not re.fullmatch(r"[A-Z][A-Za-z0-9]*", family) or family == "Research" for family in families
+            ):
+                raise ValueError("unsupported edge catalogue")
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            raise WorldModelNotAvailable(f"{UNIFIED_EDGES}: unreadable local edge catalogue") from error
+        return root, families
+
+    def unified_edge_files(self, table: str, max_year: int) -> list[str] | None:
+        """Use a certified candidate when no explicit legacy directory overrides it."""
+        if not table.startswith(EDGES_PREFIX) or table == EDGES_PREFIX + "Research" or table in self.tables:
+            return None
+        root, families = self._edge_catalogue()
+        family = table.removeprefix(EDGES_PREFIX)
+        if family not in families:
+            return None
+        spec = families[family]
+        try:
+            generation = spec["current"]
+            entry = spec["generations"][generation]
+            if entry["id"] != generation or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", generation):
+                raise ValueError("invalid generation")
+            if entry["parity"] != {"missing": 0, "extra": 0} or not entry["files"]:
+                raise ValueError("parity is unverified")
+            pattern = re.escape(f"family={family}/generation={generation}/") + r"train-\d{4}\.parquet"
+            for name in entry["files"]:
+                if not re.fullmatch(pattern, name):
+                    raise ValueError("invalid shard path")
+            paths = [root / name for name in in_window(sorted(entry["files"]), max_year)]
+            if any(not path.resolve().is_relative_to(root) or not path.is_file() for path in paths):
+                raise ValueError("inaccessible shard")
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            raise WorldModelNotAvailable(f"{UNIFIED_EDGES}: unreadable current {family} generation") from error
+        return [str(path) for path in paths]
+
     def edge_families(self) -> list[str]:
         roots = [self.root] if self.root else []
         names = {t for t in self.tables if t.startswith(EDGES_PREFIX)}
         for root in roots:
             if os.path.isdir(root):
                 names.update(d for d in os.listdir(root) if d.startswith(EDGES_PREFIX))
+        _, unified = self._edge_catalogue()
+        names.update(EDGES_PREFIX + family for family in unified)
         return sorted(names)
 
 
