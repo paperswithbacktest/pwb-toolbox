@@ -12,6 +12,7 @@ import pyarrow.compute as pc
 import pyarrow.dataset as ds
 
 from . import _pit
+from ._security_recipe import CLASS_COLUMNS, SECURITY_MASTER, issuer_edges
 from ._source import (
     EDGES_PREFIX,
     ENTITIES,
@@ -20,6 +21,7 @@ from ._source import (
     HubSource,
     LocalSource,
     WorldModelNotAvailable,
+    WorldModelUnpublished,
     scan,
 )
 
@@ -53,6 +55,11 @@ ENTITY_COLUMNS = [
 LATEST_KNOWN = "latest_known"
 PERIODS = (None, LATEST_KNOWN)
 DETAIL_COLUMNS = ["cik", "name", "source", "confidence", "valid_from", "valid_to", "known_at"]
+SECURITY_COLUMNS = CLASS_COLUMNS + ["ticker", "cik", "composite_figi", "cusip"]
+PRICE_SERIES_COLUMNS = [
+    "series_symbol", "preferred_series_symbol", "entity_id", "composite_figi",
+    "valid_from", "valid_to", "known_at", "requires_successor_observation",
+]
 
 
 def _known_filter(cutoff) -> ds.Expression:
@@ -310,6 +317,29 @@ class WorldModel:
     # get_graph
     # ------------------------------------------------------------------
 
+    def _read_security_master(self, cutoff, subdirectory, columns):
+        try:
+            paths = self.source.files(SECURITY_MASTER, max_year=cutoff.year, subdirectory=subdirectory)
+            table = scan(paths, columns=columns, filter=_known_filter(cutoff))
+            if table is not None and (missing := set(columns) - set(table.column_names)):
+                raise ValueError(f"missing columns: {', '.join(sorted(missing))}")
+        except WorldModelNotAvailable:
+            raise
+        except Exception as exc:
+            raise WorldModelNotAvailable(f"{SECURITY_MASTER}: unreadable {subdirectory} shards ({exc})") from exc
+        return _frame(table, columns)
+
+    def security_master(self, as_of, *, price_series=False) -> pd.DataFrame:
+        """Return dated identity rows, or the price-series map, known at the cutoff.
+
+        The half-open intervals are preserved for consumers testing a session.
+        For a mapped successor, use it only if its price observation exists.
+        """
+        cutoff, _ = _pit.as_of_point(as_of)
+        if price_series:
+            return self._read_security_master(cutoff, "price-series", PRICE_SERIES_COLUMNS)
+        return self._read_security_master(cutoff, "data", SECURITY_COLUMNS)
+
     def edge_families(self) -> list[str]:
         """Names of the ``WorldModel-Edges-<Family>`` datasets this source holds."""
         return self.source.edge_families()
@@ -326,7 +356,10 @@ class WorldModel:
         relations : str or list of str, optional
             Relations to return (§4 vocabulary); default every stored one.
             ``supplier_to`` is derived from ``customer_of`` (``src``/``dst``
-            swapped); ``in_sector`` is not served by this reader.
+            swapped). Explicit ``issuer_of`` uses stored edges when present at
+            the cutoff. Without stored issuer edges it can derive them from
+            SecurityMaster. Explicit ``families`` selects stored edges only.
+            ``in_sector`` is not served by this reader.
         method : str, list of str, ``"latest"`` or ``"all"``, optional
             Extractor(s) to read. Default (``None`` / ``"latest"``): for each
             relation, the method whose latest publication visible at ``as_of``
@@ -371,21 +404,32 @@ class WorldModel:
         requested = self._relations(relations)
         stored = None if requested is None else sorted({DERIVED.get(r, r) for r in requested})
 
-        if families is None:
-            families = self.edge_families()
+        derive_issuer = families is None and stored is not None and "issuer_of" in stored
+        families = self.edge_families() if families is None else families
         families = [f if f.startswith(EDGES_PREFIX) else EDGES_PREFIX + f for f in families]
-        if not families:
+        expression = None if stored is None else pc.field("relation").isin(stored)
+        parts = [self._read(family, cutoff, expression, extra_columns=extra_columns) for family in families]
+        derived_issuer = None
+        stored_issuer = any(part["relation"].eq("issuer_of").any() for part in parts)
+        if derive_issuer and not stored_issuer:
+            try:
+                master = self._read_security_master(cutoff, "data", CLASS_COLUMNS)
+            except WorldModelUnpublished:
+                pass
+            else:
+                derived_issuer = issuer_edges(master, cutoff)
+        if not families and derived_issuer is None:
             raise WorldModelNotAvailable(
                 f"no {EDGES_PREFIX}<Family> dataset is published yet in "
                 f"{self.source.describe()}: the graph has no edges to return"
             )
-        expression = None if stored is None else pc.field("relation").isin(stored)
-        parts = [self._read(family, cutoff, expression, extra_columns=extra_columns) for family in families]
         available = {column for part in parts for column in part.columns}
         missing = [column for column in extra_columns if column not in available]
         if missing:
             raise ValueError(f"edge column(s) absent from the selected shards at the cutoff: {missing}")
         parts = [p for p in parts if not p.empty]
+        if derived_issuer is not None and not derived_issuer.empty:
+            parts.append(derived_issuer)
         if not parts:
             empty = self._empty_edges()
             if period == LATEST_KNOWN:
@@ -402,8 +446,14 @@ class WorldModel:
 
         if period == LATEST_KNOWN:
             edges = _pit.latest_period(edges, EDGE_KEYS, cutoff)
-        else:
+        elif derived_issuer is None:
             edges = _pit.latest_publication(edges, EDGE_KEYS, cutoff)
+        else:
+            # The recipe recomputes all its intervals at the cutoff, and two
+            # dates can have distinct evidence within one projection.
+            is_issuer = (edges["relation"] == "issuer_of") & (edges["source"] == SECURITY_MASTER)
+            edges = pd.concat([_pit.latest_publication(edges[~is_issuer], EDGE_KEYS, cutoff),
+                               edges[is_issuer]], ignore_index=True)
         if method is None or method == "latest":
             edges = self._latest_method(edges)
         if period == LATEST_KNOWN:
@@ -507,6 +557,11 @@ def resolve_panel(tickers, dates, *, pairs: bool = False, scheme: str = "ticker_
     )
 
 
+def security_master(as_of, *, price_series=False, revision=None, local_dir=None) -> pd.DataFrame:
+    """SecurityMaster rows knowable at ``as_of``, or the dated price-series map."""
+    return _model(revision, local_dir).security_master(as_of, price_series=price_series)
+
+
 def get_graph(as_of, relations=None, method=None, *, date=None, families=None, period=None,
               revision=None, local_dir=None, columns: list[str] | None = None) -> pd.DataFrame:
     """Edges knowable at ``as_of`` and true on its date (or, with
@@ -517,4 +572,4 @@ def get_graph(as_of, relations=None, method=None, *, date=None, families=None, p
     )
 
 
-__all__ = ["WorldModel", "WorldModelNotAvailable", "get_graph", "resolve", "resolve_panel"]
+__all__ = ["WorldModel", "WorldModelNotAvailable", "get_graph", "resolve", "resolve_panel", "security_master"]

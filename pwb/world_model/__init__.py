@@ -17,15 +17,17 @@ relations -- that a strategy reads **as it was knowable at date T**:
 See ``docs/world_model.md`` (``python -m pwb.docs world_model``).
 """
 
-from ._source import LOCAL_DIR_ENV, WorldModelNotAvailable
-from .reader import RELATIONS, WorldModel, get_graph, resolve, resolve_panel
+from ._source import LOCAL_DIR_ENV, WorldModelNotAvailable, WorldModelUnpublished
+from .reader import RELATIONS, WorldModel, get_graph, resolve, resolve_panel, security_master
 
 __all__ = [
     "LOCAL_DIR_ENV",
     "RELATIONS",
     "WorldModel",
     "WorldModelNotAvailable",
+    "WorldModelUnpublished",
     "get_graph",
     "resolve",
     "resolve_panel",
+    "security_master",
 ]
