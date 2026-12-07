@@ -85,7 +85,9 @@ class WorldModel:
     revision : str or dict, optional
         Hub commit to read, for every table (``str``) or per table
         (``{"WorldModel-Identifiers": "<sha>"}``). A backtest is reproducible
-        from ``(as_of, method, revision)``. Default: the current revision.
+        from ``(as_of, method, revision)``. Set ``WorldModel-Edges`` in the
+        mapping to use a certified consolidated commit. Explicit legacy
+        family pins take precedence. Default: the current revision.
     local_dir : str, optional
         Read a local build instead of the Hub: a directory holding one
         sub-directory per table. Default: ``$PWB_WORLD_MODEL_DIR`` if set.
@@ -119,7 +121,7 @@ class WorldModel:
         expression = _known_filter(cutoff)
         if filter is not None:
             expression = expression & filter
-        unified = self.source.unified_edge_files(table, cutoff.year) if isinstance(self.source, LocalSource) else None
+        unified = self.source.unified_edge_files(table, cutoff.year)
         files = self.source.files(table, max_year=cutoff.year) if unified is None else unified
         if table == IDENTIFIERS:
             empty = IDENTIFIER_COLUMNS

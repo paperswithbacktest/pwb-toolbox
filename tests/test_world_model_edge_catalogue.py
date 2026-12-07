@@ -1,6 +1,7 @@
 """Exercise the normal get_graph entry point on the unified local catalogue."""
 
 import json
+from types import SimpleNamespace
 
 import pyarrow as pa
 import pytest
@@ -60,3 +61,41 @@ def test_unified_reader_rejects_an_unverified_family_generation(tmp_path):
     receipt.write_text(json.dumps(manifest))
     with pytest.raises(WorldModelNotAvailable, match="unreadable current SupplyChain"):
         WorldModel(local_dir=tmp_path).get_graph("2020-12-01", families=["SupplyChain"])
+
+
+def test_pinned_hub_catalogue_downloads_only_visible_family_shards(tmp_path, monkeypatch):
+    import huggingface_hub
+
+    rows = [
+        {**edge("A", "B", "customer_of", "2020-01-01", None, "2020-06-02"), "resolution": "parent"},
+        {**edge("A", "B", "customer_of", "2020-01-01", None, "2021-01-02", weight=0.25), "resolution": "segment"},
+    ]
+    receipt, manifest, schema = _catalogue(tmp_path, rows)
+    spec = manifest["families"]["SupplyChain"]["generations"]["verified"]
+    first, future = sorted(spec["files"])
+    revision = "a" * 40
+    requested = []
+
+    def dataset_info(repo_id, *, revision):
+        requested.append((repo_id, revision, "info"))
+        return SimpleNamespace(sha=revision, siblings=[SimpleNamespace(rfilename=p) for p in (first, future)])
+
+    def download(*, repo_id, filename, revision, **kwargs):
+        requested.append((repo_id, revision, filename))
+        return receipt.parent / filename
+
+    monkeypatch.delenv("PWB_WORLD_MODEL_DIR", raising=False)
+    monkeypatch.setattr(huggingface_hub, "HfApi", lambda **kwargs: SimpleNamespace(dataset_info=dataset_info))
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
+    model = WorldModel(revision={"WorldModel-Edges": revision}, token="example")
+    assert model.edge_families() == ["WorldModel-Edges-SupplyChain"]
+    result = model.get_graph("2020-12-01", families=["SupplyChain"], columns=["resolution"])
+    assert result[["src", "dst", "resolution"]].values.tolist() == [["A", "B", "parent"]]
+    repo = "paperswithbacktest/WorldModel-Edges"
+    assert requested == [(repo, revision, path) for path in ("info", "manifest.json", first)]
+
+    past = WorldModel(revision={"WorldModel-Edges": revision, "WorldModel-Edges-SupplyChain": "b" * 40}, token="example")
+    legacy = write_table(tmp_path / "legacy", rows, schema)
+    monkeypatch.setattr(past.source, "files", WorldModel(tables={"WorldModel-Edges-SupplyChain": legacy}).source.files)
+    assert_frame_equal(result, past.get_graph("2020-12-01", families=["SupplyChain"], columns=["resolution"]))
+    assert len(requested) == 3
