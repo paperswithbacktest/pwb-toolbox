@@ -2884,6 +2884,8 @@ def get_pricing(
     keep_single_level=False,  # backward-compat flag
     pit_cut=True,
     nominal=False,
+    security_master=False,
+    security_master_as_of=None,
 ):
     """
     Fetch OHLC pricing for the requested symbols.
@@ -2920,6 +2922,18 @@ def get_pricing(
         the names read from ``Stocks-Daily-Price`` only; for the others
         (ETFs, indices, crypto...) the column is absent from the panel.
         ``False`` (default): the panel is the one of the releases before it.
+    security_master : bool
+        Resolve each stock ticker through ``Stocks-Daily-SecurityMaster``
+        (:mod:`pwb.datasets.security_master_prices`): on each date, the bars of
+        the company that traded under the ticker then, read from that
+        company's series, under the requested ticker. ``EQR`` in 2005 reads
+        the series now filed under ``VMRK``; ``VMRK`` in 2005 has no bar; an
+        old-ticker copy the price files still carry (``duplicate_of``) is
+        replaced by the series it repeats. Tickers the SecurityMaster does not
+        list are routed as usual. ``False`` (default): unchanged behaviour.
+    security_master_as_of : date-like, optional
+        Knowledge cutoff of the identity read (who owned a ticker when).
+        Defaults to ``end_date``.
 
     Returns
     -------
@@ -2939,6 +2953,15 @@ def get_pricing(
         # caller's list in place: a strategy that kept ``SYMS = ["sp500"]`` and
         # called twice lost the pseudo-symbol on the second call.
         symbol_list, pit_top_n, pit_added, explicit = _resolve_universe(symbol_list)
+
+    resolved_pieces = {}
+    if security_master:
+        from . import security_master_prices
+
+        resolved_pieces = security_master_prices.plan(
+            symbol_list, start_date, end_date,
+            security_master_as_of if security_master_as_of is not None else end_date)
+        symbol_list = [sym for sym in symbol_list if sym not in resolved_pieces]
 
     fields = [f.lower() for f in fields]
     bad = [f for f in fields if f not in ALLOWED_FIELDS]
@@ -3039,6 +3062,12 @@ def get_pricing(
             print(f"Warning: No dataset found for symbol '{sym}'")
             unmapped.append(sym)
 
+    if resolved_pieces:
+        from . import security_master_prices
+
+        # The map is a map of Stocks-Daily-Price: its series go there directly.
+        grouped[STOCKS_DAILY_DATASET].extend(security_master_prices.series_needed(resolved_pieces))
+
     loaded = {}
     pruned = []
     reused_names = {name for names in reused.values() for name in names}
@@ -3078,6 +3107,10 @@ def get_pricing(
         # by the caller next to "sp500" stays on every date.
         df = apply_pit_membership(df, *pit_top_n, only=pit_added - explicit)
 
+    if df.empty and resolved_pieces:
+        # Every name resolved to dates with no company behind the ticker:
+        # an empty panel, not the KeyError an empty concat would give.
+        df = pd.DataFrame(columns=["date", "symbol", *fields])
     df["date"] = pd.to_datetime(df["date"])
     if pit_top_n is not None and not pit_cut and not df.empty:
         # Uncut, the panel still starts with the table: before its first
@@ -3091,6 +3124,12 @@ def get_pricing(
     df.set_index("date", inplace=True)
     df.sort_index(inplace=True)
     df = df.loc[start_date:end_date]
+    if resolved_pieces:
+        from . import security_master_prices
+
+        df = security_master_prices.apply(df, resolved_pieces, keep=set(symbol_list))
+        for requested in resolved_pieces:
+            routes[requested] = STOCKS_DAILY_DATASET
 
     # ------------------------------------------------------------- reshape
     if nominal:
