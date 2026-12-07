@@ -420,7 +420,17 @@ class WorldModel:
         families = self.edge_families() if families is None else families
         families = [f if f.startswith(EDGES_PREFIX) else EDGES_PREFIX + f for f in families]
         expression = None if stored is None else pc.field("relation").isin(stored)
+        technology = None
+        if not extra_columns and (stored is None or "tech_similar" in stored):
+            from ._technology_recipe import FAMILY, read_technology
+
+            if FAMILY in families:
+                technology = read_technology(self.source, cutoff)
+                if technology is not None:
+                    families = [family for family in families if family != FAMILY]
         parts = [self._read(family, cutoff, expression, extra_columns=extra_columns) for family in families]
+        if technology is not None:
+            parts.append(_pit.typed(technology))
         derived_issuer = None
         stored_issuer = any(part["relation"].eq("issuer_of").any() for part in parts)
         if derive_issuer and not stored_issuer:
@@ -431,7 +441,7 @@ class WorldModel:
                 pass
             else:
                 derived_issuer = issuer_edges(master, cutoff)
-        if not families and derived_issuer is None:
+        if not families and derived_issuer is None and technology is None:
             raise WorldModelNotAvailable(
                 f"no {EDGES_PREFIX}<Family> dataset is published yet in "
                 f"{self.source.describe()}: the graph has no edges to return"
