@@ -6,7 +6,7 @@ import pandas as pd
 
 from . import _pit
 
-SECURITY_MASTER = "WorldModel-SecurityMaster"
+SECURITY_MASTER = "Stocks-Daily-SecurityMaster"
 ISSUER_METHOD = "reference:v0.2"
 CLASS_COLUMNS = [
     "entity_id", "security_entity_id", "share_class_figi", "valid_from", "valid_to", "known_at",

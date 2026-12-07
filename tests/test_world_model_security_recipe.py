@@ -7,11 +7,12 @@ import pyarrow.parquet as pq
 import pytest
 
 from pwb.world_model import WorldModelNotAvailable, WorldModelUnpublished, security_master
+from pwb.world_model._security_recipe import SECURITY_MASTER
 from pwb.world_model.reader import WorldModel
 
 
 def write_master(root):
-    table = root / "WorldModel-SecurityMaster"
+    table = root / "Stocks-Daily-SecurityMaster"
     edition = table / "20261206T222000Z"
     (edition / "data").mkdir(parents=True)
     (edition / "manifest.json").write_text('{"kind": "linked"}')
@@ -105,15 +106,15 @@ def test_mixed_relations_keep_stored_edges_and_derive_only_missing_issuer_links(
 
 def test_missing_security_master_and_broken_catalog_have_distinct_errors(tmp_path):
     model = WorldModel(local_dir=tmp_path)
-    with pytest.raises(WorldModelUnpublished, match="WorldModel-SecurityMaster"):
+    with pytest.raises(WorldModelUnpublished, match="Stocks-Daily-SecurityMaster"):
         model.security_master("2026-01-01")
     edition = write_master(tmp_path)
     manifest = edition / "manifest.json"
     manifest.write_text("{ broken")
-    with pytest.raises(WorldModelNotAvailable, match="WorldModel-SecurityMaster.*unreadable"):
+    with pytest.raises(WorldModelNotAvailable, match="Stocks-Daily-SecurityMaster.*unreadable"):
         model.get_graph("2026-01-01", relations="issuer_of")
     manifest.write_text('{"current":"v1","generations":[{"vintage":"v1","files":["data/missing.parquet"]}]}')
-    with pytest.raises(WorldModelNotAvailable, match="WorldModel-SecurityMaster.*missing"):
+    with pytest.raises(WorldModelNotAvailable, match="Stocks-Daily-SecurityMaster.*missing"):
         model.security_master("2026-01-01")
 
 
@@ -145,3 +146,8 @@ def test_hub_downloads_only_the_requested_security_partition(monkeypatch):
     ])
     assert source.files(SECURITY_MASTER, max_year=2023, subdirectory="data") == ["data/train-2023.parquet"]
     assert calls == ["data/train-2023.parquet"]
+
+
+def test_security_master_reads_the_catalogue_dataset():
+    # Name confirmed by Édouard on 7 Dec 2026 (data-api #283): public gated catalogue dataset.
+    assert SECURITY_MASTER == "Stocks-Daily-SecurityMaster"
