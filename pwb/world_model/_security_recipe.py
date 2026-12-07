@@ -6,7 +6,7 @@ import pandas as pd
 
 from . import _pit
 
-SECURITY_MASTER = "WorldModel-SecurityMaster"
+SECURITY_MASTER = "Stocks-Daily-SecurityMaster"
 ISSUER_METHOD = "reference:v0.2"
 # v2 (data-api #283, 8 Dec 2026): known_at is the earliest public proof of each
 # fact; a closed interval is also published open until its end was public.

@@ -36,6 +36,41 @@ class WorldModelUnpublished(WorldModelNotAvailable):
     """The requested World Model table is absent from the source."""
 
 
+class WorldModelAccessNotGranted(WorldModelNotAvailable):
+    """The table is a public gated dataset and this token's access request is not approved yet."""
+
+
+def _http_status(exc):
+    failure = exc.__cause__ or exc
+    return failure, getattr(getattr(failure, "response", None), "status_code", None)
+
+
+def _is_gated(exc) -> bool:
+    """A refusal of a public gated repository: ``GatedRepoError``, else HTTP 403."""
+    failure, status = _http_status(exc)
+    try:
+        from huggingface_hub.errors import GatedRepoError
+    except ImportError:  # pragma: no cover - older huggingface_hub
+        GatedRepoError = ()
+    return (bool(GatedRepoError) and isinstance(failure, GatedRepoError)) or status == 403
+
+
+def _access_error(repo_id: str, what: str, exc) -> WorldModelNotAvailable:
+    """The error for a Hub read that failed: gated access pending, or a private/unreadable repository."""
+    if _is_gated(exc):
+        return WorldModelAccessNotGranted(
+            f"{repo_id}: access not granted yet. Request access on "
+            f"https://huggingface.co/datasets/{repo_id} (approval is tied to a Papers With Backtest "
+            "subscription), then read it with the HF_ACCESS_TOKEN of the approved account, "
+            f"or read a local build with local_dir= / {LOCAL_DIR_ENV}."
+        )
+    return WorldModelNotAvailable(
+        f"{repo_id}: {what} ({type(exc).__name__}). The repository is private or this token cannot "
+        "read it: check that it is published and that HF_ACCESS_TOKEN can read it, "
+        f"or read a local build with local_dir= / {LOCAL_DIR_ENV}."
+    )
+
+
 def shard_year(path: str):
     """Year in a shard's file name (``train-2013.parquet`` -> 2013), or ``None``."""
     found = _SHARD_YEAR.search(path.replace(os.sep, "/"))
@@ -207,18 +242,13 @@ class HubSource:
         except Exception as exc:  # noqa: BLE001 - one message for every cause
             from huggingface_hub.errors import RepositoryNotFoundError
 
-            failure = exc.__cause__ or exc
-            if (isinstance(failure, RepositoryNotFoundError) and
-                    getattr(getattr(failure, "response", None), "status_code", None) == 404):
+            failure, status = _http_status(exc)
+            if isinstance(failure, RepositoryNotFoundError) and status == 404:
                 raise WorldModelNotAvailable(
                     f"{repo_id} returned 404; the repository may be absent or private "
                     "and inaccessible to the supplied credentials."
                 ) from exc
-            raise WorldModelNotAvailable(
-                f"{repo_id} could not be read ({type(exc).__name__}). It is a private "
-                "dataset: check that it is published and that HF_ACCESS_TOKEN can read it, "
-                f"or read a local build with local_dir= / {LOCAL_DIR_ENV}."
-            ) from exc
+            raise _access_error(repo_id, "could not be read", exc) from exc
         selected = None
         if "manifest.json" in files:
             from huggingface_hub import hf_hub_download
@@ -228,6 +258,10 @@ class HubSource:
                     repo_id=repo_id, repo_type="dataset", filename="manifest.json", revision=sha, token=self.token,
                 )
             except Exception as exc:
+                # Listing a public gated repository works without approval: the
+                # refusal comes here, on the first file.
+                if _is_gated(exc):
+                    raise _access_error(repo_id, "", exc) from exc
                 raise WorldModelNotAvailable(f"{repo_id}@{sha[:8]}: could not read the catalog manifest") from exc
             selected = manifest_files(path, table)
             if selected is not None and selected - set(files):
@@ -246,13 +280,18 @@ class HubSource:
             shards = [name for name in shards if name.startswith(subdirectory + "/")]
             if not shards:
                 raise WorldModelNotAvailable(f"{table}@{sha[:8]}: no Parquet shards in {subdirectory!r}")
-        return [
-            hf_hub_download(
-                repo_id=f"{ORGANISATION}/{table}", repo_type="dataset",
-                filename=name, revision=sha, token=self.token,
-            )
-            for name in in_window(shards, max_year)
-        ]
+        try:
+            return [
+                hf_hub_download(
+                    repo_id=f"{ORGANISATION}/{table}", repo_type="dataset",
+                    filename=name, revision=sha, token=self.token,
+                )
+                for name in in_window(shards, max_year)
+            ]
+        except Exception as exc:
+            if _is_gated(exc):
+                raise _access_error(f"{ORGANISATION}/{table}", "", exc) from exc
+            raise
 
     def edge_families(self) -> list[str]:
         if isinstance(self.revision, dict):

@@ -159,6 +159,66 @@ def test_hub_downloads_only_the_requested_security_partition(monkeypatch):
     assert calls == ["data/train-2023.parquet"]
 
 
+def test_security_master_reads_the_catalogue_dataset():
+    # Name confirmed by Édouard on 7 Dec 2026 (data-api #283): public gated catalogue dataset.
+    assert SECURITY_MASTER == "Stocks-Daily-SecurityMaster"
+
+
+def _hub_error(cls, status):
+    """A huggingface_hub HTTP error with a status, built without a live response."""
+    from types import SimpleNamespace
+
+    error = cls.__new__(cls)
+    Exception.__init__(error, f"HTTP {status}")
+    error.response = SimpleNamespace(status_code=status, headers={})
+    return error
+
+
+def _gated_master(monkeypatch, *, snapshot_error=None, download_error=None):
+    from pwb.world_model._source import HubSource
+
+    files = ["manifest.json", "data/train-2026.parquet"]
+    monkeypatch.setattr("pwb.datasets._hub_snapshot",
+                        lambda repo_id, token: (_ for _ in ()).throw(snapshot_error) if snapshot_error
+                        else ("abc12345", files))
+
+    def download(**kwargs):
+        raise download_error
+
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", download)
+    return HubSource(token=None).files(SECURITY_MASTER)
+
+
+def test_gated_repository_asks_for_an_access_request(monkeypatch):
+    from huggingface_hub.errors import GatedRepoError
+
+    from pwb.world_model import WorldModelAccessNotGranted
+
+    # Listing a public gated repository succeeds; the refusal comes with the first file.
+    with pytest.raises(WorldModelAccessNotGranted,
+                       match=r"access not granted yet\. Request access on "
+                             r"https://huggingface\.co/datasets/paperswithbacktest/Stocks-Daily-SecurityMaster"):
+        _gated_master(monkeypatch, download_error=_hub_error(GatedRepoError, 401))
+    # A bare 403 from the Hub is the same refusal, even without the typed error.
+    from huggingface_hub.errors import HfHubHTTPError
+
+    with pytest.raises(WorldModelAccessNotGranted):
+        _gated_master(monkeypatch, snapshot_error=_hub_error(HfHubHTTPError, 403))
+
+
+def test_private_repository_is_not_reported_as_an_access_request(monkeypatch):
+    from huggingface_hub.errors import HfHubHTTPError
+
+    from pwb.world_model import WorldModelAccessNotGranted
+
+    with pytest.raises(WorldModelNotAvailable, match="private or this token cannot read it") as raised:
+        _gated_master(monkeypatch, snapshot_error=_hub_error(HfHubHTTPError, 401))
+    assert not isinstance(raised.value, WorldModelAccessNotGranted)
+    with pytest.raises(WorldModelNotAvailable, match="could not read the catalog manifest") as raised:
+        _gated_master(monkeypatch, download_error=_hub_error(HfHubHTTPError, 500))
+    assert not isinstance(raised.value, WorldModelAccessNotGranted)
+
+
 @pytest.mark.parametrize("partition", ["data", "price-series"])
 def test_security_master_rejects_an_old_shard_in_a_mixed_generation(tmp_path, partition):
     edition = write_master(tmp_path)
