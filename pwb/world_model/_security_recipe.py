@@ -45,6 +45,12 @@ def issuer_edges(master: pd.DataFrame, cutoff: pd.Timestamp) -> pd.DataFrame:
                 raise ValueError(f"Different share-class FIGIs for {security!r}")
             figi, = figis
             issuer, = issuers
+            previous = edges[-1] if edges else None
+            if (previous is not None and (previous["src"], previous["dst"]) == (issuer, security)
+                    and previous["valid_to"] == start):
+                previous["valid_to"] = end
+                previous["known_at"] = max(previous["known_at"], known_at)
+                continue
             edges.append({
                 "src": issuer, "dst": security, "relation": "issuer_of", "weight": 1.0, "sign": None,
                 "valid_from": start, "valid_to": end, "known_at": known_at, "source": SECURITY_MASTER,

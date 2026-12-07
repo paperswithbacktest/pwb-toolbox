@@ -32,6 +32,10 @@ class WorldModelNotAvailable(LookupError):
     """A World Model table is not published, not reachable, or not readable with this token."""
 
 
+class WorldModelUnpublished(WorldModelNotAvailable):
+    """The requested World Model table is absent from the source."""
+
+
 def shard_year(path: str):
     """Year in a shard's file name (``train-2013.parquet`` -> 2013), or ``None``."""
     found = _SHARD_YEAR.search(path.replace(os.sep, "/"))
@@ -116,10 +120,12 @@ class LocalSource:
         if table in self.tables:
             return self.tables[table]
         if self.root is None:
-            raise WorldModelNotAvailable(f"{table}: no local directory given for it")
+            raise WorldModelUnpublished(f"{table}: no local directory given for it")
         directory = os.path.join(self.root, table)
+        if not os.path.exists(directory):
+            raise WorldModelUnpublished(f"{table}: not found in {self.root}")
         if not os.path.isdir(directory):
-            raise WorldModelNotAvailable(f"{table}: not found in {self.root}")
+            raise WorldModelNotAvailable(f"{table}: unreadable table directory {directory}")
         if os.path.exists(os.path.join(directory, "manifest.json")):
             return directory
         generations = sorted(
@@ -128,7 +134,7 @@ class LocalSource:
         )
         return os.path.join(directory, generations[-1]) if generations else directory
 
-    def files(self, table: str, max_year=None) -> list[str]:
+    def files(self, table: str, max_year=None, *, subdirectory: str | None = None) -> list[str]:
         directory = self._directory(table)
         manifest = Path(directory) / "manifest.json"
         if manifest.is_file() and (selected := manifest_files(manifest, table)) is not None:
@@ -136,8 +142,14 @@ class LocalSource:
             paths = [root / name for name in sorted(selected)]
             if any(not p.resolve().is_relative_to(root) or not p.is_file() for p in paths):
                 raise WorldModelNotAvailable(f"{table}: current generation lists missing or invalid Parquet paths")
+            if subdirectory is not None:
+                paths = [p for p in paths if p.relative_to(root).parts[0] == subdirectory]
+            if not paths:
+                raise WorldModelNotAvailable(f"{table}: no Parquet shards in {subdirectory!r}")
             return in_window([str(p) for p in paths], max_year)
         paths = []
+        if subdirectory is not None:
+            directory = os.path.join(directory, subdirectory)
         for dirpath, _dirs, names in os.walk(directory):
             paths.extend(os.path.join(dirpath, n) for n in names if n.endswith(".parquet"))
         if not paths:
@@ -193,6 +205,12 @@ class HubSource:
                 sha, files = info.sha, sorted(s.rfilename for s in info.siblings)
                 _prepared.note_revision("hub", repo_id, sha)
         except Exception as exc:  # noqa: BLE001 - one message for every cause
+            from huggingface_hub.errors import RepositoryNotFoundError
+
+            failure = exc.__cause__ or exc
+            if (isinstance(failure, RepositoryNotFoundError) and
+                    getattr(getattr(failure, "response", None), "status_code", None) == 404):
+                raise WorldModelUnpublished(f"{table}: no published repository at the selected revision") from exc
             raise WorldModelNotAvailable(
                 f"{repo_id} could not be read ({type(exc).__name__}). It is a private "
                 "dataset: check that it is published and that HF_ACCESS_TOKEN can read it, "
@@ -217,10 +235,14 @@ class HubSource:
         self._snapshots[table] = (sha, shards)
         return self._snapshots[table]
 
-    def files(self, table: str, max_year=None) -> list[str]:
+    def files(self, table: str, max_year=None, *, subdirectory: str | None = None) -> list[str]:
         from huggingface_hub import hf_hub_download
 
         sha, shards = self.snapshot(table)
+        if subdirectory is not None:
+            shards = [name for name in shards if name.startswith(subdirectory + "/")]
+            if not shards:
+                raise WorldModelNotAvailable(f"{table}@{sha[:8]}: no Parquet shards in {subdirectory!r}")
         return [
             hf_hub_download(
                 repo_id=f"{ORGANISATION}/{table}", repo_type="dataset",

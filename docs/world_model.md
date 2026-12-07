@@ -102,17 +102,29 @@ Returns the edges (`src`, `dst`, `relation`, `weight`, `sign`, `valid_from`,
 edges = wm.get_graph("2026-01-01", relations="io_flow", period="latest_known")
 ```
 
-An explicit `relations="issuer_of"` request derives company-to-share-class
-edges from the linked SecurityMaster snapshot, when that snapshot is
-available. The class identifier remains stable through ticker changes.
-The recipe uses only class evidence available at `as_of` and omits disputed
-overlaps. A ticker with no evidenced share-class identifier can still be in
-SecurityMaster. Pin the snapshot when reproducing a historical query. A local
-read uses its selected generation, whose history can be incomplete.
+An explicit `relations="issuer_of"` request keeps the published issuer edges
+when they are known at `as_of`. This preserves existing historical queries
+until the linked recipe passes the parity gate. Where no stored issuer edge
+is known, the reader can derive company-to-share-class edges from the linked
+SecurityMaster. An explicit `families=` always selects stored edges.
 
-Without a linked snapshot, an `issuer_of` request can still use stored
-edges. An explicit `families=` always uses stored edges. If neither source
-is available, `get_graph` raises `WorldModelNotAvailable`.
+The recipe merges adjacent intervals for the same issuer and share class
+across a ticker change. Disputed intervals remain gaps. Each result carries
+the latest publication of its supporting evidence, including evidence for
+its endpoints. A pinned snapshot can only replay the history retained in
+that generation; pin an earlier generation when replaying a superseded
+open assignment.
+
+```python
+securities = wm.security_master("2026-01-01")
+price_map = wm.security_master("2026-01-01", price_series=True)
+```
+
+These reads return dated identity rows and price aliases, respectively, with
+their half-open intervals. Use a preferred successor only when its price is
+present on the trading session. An unpublished table raises
+`WorldModelUnpublished`. An unreadable manifest or Parquet raises
+`WorldModelNotAvailable` and identifies the table.
 
 ## Pinning and local builds
 

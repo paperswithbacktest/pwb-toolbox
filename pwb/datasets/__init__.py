@@ -1074,6 +1074,7 @@ def _hub_snapshot(repo_id: str, hf_token: str):
         _prepared.note_revision("hub", repo_id, snapshot[0])
         return snapshot
     offline = os.getenv("PWB_HF_OFFLINE", "0") != "0" or os.getenv("HF_HUB_OFFLINE", "0") not in ("", "0")
+    failure = None
     if not offline:
         try:
             info = HfApi(token=hf_token).dataset_info(repo_id, files_metadata=False)
@@ -1082,6 +1083,7 @@ def _hub_snapshot(repo_id: str, hf_token: str):
             _prepared.note_revision("hub", repo_id, snapshot[0])
             return snapshot
         except Exception as exc:  # noqa: BLE001 - the local copy is the fallback
+            failure = exc
             print(f"[datasets] Hub unreachable for {repo_id} ({type(exc).__name__}); using the local snapshot")
     snapshot = _local_snapshot(repo_id)
     _HUB_LOCAL_FALLBACK.add(repo_id)
@@ -1089,7 +1091,7 @@ def _hub_snapshot(repo_id: str, hf_token: str):
         raise RuntimeError(
             f"No local snapshot of {repo_id} in {HF_HUB_CACHE} and the Hub was not consulted "
             f"(offline={offline})."
-        )
+        ) from failure
     _HUB_SNAPSHOTS[repo_id] = snapshot
     _prepared.note_revision("hub", repo_id, snapshot[0])
     return snapshot
