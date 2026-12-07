@@ -8,6 +8,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from pwb.world_model import WorldModelNotAvailable, WorldModelUnpublished, security_master
+from pwb.world_model._security_recipe import SECURITY_MASTER
 from pwb.world_model.reader import WorldModel
 
 BOUNDARY_FORMAT = {b"pwb.security_master.known_at": b"max_boundary_evidence_v1"}
@@ -21,7 +22,7 @@ def write_shard(rows, path, *, certified=True):
 
 
 def write_master(root):
-    table = root / "WorldModel-SecurityMaster"
+    table = root / SECURITY_MASTER
     edition = table / "20261206T222000Z"
     (edition / "data").mkdir(parents=True)
     (edition / "manifest.json").write_text('{"kind": "linked"}')
@@ -115,15 +116,15 @@ def test_mixed_relations_keep_stored_edges_and_derive_only_missing_issuer_links(
 
 def test_missing_security_master_and_broken_catalog_have_distinct_errors(tmp_path):
     model = WorldModel(local_dir=tmp_path)
-    with pytest.raises(WorldModelUnpublished, match="WorldModel-SecurityMaster"):
+    with pytest.raises(WorldModelUnpublished, match=SECURITY_MASTER):
         model.security_master("2026-01-01")
     edition = write_master(tmp_path)
     manifest = edition / "manifest.json"
     manifest.write_text("{ broken")
-    with pytest.raises(WorldModelNotAvailable, match="WorldModel-SecurityMaster.*unreadable"):
+    with pytest.raises(WorldModelNotAvailable, match=f"{SECURITY_MASTER}.*unreadable"):
         model.get_graph("2026-01-01", relations="issuer_of")
     manifest.write_text('{"current":"v1","generations":[{"vintage":"v1","files":["data/missing.parquet"]}]}')
-    with pytest.raises(WorldModelNotAvailable, match="WorldModel-SecurityMaster.*missing"):
+    with pytest.raises(WorldModelNotAvailable, match=f"{SECURITY_MASTER}.*missing"):
         model.security_master("2026-01-01")
 
 
@@ -183,7 +184,7 @@ def test_reused_ticker_is_never_projected_before_the_reassignment_is_known(tmp_p
 
     before = "2025-06-03T15:59:59Z"
     after = "2025-06-03T16:00:00Z"
-    archived = WorldModel(tables={"WorldModel-SecurityMaster": previous})
+    archived = WorldModel(tables={SECURITY_MASTER: previous})
     current = WorldModel(local_dir=tmp_path)
     stale_link = archived.get_graph(before, "issuer_of", date="2025-04-02")
     assert stale_link[["src", "dst"]].values.tolist() == [["company", "class-a"]]
@@ -216,7 +217,7 @@ def test_hub_private_404_does_not_read_on_without_security_master(monkeypatch, t
     hub = HubSource(token="fixture-token")
 
     def files(table, *args, **kwargs):
-        if table == "WorldModel-SecurityMaster":
+        if table == SECURITY_MASTER:
             return hub.files(table, *args, **kwargs)
         return local_files(table, *args, **kwargs)
 
