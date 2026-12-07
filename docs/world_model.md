@@ -126,10 +126,14 @@ present on the trading session. An unpublished table raises
 `WorldModelUnpublished`. An unreadable manifest or Parquet raises
 `WorldModelNotAvailable` and identifies the table.
 
-Each selected SecurityMaster shard must declare the dated boundary format
-`pwb.security_master.known_at=max_boundary_evidence_v1` in its Parquet
-metadata. Use a generation built with that format for both identity and
-price-series reads. A Hub 404 may indicate a private dataset that the
+Each selected SecurityMaster shard must declare the dated format
+`pwb.security_master.known_at=dated_evidence_versions_v2` in its Parquet
+metadata (data-api #283). In that format `known_at` is the earliest public
+proof of a row (filing, effective date or session; `known_at_basis` says
+which), and a closed interval is also published open until its end was
+public. Both reads apply the reading rule: rows known at `as_of`, then per
+(`entity_id`, `ticker`, `valid_from`) — or (`series_symbol`, `entity_id`,
+`valid_from`) for the price-series map — the latest version. A Hub 404 may indicate a private dataset that the
 credentials cannot read. The reader raises `WorldModelNotAvailable` and
 reports the access or availability failure.
 

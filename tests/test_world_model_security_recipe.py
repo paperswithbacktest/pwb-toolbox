@@ -3,6 +3,7 @@
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
 
+import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -11,7 +12,7 @@ from pwb.world_model import WorldModelNotAvailable, WorldModelUnpublished, secur
 from pwb.world_model._security_recipe import SECURITY_MASTER
 from pwb.world_model.reader import WorldModel
 
-BOUNDARY_FORMAT = {b"pwb.security_master.known_at": b"max_boundary_evidence_v1"}
+BOUNDARY_FORMAT = {b"pwb.security_master.known_at": b"dated_evidence_versions_v2"}
 
 
 def write_shard(rows, path, *, certified=True):
@@ -225,3 +226,22 @@ def test_hub_private_404_does_not_read_on_without_security_master(monkeypatch, t
     with pytest.raises(WorldModelNotAvailable, match="404.*private") as raised:
         model.get_graph("2026-01-01", ["issuer_of", "customer_of"])
     assert not isinstance(raised.value, WorldModelUnpublished)
+
+
+def test_an_interval_reads_open_until_its_end_was_public(tmp_path):
+    # v2 generations publish a closed interval twice: open from its start's
+    # proof, closed from its end's. The reader keeps the latest version known.
+    edition = tmp_path / SECURITY_MASTER / "20261208T000000Z"
+    (edition / "data").mkdir(parents=True)
+    (edition / "manifest.json").write_text('{"kind": "linked"}')
+    utc = lambda text: datetime.fromisoformat(text).replace(tzinfo=timezone.utc)  # noqa: E731
+    base = {"entity_id": "issuer", "security_entity_id": "class", "share_class_figi": "FIGI", "ticker": "EQR",
+            "cik": "0000906107", "composite_figi": "COMPOSITE", "cusip": None, "valid_from": date(2017, 5, 4)}
+    write_shard([dict(base, valid_to=None, known_at=utc("2017-05-04T20:21:59")),
+                 dict(base, valid_to=date(2026, 8, 18), known_at=utc("2026-08-18T00:00:00"))],
+                edition / "data" / "train.parquet")
+    before = security_master("2020-01-02", local_dir=tmp_path)
+    assert len(before) == 1 and pd.isna(before.iloc[0]["valid_to"])
+    after = security_master("2026-09-01", local_dir=tmp_path)
+    assert len(after) == 1 and str(pd.Timestamp(after.iloc[0]["valid_to"]).date()) == "2026-08-18"
+    assert security_master("2017-05-03", local_dir=tmp_path).empty

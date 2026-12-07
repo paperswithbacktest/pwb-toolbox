@@ -13,7 +13,10 @@ import pyarrow.dataset as ds
 import pyarrow.parquet as pq
 
 from . import _pit
-from ._security_recipe import BOUNDARY_SCHEMA_METADATA, CLASS_COLUMNS, SECURITY_MASTER, issuer_edges
+from ._security_recipe import (
+    BOUNDARY_SCHEMA_METADATA, CLASS_COLUMNS, IDENTITY_VERSION_KEY, SECURITY_MASTER, SERIES_VERSION_KEY, issuer_edges,
+    latest_versions,
+)
 from ._source import (
     EDGES_PREFIX,
     ENTITIES,
@@ -56,7 +59,7 @@ ENTITY_COLUMNS = [
 LATEST_KNOWN = "latest_known"
 PERIODS = (None, LATEST_KNOWN)
 DETAIL_COLUMNS = ["cik", "name", "source", "confidence", "valid_from", "valid_to", "known_at"]
-SECURITY_COLUMNS = CLASS_COLUMNS + ["ticker", "cik", "composite_figi", "cusip"]
+SECURITY_COLUMNS = CLASS_COLUMNS + ["cik", "composite_figi", "cusip"]
 PRICE_SERIES_COLUMNS = [
     "series_symbol", "preferred_series_symbol", "entity_id", "composite_figi",
     "valid_from", "valid_to", "known_at", "requires_successor_observation",
@@ -345,8 +348,9 @@ class WorldModel:
         """
         cutoff, _ = _pit.as_of_point(as_of)
         if price_series:
-            return self._read_security_master(cutoff, "price-series", PRICE_SERIES_COLUMNS)
-        return self._read_security_master(cutoff, "data", SECURITY_COLUMNS)
+            return latest_versions(self._read_security_master(cutoff, "price-series", PRICE_SERIES_COLUMNS),
+                                   SERIES_VERSION_KEY)
+        return latest_versions(self._read_security_master(cutoff, "data", SECURITY_COLUMNS), IDENTITY_VERSION_KEY)
 
     def edge_families(self) -> list[str]:
         """Names of the ``WorldModel-Edges-<Family>`` datasets this source holds."""
@@ -421,7 +425,8 @@ class WorldModel:
         stored_issuer = any(part["relation"].eq("issuer_of").any() for part in parts)
         if derive_issuer and not stored_issuer:
             try:
-                master = self._read_security_master(cutoff, "data", CLASS_COLUMNS)
+                master = latest_versions(self._read_security_master(cutoff, "data", CLASS_COLUMNS),
+                                         IDENTITY_VERSION_KEY)
             except WorldModelUnpublished:
                 pass
             else:
