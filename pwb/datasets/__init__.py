@@ -2396,12 +2396,12 @@ ALLOWED_FIELDS = {"open", "high", "low", "close", "volume", *NOMINAL_COLUMNS.val
 # it in several, first match wins. ``Universe-Daily-Price`` carries one row per
 # (symbol, repo_id) and no preference, and until 2026-10-18 the reader took the
 # last row -- which is ``Stocks-Daily-Price`` by alphabetical accident. That was
-# harmless while the stock feed held stocks only. Since the Massive merge of
+# harmless while the stock feed held stocks only. Since the vendor merge of
 # 2026-10-11 it also holds every US-listed ETF and the 2024-25 crypto ETFs, so
 # the index regenerated on 2026-10-17 sent 6 229 bare tickers to the stock feed:
 # 5 155 ETFs, 1 058 crypto. Measured on the published strategies: 816 of them
 # name a bare ETF ticker -- SPY 484, TLT 128, IEF 123, GLD 105, IWM 104, QQQ 92 --
-# and for each the series now started on 2003-09-10 (the first Massive session)
+# and for each the series now started on 2003-09-10 (the first vendor session)
 # instead of 1993 for SPY, 1999 for QQQ, 2002 for TLT, and ``__extend_etfs``'
 # proxies (SPY <- SPX, GLD <- GC1 ...) no longer applied, since they act on the
 # ETF feed alone.
