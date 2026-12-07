@@ -3137,6 +3137,12 @@ def get_pricing(
         for field in nominal_fields.intersection(fields):
             if field not in df.columns:
                 df[field] = np.nan
+    for field in fields:
+        # A dataset without the field (``volume`` on a forex-only or an
+        # index-only panel): NaN, dropped by the pivot below like any all-NaN
+        # column, instead of a KeyError.
+        if field not in df.columns:
+            df[field] = np.nan
     prices = df.pivot_table(values=fields, index=df.index, columns="symbol")
     prices = prices.swaplevel(axis=1).sort_index(axis=1)
 
