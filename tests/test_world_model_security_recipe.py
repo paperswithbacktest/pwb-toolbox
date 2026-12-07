@@ -1,6 +1,7 @@
 """Public-reader regression tests for the linked SecurityMaster projection."""
 
 from datetime import date, datetime, timezone
+from types import SimpleNamespace
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -194,22 +195,25 @@ def test_reused_ticker_is_never_projected_before_the_reassignment_is_known(tmp_p
 
 
 def test_hub_private_404_does_not_read_on_without_security_master(monkeypatch, tmp_path):
-    import httpx
     from huggingface_hub.errors import RepositoryNotFoundError
     from pwb.world_model._source import HubSource
 
+    class PrivateRepositoryHidden(RepositoryNotFoundError):
+        def __init__(self):
+            Exception.__init__(self, "repository unavailable")
+            self.response = SimpleNamespace(status_code=404)
+
     def hidden(*args, **kwargs):
-        response = httpx.Response(404, request=httpx.Request("GET", "https://huggingface.co"))
         try:
-            raise RepositoryNotFoundError("repository unavailable", response=response)
-        except RepositoryNotFoundError as error:
-            raise RuntimeError("snapshot failed") from error
+            raise PrivateRepositoryHidden()
+        except RepositoryNotFoundError as cause:
+            raise RuntimeError("snapshot failed") from cause
 
     stored_edge(tmp_path, "SupplyChain", "customer_of", "customer")
     model = WorldModel(local_dir=tmp_path)
     monkeypatch.setattr("pwb.datasets._hub_snapshot", hidden)
     local_files = model.source.files
-    hub = HubSource()
+    hub = HubSource(token="fixture-token")
 
     def files(table, *args, **kwargs):
         if table == "WorldModel-SecurityMaster":
