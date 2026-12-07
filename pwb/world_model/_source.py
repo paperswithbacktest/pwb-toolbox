@@ -134,7 +134,7 @@ class LocalSource:
         )
         return os.path.join(directory, generations[-1]) if generations else directory
 
-    def files(self, table: str, max_year=None) -> list[str]:
+    def files(self, table: str, max_year=None, *, subdirectory: str | None = None) -> list[str]:
         directory = self._directory(table)
         manifest = Path(directory) / "manifest.json"
         if manifest.is_file() and (selected := manifest_files(manifest, table)) is not None:
@@ -142,8 +142,14 @@ class LocalSource:
             paths = [root / name for name in sorted(selected)]
             if any(not p.resolve().is_relative_to(root) or not p.is_file() for p in paths):
                 raise WorldModelNotAvailable(f"{table}: current generation lists missing or invalid Parquet paths")
+            if subdirectory is not None:
+                paths = [p for p in paths if p.relative_to(root).parts[0] == subdirectory]
+            if not paths:
+                raise WorldModelNotAvailable(f"{table}: no Parquet shards in {subdirectory!r}")
             return in_window([str(p) for p in paths], max_year)
         paths = []
+        if subdirectory is not None:
+            directory = os.path.join(directory, subdirectory)
         for dirpath, _dirs, names in os.walk(directory):
             paths.extend(os.path.join(dirpath, n) for n in names if n.endswith(".parquet"))
         if not paths:
@@ -229,10 +235,14 @@ class HubSource:
         self._snapshots[table] = (sha, shards)
         return self._snapshots[table]
 
-    def files(self, table: str, max_year=None) -> list[str]:
+    def files(self, table: str, max_year=None, *, subdirectory: str | None = None) -> list[str]:
         from huggingface_hub import hf_hub_download
 
         sha, shards = self.snapshot(table)
+        if subdirectory is not None:
+            shards = [name for name in shards if name.startswith(subdirectory + "/")]
+            if not shards:
+                raise WorldModelNotAvailable(f"{table}@{sha[:8]}: no Parquet shards in {subdirectory!r}")
         return [
             hf_hub_download(
                 repo_id=f"{ORGANISATION}/{table}", repo_type="dataset",

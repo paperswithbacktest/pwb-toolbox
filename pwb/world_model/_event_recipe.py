@@ -71,11 +71,11 @@ def _earnings_records(frame, cutoff):
                    source=EARNINGS, kind="earnings", scheme="ticker_us")
 
 
-def recipe(disclosures, text, earnings, cutoff, resolve_panel):
-    """Keep the observation time distinct from the timestamp of its identity link."""
+def recipe(disclosures, text, earnings, cutoff, resolve_panel, first_known):
+    """Date each edge by the observation, identity link and entity registration."""
     disclosures = list(_disclosure_records(disclosures, text, cutoff))
     earnings = list(_earnings_records(earnings, cutoff))
-    rows = []
+    linked = []
     for scheme, events in (("cik", disclosures), ("ticker_us", earnings)):
         if not events:
             continue
@@ -84,16 +84,24 @@ def recipe(disclosures, text, earnings, cutoff, resolve_panel):
         for event, destination in zip(events, resolved.itertuples(index=False)):
             if pd.isna(destination.entity_id) or pd.isna(destination.known_at):
                 continue
-            # The exclusive next-day bound is fixed by the event-date rule.
-            # Both endpoints are known once the event date and its identity are public.
-            known_at = max(event["observation"], destination.known_at)
-            if known_at > cutoff:
-                continue
-            evidence = event["evidence"]
-            rows.append(dict(src=_event_id(event["kind"], event["key"]), dst=destination.entity_id,
-                             relation="concerns", weight=1.0, sign=None, valid_from=event["date"],
-                             valid_to=event["date"] + pd.Timedelta(days=1), known_at=known_at,
-                             source=event["source"], source_doc=event["key"],
-                             confidence=destination.confidence, method=EVENT_RECIPE_METHOD,
-                             evidence=evidence if len(evidence) <= 300 else evidence[:299].rstrip() + "…"))
+            linked.append((event, destination))
+    if not linked:
+        return pd.DataFrame()
+    registered = first_known(sorted({dest.entity_id for _, dest in linked}))
+    rows = []
+    for event, destination in linked:
+        registration = registered.get(destination.entity_id)
+        if pd.isna(registration):
+            continue
+        # The exclusive next-day bound follows from the reported event date.
+        known_at = max(event["observation"], destination.known_at, registration)
+        if known_at > cutoff:
+            continue
+        evidence = event["evidence"]
+        rows.append(dict(src=_event_id(event["kind"], event["key"]), dst=destination.entity_id,
+                         relation="concerns", weight=1.0, sign=None, valid_from=event["date"],
+                         valid_to=event["date"] + pd.Timedelta(days=1), known_at=known_at,
+                         source=event["source"], source_doc=event["key"],
+                         confidence=destination.confidence, method=EVENT_RECIPE_METHOD,
+                         evidence=evidence if len(evidence) <= 300 else evidence[:299].rstrip() + "…"))
     return pd.DataFrame.from_records(rows)

@@ -10,7 +10,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from pyarrow import fs
 
-from ._source import HubSource, LocalSource, ORGANISATION, WorldModelNotAvailable, in_window, scan, shard_year
+from ._source import ENTITIES, HubSource, LocalSource, ORGANISATION, WorldModelNotAvailable, in_window, scan, shard_year
 
 EVENT_RECIPE_METHOD = "events:v2:filings-and-earnings-surprises"
 RECIPE_FAMILY = {"text_similar": "TextSimilarity", "concerns": "Events", "nav_corr": "Strategy"}
@@ -106,7 +106,12 @@ def read_recipe(model, relation, cutoff):
                                (*basic, "primary_category", "secondary_category", "tertiary_category"), "date")
         text = _dataset(_projected_paths(source, TEXT, cutoff), cutoff, basic, "date")
         earnings = _dataset(_projected_paths(source, EARNINGS, cutoff), cutoff, ("symbol", "datetime", "date_pub", "eps_surprise"), "datetime")
-        return recipe(disclosures, text, earnings, cutoff, model.resolve_panel)
+        def first_known(entity_ids):
+            rows = model._read(ENTITIES, cutoff, pc.field("entity_id").isin(entity_ids),
+                               columns=["entity_id", "known_at"])
+            return rows.assign(known_at=pd.to_datetime(rows["known_at"], utc=True)).groupby("entity_id")["known_at"].min()
+
+        return recipe(disclosures, text, earnings, cutoff, model.resolve_panel, first_known)
     if relation == "nav_corr":
         from ._nav_recipe import recipe
 

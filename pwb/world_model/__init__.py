@@ -18,7 +18,7 @@ See ``docs/world_model.md`` (``python -m pwb.docs world_model``).
 """
 
 from ._source import LOCAL_DIR_ENV, WorldModelNotAvailable, WorldModelUnpublished
-from .reader import RELATIONS, WorldModel, get_graph, resolve, resolve_panel
+from .reader import RELATIONS, WorldModel, get_graph, resolve, resolve_panel, security_master
 
 __all__ = [
     "LOCAL_DIR_ENV",
@@ -29,4 +29,5 @@ __all__ = [
     "get_graph",
     "resolve",
     "resolve_panel",
+    "security_master",
 ]

@@ -10,7 +10,8 @@ import pyarrow.parquet as pq
 import pytest
 import scipy.sparse as sp
 
-from pwb.world_model import WorldModel, WorldModelNotAvailable, _nav_recipe, _text_recipes
+from pwb.world_model import WorldModel, WorldModelNotAvailable, WorldModelUnpublished, _nav_recipe, _text_recipes
+from pwb.world_model._recipes import EVENT_RECIPE_METHOD
 
 from test_world_model import EDGES_SCHEMA, ENTITIES_SCHEMA, IDENTIFIERS_SCHEMA, edge, entity, ident, write_table
 
@@ -110,6 +111,47 @@ def test_events_exclude_earlier_snapshots_of_unannounced_earnings(tmp_path):
     assert set(selected["source_doc"]) == {"0000000010-20-000001", "AAA:2020-03-13"}
 
 
+@pytest.mark.parametrize("with_archive", [False, True])
+def test_explicit_events_reports_the_missing_source(tmp_path, with_archive):
+    filing = dict(symbol="AAA", cik="0000000010", date=date(2020, 3, 10),
+                  accession_number="0000000010-20-000001")
+    write_input(tmp_path, "Stocks-Daily-Disclosures8K", [dict(filing, primary_category="operations")])
+    write_input(tmp_path, "Stocks-Daily-Text8K", [filing])
+    if with_archive:
+        write_table(tmp_path / "WorldModel-Edges-Events", [
+            edge("OLD", "ISSUER", "concerns", "2020-03-10", "2020-03-11", "2020-03-10", method="events:v1"),
+        ], EDGES_SCHEMA)
+
+    wm = WorldModel(local_dir=tmp_path)
+    with pytest.raises(WorldModelUnpublished, match="Stocks-Weekly-EarningSurprise"):
+        wm.get_graph("2020-03-13", "concerns", method=EVENT_RECIPE_METHOD, period="latest_known")
+    if not with_archive:
+        with pytest.raises(WorldModelUnpublished, match="Stocks-Weekly-EarningSurprise"):
+            wm.get_graph("2020-03-13", "concerns", period="latest_known")
+
+
+def test_events_wait_for_first_entity_registration(tmp_path):
+    write_table(tmp_path / "WorldModel-Identifiers", [
+        ident("ISSUER", "0000000010", "2017-01-01", None, "2017-01-01", scheme="cik"),
+    ], IDENTIFIERS_SCHEMA)
+    write_table(tmp_path / "WorldModel-Entities", [
+        entity("ISSUER", "Old registration", "2017-01-01", None, "2020-03-12"),
+        entity("ISSUER", "New registration", "2017-01-01", None, "2020-03-13", vintage="v2"),
+    ], ENTITIES_SCHEMA)
+    filing = dict(symbol="AAA", cik="0000000010", date=date(2020, 3, 10),
+                  accession_number="0000000010-20-000001")
+    write_input(tmp_path, "Stocks-Daily-Disclosures8K", [dict(filing, primary_category="operations")])
+    write_input(tmp_path, "Stocks-Daily-Text8K", [filing])
+    write_input(tmp_path, "Stocks-Weekly-EarningSurprise", [
+        dict(symbol="BBB", datetime=pd.Timestamp("2020-03-25"), date_pub=date(2020, 3, 25), eps_surprise=0.15),
+    ])
+
+    wm = WorldModel(local_dir=tmp_path)
+    assert wm.get_graph("2020-03-12T11:59:59Z", "concerns", period="latest_known").empty
+    result = wm.get_graph("2020-03-14", "concerns", period="latest_known")
+    assert result["dst"].tolist() == ["ISSUER"]
+    assert result["known_at"].tolist() == [pd.Timestamp("2020-03-12T12:00:00Z")]
+
 
 def test_nav_uses_tagged_snapshot_and_returns_window_correlations(tmp_path):
     rng = np.random.default_rng(42)
@@ -129,6 +171,10 @@ def test_nav_uses_tagged_snapshot_and_returns_window_correlations(tmp_path):
     (directory / "publication.json").write_text(json.dumps({
         "tag": "2020-12-31", "published_at": "2021-01-05T16:30:00Z",
     }))
+    write_table(tmp_path / "WorldModel-Edges-Strategy", [
+        edge("A", "B", "shares_signal", "2020-12-01", None, "2020-12-01"),
+        edge("C", "D", "nav_corr", "2020-12-01", None, "2021-01-06"),
+    ], EDGES_SCHEMA)
 
     wm = WorldModel(local_dir=tmp_path)
     before = wm.get_graph("2021-01-05T16:29:59Z", "nav_corr", period="latest_known")
@@ -139,6 +185,8 @@ def test_nav_uses_tagged_snapshot_and_returns_window_correlations(tmp_path):
     assert result["source_doc"].str.endswith("@2020-12-31").all()
     assert result["weight"].between(-1, 1).all()
     assert (result["weight"] < -0.5).any()
+    stored = wm.get_graph("2021-01-06", "nav_corr", period="latest_known")
+    assert stored[["src", "dst"]].values.tolist() == [["C", "D"]]
     short = _nav_recipe._strategy_entity("short", "2020-12-31")
     assert short not in set(result["src"]) | set(result["dst"])
 

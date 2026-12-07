@@ -54,6 +54,11 @@ known. Those bars are now NaN; holes after the first bar are still forward-fille
   and `diversifying_in_public_real_estate_the_ex_post_performance` goes flat (an expanding
   window started at the panel's first bar). Both are fixed in the strategy with `is_listed(d)`.
 
+**World Model: dated security reference.** `security_master(as_of)` reads
+identity intervals and the optional price-series map. `issuer_of` retains
+published edges until parity, preserves share-class continuity across ticker
+changes, and reports unreadable SecurityMaster sources.
+
 **World Model: explicit extra edge fields (#113).** `get_graph(as_of, relations,
 columns=[...])` adds stored edge fields to the default projection (WM3 reads the
 counterparties' `resolution` this way). Without `columns` the projection is unchanged. A shard
