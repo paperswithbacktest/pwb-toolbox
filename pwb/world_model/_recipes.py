@@ -2,6 +2,7 @@
 
 from datetime import date
 import json
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -10,10 +11,18 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from pyarrow import fs
 
-from ._source import ENTITIES, HubSource, LocalSource, ORGANISATION, WorldModelNotAvailable, in_window, scan, shard_year
+from ._source import ENTITIES, HubSource, LocalSource, ORGANISATION, WorldModelNotAvailable, in_window, scan
 
 EVENT_RECIPE_METHOD = "events:v2:filings-and-earnings-surprises"
 RECIPE_FAMILY = {"text_similar": "TextSimilarity", "concerns": "Events", "nav_corr": "Strategy"}
+
+
+_RECIPE_SHARD_YEAR = re.compile(r"(?:^|/)[^/]*?(?<!\d)(\d{4})(?:-\d{2})?\.parquet$")
+
+
+def shard_year(path):
+    match = _RECIPE_SHARD_YEAR.search(str(path).replace("\\", "/"))
+    return int(match.group(1)) if match else None
 
 
 def _projected_paths(source, name, cutoff):

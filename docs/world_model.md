@@ -102,7 +102,7 @@ Returns the edges (`src`, `dst`, `relation`, `weight`, `sign`, `valid_from`,
 edges = wm.get_graph("2026-01-01", relations="io_flow", period="latest_known")
 ```
 
-An explicit relation can be calculated from dated inputs:
+Use `recipes=True` to compute an explicitly requested relation from dated inputs:
 
 | Relation | Inputs and timing |
 | --- | --- |
@@ -111,8 +111,8 @@ An explicit relation can be calculated from dated inputs:
 | `nav_corr` | `Strategies-NAV`. Correlations of residual monthly returns over disjoint 36-month windows. A window is visible only after its last month has closed and the pinned NAV snapshot is public. |
 
 ```python
-events = wm.get_graph("2025-03-03", relations="concerns", period="latest_known")
-correlations = wm.get_graph("2026-01-01", relations="nav_corr", period="latest_known")
+events = wm.get_graph("2025-03-03", relations="concerns", period="latest_known", recipes=True)
+correlations = wm.get_graph("2026-01-01", relations="nav_corr", period="latest_known", recipes=True)
 ```
 
 Include the input dataset revisions in the pin for repeatable results. A
@@ -124,7 +124,7 @@ read only the required Parquet columns at the pinned revision.
 
 Published graph families remain the default until parity is established. An unreadable recipe input
 raises an error rather than falling back as if the source were unpublished.
-Use `families=[...]` to select an archived family. The events recipe uses a
+Use `families=[...]` without recipe opt-in to select an archived family. The events recipe uses a
 new method because the inputs and event set differ from the archive;
 select it explicitly with `method="events:v2:filings-and-earnings-surprises"`.
 If the selected archive or necessary input is absent and no fallback can
@@ -153,6 +153,30 @@ their half-open intervals. Use a preferred successor only when its price is
 present on the trading session. An unpublished table raises
 `WorldModelUnpublished`. An unreadable manifest or Parquet raises
 `WorldModelNotAvailable` and identifies the table.
+
+Each selected SecurityMaster shard must declare the dated format
+`pwb.security_master.known_at=dated_evidence_versions_v2` in its Parquet
+metadata (data-api #283). In that format `known_at` is the earliest public
+proof of a row (filing, effective date or session; `known_at_basis` says
+which), and a closed interval is also published open until its end was
+public. Both reads apply the reading rule: rows known at `as_of`, then per
+(`entity_id`, `ticker`, `valid_from`) — or (`series_symbol`, `entity_id`,
+`valid_from`) for the price-series map — the latest version. A Hub 404 may indicate a private dataset that the
+credentials cannot read. The reader raises `WorldModelNotAvailable` and
+reports the access or availability failure.
+
+### Prices by company: `get_pricing(..., security_master=True)`
+
+Off by default. With the option, a stock ticker passed to
+`pwb.datasets.get_pricing` means the company that traded under it on each
+date: the identity table, read at `security_master_as_of` (default
+`end_date`), gives the owner of the ticker over the window; the price-series
+map gives that company's series in `Stocks-Daily-Price`; its bars over those
+dates are returned under the requested ticker. `EQR` over 2005 reads the
+series now filed under `VMRK`; `VMRK` over 2005 has no bar; a copy the price
+files still carry (`duplicate_of`, e.g. `FORD`) is replaced by the series it
+repeats. Tickers absent from the SecurityMaster (ETFs, indices, crypto) are
+routed as usual.
 
 ## Pinning and local builds
 

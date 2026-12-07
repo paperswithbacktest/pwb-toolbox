@@ -1,21 +1,14 @@
 """Dated issuer links from 8-K filings and realised earnings surprises."""
 
-from base64 import b32encode
-from hashlib import sha256
-
 import pandas as pd
 
 from ._pit import NEW_YORK
 from ._recipes import EVENT_RECIPE_METHOD
+from .c105_event_kernel import edge_known_at, event_id
 
 DISCLOSURES = "Stocks-Daily-Disclosures8K"
 TEXT = "Stocks-Daily-Text8K"
 EARNINGS = "Stocks-Weekly-EarningSurprise"
-
-
-def _event_id(kind, key):
-    digest = sha256(f"pwb_event:{kind}:{key}".encode("utf-8")).digest()
-    return "E" + b32encode(digest).decode("ascii")[:12]
 
 
 def _publication(series):
@@ -94,11 +87,11 @@ def recipe(disclosures, text, earnings, cutoff, resolve_panel, first_known):
         if pd.isna(registration):
             continue
         # The exclusive next-day bound follows from the reported event date.
-        known_at = max(event["observation"], destination.known_at, registration)
+        known_at = edge_known_at(event["observation"], destination.known_at, registration)
         if known_at > cutoff:
             continue
         evidence = event["evidence"]
-        rows.append(dict(src=_event_id(event["kind"], event["key"]), dst=destination.entity_id,
+        rows.append(dict(src=event_id(event["kind"], event["key"]), dst=destination.entity_id,
                          relation="concerns", weight=1.0, sign=None, valid_from=event["date"],
                          valid_to=event["date"] + pd.Timedelta(days=1), known_at=known_at,
                          source=event["source"], source_doc=event["key"],

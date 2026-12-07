@@ -1,17 +1,29 @@
 """Public-reader regression tests for the linked SecurityMaster projection."""
 
 from datetime import date, datetime, timezone
+from types import SimpleNamespace
 
+import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
 from pwb.world_model import WorldModelNotAvailable, WorldModelUnpublished, security_master
+from pwb.world_model._security_recipe import SECURITY_MASTER
 from pwb.world_model.reader import WorldModel
+
+BOUNDARY_FORMAT = {b"pwb.security_master.known_at": b"dated_evidence_versions_v2"}
+
+
+def write_shard(rows, path, *, certified=True):
+    table = pa.Table.from_pylist(rows)
+    if certified:
+        table = table.replace_schema_metadata(BOUNDARY_FORMAT)
+    pq.write_table(table, path)
 
 
 def write_master(root):
-    table = root / "WorldModel-SecurityMaster"
+    table = root / SECURITY_MASTER
     edition = table / "20261206T222000Z"
     (edition / "data").mkdir(parents=True)
     (edition / "manifest.json").write_text('{"kind": "linked"}')
@@ -25,19 +37,20 @@ def write_master(root):
             "valid_from": dates(start), "valid_to": dates(end) if end else None,
             "known_at": datetime.fromisoformat(know).replace(tzinfo=timezone.utc),
         }
-    pq.write_table(pa.Table.from_pylist([
+    write_shard([
         row("company", "class-a", "FIGI-A", "2024-01-01", "2025-03-01", "2024-01-02"),
         row("company", "class-a", "FIGI-A", "2025-03-01", None, "2025-03-02"),
         row("contested", "class-a", "FIGI-A", "2025-04-01", "2025-05-01", "2025-06-03T16:00:00"),
         row("company", "class-b", "FIGI-B", "2025-01-01", None, "2025-01-02"),
         row("missing", None, None, "2024-01-01", None, "2024-01-02"),
-    ]), edition / "data" / "train.parquet")
+    ], edition / "data" / "train.parquet")
     (edition / "price-series").mkdir()
-    pq.write_table(pa.Table.from_pylist([{
+    write_shard([{
         "series_symbol": "EQR", "preferred_series_symbol": "VMRK", "entity_id": "company",
         "composite_figi": "COMPOSITE", "valid_from": dates("2024-01-01"), "valid_to": dates("2025-03-01"),
         "known_at": datetime(2025, 3, 2, tzinfo=timezone.utc), "requires_successor_observation": True,
-    }]), edition / "price-series" / "train.parquet")
+        "series_status": "retired_duplicate", "duplicate_of": None,
+    }], edition / "price-series" / "train.parquet")
     return edition
 
 
@@ -105,15 +118,15 @@ def test_mixed_relations_keep_stored_edges_and_derive_only_missing_issuer_links(
 
 def test_missing_security_master_and_broken_catalog_have_distinct_errors(tmp_path):
     model = WorldModel(local_dir=tmp_path)
-    with pytest.raises(WorldModelUnpublished, match="WorldModel-SecurityMaster"):
+    with pytest.raises(WorldModelUnpublished, match=SECURITY_MASTER):
         model.security_master("2026-01-01")
     edition = write_master(tmp_path)
     manifest = edition / "manifest.json"
     manifest.write_text("{ broken")
-    with pytest.raises(WorldModelNotAvailable, match="WorldModel-SecurityMaster.*unreadable"):
+    with pytest.raises(WorldModelNotAvailable, match=f"{SECURITY_MASTER}.*unreadable"):
         model.get_graph("2026-01-01", relations="issuer_of")
     manifest.write_text('{"current":"v1","generations":[{"vintage":"v1","files":["data/missing.parquet"]}]}')
-    with pytest.raises(WorldModelNotAvailable, match="WorldModel-SecurityMaster.*missing"):
+    with pytest.raises(WorldModelNotAvailable, match=f"{SECURITY_MASTER}.*missing"):
         model.security_master("2026-01-01")
 
 
@@ -145,3 +158,151 @@ def test_hub_downloads_only_the_requested_security_partition(monkeypatch):
     ])
     assert source.files(SECURITY_MASTER, max_year=2023, subdirectory="data") == ["data/train-2023.parquet"]
     assert calls == ["data/train-2023.parquet"]
+
+
+def test_security_master_reads_the_catalogue_dataset():
+    # Name confirmed by Édouard on 7 Dec 2026 (data-api #283): public gated catalogue dataset.
+    assert SECURITY_MASTER == "Stocks-Daily-SecurityMaster"
+
+
+def _hub_error(cls, status):
+    """A huggingface_hub HTTP error with a status, built without a live response."""
+    from types import SimpleNamespace
+
+    error = cls.__new__(cls)
+    Exception.__init__(error, f"HTTP {status}")
+    error.response = SimpleNamespace(status_code=status, headers={})
+    return error
+
+
+def _gated_master(monkeypatch, *, snapshot_error=None, download_error=None):
+    from pwb.world_model._source import HubSource
+
+    files = ["manifest.json", "data/train-2026.parquet"]
+    monkeypatch.setattr("pwb.datasets._hub_snapshot",
+                        lambda repo_id, token: (_ for _ in ()).throw(snapshot_error) if snapshot_error
+                        else ("abc12345", files))
+
+    def download(**kwargs):
+        raise download_error
+
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", download)
+    return HubSource(token=None).files(SECURITY_MASTER)
+
+
+def test_gated_repository_asks_for_an_access_request(monkeypatch):
+    from huggingface_hub.errors import GatedRepoError
+
+    from pwb.world_model import WorldModelAccessNotGranted
+
+    # Listing a public gated repository succeeds; the refusal comes with the first file.
+    with pytest.raises(WorldModelAccessNotGranted,
+                       match=r"access not granted yet\. Request access on "
+                             r"https://huggingface\.co/datasets/paperswithbacktest/Stocks-Daily-SecurityMaster"):
+        _gated_master(monkeypatch, download_error=_hub_error(GatedRepoError, 401))
+    # A bare 403 from the Hub is the same refusal, even without the typed error.
+    from huggingface_hub.errors import HfHubHTTPError
+
+    with pytest.raises(WorldModelAccessNotGranted):
+        _gated_master(monkeypatch, snapshot_error=_hub_error(HfHubHTTPError, 403))
+
+
+def test_private_repository_is_not_reported_as_an_access_request(monkeypatch):
+    from huggingface_hub.errors import HfHubHTTPError
+
+    from pwb.world_model import WorldModelAccessNotGranted
+
+    with pytest.raises(WorldModelNotAvailable, match="private or this token cannot read it") as raised:
+        _gated_master(monkeypatch, snapshot_error=_hub_error(HfHubHTTPError, 401))
+    assert not isinstance(raised.value, WorldModelAccessNotGranted)
+    with pytest.raises(WorldModelNotAvailable, match="could not read the catalog manifest") as raised:
+        _gated_master(monkeypatch, download_error=_hub_error(HfHubHTTPError, 500))
+    assert not isinstance(raised.value, WorldModelAccessNotGranted)
+
+
+@pytest.mark.parametrize("partition", ["data", "price-series"])
+def test_security_master_rejects_an_old_shard_in_a_mixed_generation(tmp_path, partition):
+    edition = write_master(tmp_path)
+    certified = edition / partition / "train.parquet"
+    legacy = edition / partition / "train-2025.parquet"
+    pq.write_table(pq.read_table(certified).replace_schema_metadata(None), legacy)
+    with pytest.raises(WorldModelNotAvailable, match="train-2025.parquet.*boundary format"):
+        security_master("2026-01-01", price_series=partition == "price-series", local_dir=tmp_path)
+
+
+def test_reused_ticker_is_never_projected_before_the_reassignment_is_known(tmp_path):
+    edition = write_master(tmp_path)
+    path = edition / "data" / "train.parquet"
+    template = pq.read_table(path).to_pylist()[0]
+    changed = datetime(2025, 6, 3, 16, tzinfo=timezone.utc)
+    effective = date(2025, 4, 1)
+    old = {**template, "ticker": "REUSED", "valid_to": None}
+    previous = tmp_path / "previous"
+    (previous / "data").mkdir(parents=True)
+    write_shard([old], previous / "data" / "train.parquet")
+    successor = {**old, "entity_id": "successor", "cik": "0001234567", "security_entity_id": "class-new",
+                 "share_class_figi": "FIGI-NEW", "valid_from": effective, "known_at": changed}
+    write_shard([{**old, "valid_to": effective, "known_at": changed}, successor], path)
+
+    before = "2025-06-03T15:59:59Z"
+    after = "2025-06-03T16:00:00Z"
+    archived = WorldModel(tables={SECURITY_MASTER: previous})
+    current = WorldModel(local_dir=tmp_path)
+    stale_link = archived.get_graph(before, "issuer_of", date="2025-04-02")
+    assert stale_link[["src", "dst"]].values.tolist() == [["company", "class-a"]]
+    assert stale_link.valid_to.isna().all()
+    assert current.security_master(before).empty
+    assert current.get_graph(before, "issuer_of", date="2025-04-02").empty
+    final = current.get_graph(after, "issuer_of", date="2025-04-02")
+    assert final[["src", "dst"]].values.tolist() == [["successor", "class-new"]]
+
+
+def test_hub_private_404_does_not_read_on_without_security_master(monkeypatch, tmp_path):
+    from huggingface_hub.errors import RepositoryNotFoundError
+    from pwb.world_model._source import HubSource
+
+    class PrivateRepositoryHidden(RepositoryNotFoundError):
+        def __init__(self):
+            Exception.__init__(self, "repository unavailable")
+            self.response = SimpleNamespace(status_code=404)
+
+    def hidden(*args, **kwargs):
+        try:
+            raise PrivateRepositoryHidden()
+        except RepositoryNotFoundError as cause:
+            raise RuntimeError("snapshot failed") from cause
+
+    stored_edge(tmp_path, "SupplyChain", "customer_of", "customer")
+    model = WorldModel(local_dir=tmp_path)
+    monkeypatch.setattr("pwb.datasets._hub_snapshot", hidden)
+    local_files = model.source.files
+    hub = HubSource(token="fixture-token")
+
+    def files(table, *args, **kwargs):
+        if table == SECURITY_MASTER:
+            return hub.files(table, *args, **kwargs)
+        return local_files(table, *args, **kwargs)
+
+    monkeypatch.setattr(model.source, "files", files)
+    with pytest.raises(WorldModelNotAvailable, match="404.*private") as raised:
+        model.get_graph("2026-01-01", ["issuer_of", "customer_of"])
+    assert not isinstance(raised.value, WorldModelUnpublished)
+
+
+def test_an_interval_reads_open_until_its_end_was_public(tmp_path):
+    # v2 generations publish a closed interval twice: open from its start's
+    # proof, closed from its end's. The reader keeps the latest version known.
+    edition = tmp_path / SECURITY_MASTER / "20261208T000000Z"
+    (edition / "data").mkdir(parents=True)
+    (edition / "manifest.json").write_text('{"kind": "linked"}')
+    utc = lambda text: datetime.fromisoformat(text).replace(tzinfo=timezone.utc)  # noqa: E731
+    base = {"entity_id": "issuer", "security_entity_id": "class", "share_class_figi": "FIGI", "ticker": "EQR",
+            "cik": "0000906107", "composite_figi": "COMPOSITE", "cusip": None, "valid_from": date(2017, 5, 4)}
+    write_shard([dict(base, valid_to=None, known_at=utc("2017-05-04T20:21:59")),
+                 dict(base, valid_to=date(2026, 8, 18), known_at=utc("2026-08-18T00:00:00"))],
+                edition / "data" / "train.parquet")
+    before = security_master("2020-01-02", local_dir=tmp_path)
+    assert len(before) == 1 and pd.isna(before.iloc[0]["valid_to"])
+    after = security_master("2026-09-01", local_dir=tmp_path)
+    assert len(after) == 1 and str(pd.Timestamp(after.iloc[0]["valid_to"]).date()) == "2026-08-18"
+    assert security_master("2017-05-03", local_dir=tmp_path).empty

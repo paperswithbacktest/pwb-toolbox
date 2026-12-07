@@ -21,11 +21,12 @@ ORGANISATION = "paperswithbacktest"
 ENTITIES = "WorldModel-Entities"
 IDENTIFIERS = "WorldModel-Identifiers"
 EDGES_PREFIX = "WorldModel-Edges-"
+UNIFIED_EDGES = "WorldModel-Edges"
 INPUT_OUTPUT = EDGES_PREFIX + "InputOutput"
 #: A directory holding one sub-directory per table (``WorldModel-Identifiers/``...).
 LOCAL_DIR_ENV = "PWB_WORLD_MODEL_DIR"
 
-_SHARD_YEAR = re.compile(r"(?:^|/)[^/]*?(?<!\d)(\d{4})(?:-\d{2})?\.parquet$")
+_SHARD_YEAR = re.compile(r"(?:^|/)[^/]*?(\d{4})\.parquet$")
 
 
 class WorldModelNotAvailable(LookupError):
@@ -34,6 +35,41 @@ class WorldModelNotAvailable(LookupError):
 
 class WorldModelUnpublished(WorldModelNotAvailable):
     """The requested World Model table is absent from the source."""
+
+
+class WorldModelAccessNotGranted(WorldModelNotAvailable):
+    """The table is a public gated dataset and this token's access request is not approved yet."""
+
+
+def _http_status(exc):
+    failure = exc.__cause__ or exc
+    return failure, getattr(getattr(failure, "response", None), "status_code", None)
+
+
+def _is_gated(exc) -> bool:
+    """A refusal of a public gated repository: ``GatedRepoError``, else HTTP 403."""
+    failure, status = _http_status(exc)
+    try:
+        from huggingface_hub.errors import GatedRepoError
+    except ImportError:  # pragma: no cover - older huggingface_hub
+        GatedRepoError = ()
+    return (bool(GatedRepoError) and isinstance(failure, GatedRepoError)) or status == 403
+
+
+def _access_error(repo_id: str, what: str, exc) -> WorldModelNotAvailable:
+    """The error for a Hub read that failed: gated access pending, or a private/unreadable repository."""
+    if _is_gated(exc):
+        return WorldModelAccessNotGranted(
+            f"{repo_id}: access not granted yet. Request access on "
+            f"https://huggingface.co/datasets/{repo_id} (approval is tied to a Papers With Backtest "
+            "subscription), then read it with the HF_ACCESS_TOKEN of the approved account, "
+            f"or read a local build with local_dir= / {LOCAL_DIR_ENV}."
+        )
+    return WorldModelNotAvailable(
+        f"{repo_id}: {what} ({type(exc).__name__}). The repository is private or this token cannot "
+        "read it: check that it is published and that HF_ACCESS_TOKEN can read it, "
+        f"or read a local build with local_dir= / {LOCAL_DIR_ENV}."
+    )
 
 
 def shard_year(path: str):
@@ -101,6 +137,32 @@ def manifest_files(path, table: str) -> set[str] | None:
         raise WorldModelNotAvailable(f"{table}: unreadable catalog manifest ({exc})") from exc
 
 
+def _unified_families(path: Path) -> dict:
+    manifest = json.loads(path.read_bytes())
+    families = manifest["families"]
+    if manifest["schema_version"] != 1 or not isinstance(families, dict) or any(
+        not re.fullmatch(r"[A-Z][A-Za-z0-9]*", family) or family == "Research" for family in families
+    ):
+        raise ValueError("unsupported edge catalogue")
+    return families
+
+
+def _unified_shards(families, family, max_year):
+    if family not in families:
+        return None
+    spec = families[family]
+    generation = spec["current"]
+    entry = spec["generations"][generation]
+    if entry["id"] != generation or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", generation):
+        raise ValueError("invalid generation")
+    if entry["parity"] != {"missing": 0, "extra": 0} or not entry["files"]:
+        raise ValueError("parity is unverified")
+    pattern = re.escape(f"family={family}/generation={generation}/") + r"train-\d{4}\.parquet"
+    if any(not re.fullmatch(pattern, name) for name in entry["files"]):
+        raise ValueError("invalid shard path")
+    return in_window(sorted(entry["files"]), max_year)
+
+
 class LocalSource:
     """Tables read from a directory: ``<root>/<Table>/**.parquet``.
 
@@ -156,12 +218,42 @@ class LocalSource:
             raise WorldModelNotAvailable(f"{table}: no Parquet file under {directory}")
         return in_window(sorted(paths), max_year)
 
+    def _edge_catalogue(self):
+        try:
+            root = Path(self._directory(UNIFIED_EDGES)).resolve()
+        except WorldModelUnpublished:
+            return None, {}
+        try:
+            families = _unified_families(root / "manifest.json")
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            raise WorldModelNotAvailable(f"{UNIFIED_EDGES}: unreadable local edge catalogue") from error
+        return root, families
+
+    def unified_edge_files(self, table: str, max_year: int) -> list[str] | None:
+        """Use a certified candidate when no explicit legacy directory overrides it."""
+        if not table.startswith(EDGES_PREFIX) or table == EDGES_PREFIX + "Research" or table in self.tables:
+            return None
+        root, families = self._edge_catalogue()
+        family = table.removeprefix(EDGES_PREFIX)
+        try:
+            names = _unified_shards(families, family, max_year)
+            if names is None:
+                return None
+            paths = [root / name for name in names]
+            if any(not path.resolve().is_relative_to(root) or not path.is_file() for path in paths):
+                raise ValueError("inaccessible shard")
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            raise WorldModelNotAvailable(f"{UNIFIED_EDGES}: unreadable current {family} generation") from error
+        return [str(path) for path in paths]
+
     def edge_families(self) -> list[str]:
         roots = [self.root] if self.root else []
         names = {t for t in self.tables if t.startswith(EDGES_PREFIX)}
         for root in roots:
             if os.path.isdir(root):
                 names.update(d for d in os.listdir(root) if d.startswith(EDGES_PREFIX))
+        _, unified = self._edge_catalogue()
+        names.update(EDGES_PREFIX + family for family in unified)
         return sorted(names)
 
 
@@ -177,6 +269,7 @@ class HubSource:
         self.revision = revision
         self.token = token if token is not None else (os.getenv("HF_ACCESS_TOKEN") or None)
         self._snapshots: dict = {}
+        self._edge_snapshot = None
 
     def describe(self) -> str:
         return "the Hugging Face Hub"
@@ -207,15 +300,13 @@ class HubSource:
         except Exception as exc:  # noqa: BLE001 - one message for every cause
             from huggingface_hub.errors import RepositoryNotFoundError
 
-            failure = exc.__cause__ or exc
-            if (isinstance(failure, RepositoryNotFoundError) and
-                    getattr(getattr(failure, "response", None), "status_code", None) == 404):
-                raise WorldModelUnpublished(f"{table}: no published repository at the selected revision") from exc
-            raise WorldModelNotAvailable(
-                f"{repo_id} could not be read ({type(exc).__name__}). It is a private "
-                "dataset: check that it is published and that HF_ACCESS_TOKEN can read it, "
-                f"or read a local build with local_dir= / {LOCAL_DIR_ENV}."
-            ) from exc
+            failure, status = _http_status(exc)
+            if isinstance(failure, RepositoryNotFoundError) and status == 404:
+                raise WorldModelNotAvailable(
+                    f"{repo_id} returned 404; the repository may be absent or private "
+                    "and inaccessible to the supplied credentials."
+                ) from exc
+            raise _access_error(repo_id, "could not be read", exc) from exc
         selected = None
         if "manifest.json" in files:
             from huggingface_hub import hf_hub_download
@@ -225,6 +316,10 @@ class HubSource:
                     repo_id=repo_id, repo_type="dataset", filename="manifest.json", revision=sha, token=self.token,
                 )
             except Exception as exc:
+                # Listing a public gated repository works without approval: the
+                # refusal comes here, on the first file.
+                if _is_gated(exc):
+                    raise _access_error(repo_id, "", exc) from exc
                 raise WorldModelNotAvailable(f"{repo_id}@{sha[:8]}: could not read the catalog manifest") from exc
             selected = manifest_files(path, table)
             if selected is not None and selected - set(files):
@@ -243,19 +338,75 @@ class HubSource:
             shards = [name for name in shards if name.startswith(subdirectory + "/")]
             if not shards:
                 raise WorldModelNotAvailable(f"{table}@{sha[:8]}: no Parquet shards in {subdirectory!r}")
-        return [
-            hf_hub_download(
-                repo_id=f"{ORGANISATION}/{table}", repo_type="dataset",
-                filename=name, revision=sha, token=self.token,
-            )
-            for name in in_window(shards, max_year)
-        ]
+        try:
+            return [
+                hf_hub_download(
+                    repo_id=f"{ORGANISATION}/{table}", repo_type="dataset",
+                    filename=name, revision=sha, token=self.token,
+                )
+                for name in in_window(shards, max_year)
+            ]
+        except Exception as exc:
+            if _is_gated(exc):
+                raise _access_error(f"{ORGANISATION}/{table}", "", exc) from exc
+            raise
+
+    def _edge_catalogue(self):
+        if self._edge_snapshot is not None:
+            return self._edge_snapshot
+        from huggingface_hub import HfApi, hf_hub_download
+
+        from ..datasets import prepared_cache
+
+        repo = f"{ORGANISATION}/{UNIFIED_EDGES}"
+        try:
+            info = HfApi(token=self.token).dataset_info(repo, revision=self.revision[UNIFIED_EDGES])
+            path = hf_hub_download(repo_id=repo, repo_type="dataset", filename="manifest.json",
+                                   revision=info.sha, token=self.token)
+        except Exception as error:
+            raise _access_error(repo, "could not read the pinned edge catalogue", error) from error
+        try:
+            families = _unified_families(Path(path))
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            raise WorldModelNotAvailable(f"{UNIFIED_EDGES}: unreadable pinned edge catalogue") from error
+        self._edge_snapshot = info.sha, families, {item.rfilename for item in info.siblings}
+        prepared_cache.note_revision("hub", repo, info.sha)
+        return self._edge_snapshot
+
+    def unified_edge_files(self, table: str, max_year: int) -> list[str] | None:
+        """Use a pinned consolidated commit while preserving any explicit family pin."""
+        if (
+            not isinstance(self.revision, dict) or not self.revision.get(UNIFIED_EDGES)
+            or not table.startswith(EDGES_PREFIX) or table == EDGES_PREFIX + "Research" or table in self.revision
+        ):
+            return None
+        sha, families, available = self._edge_catalogue()
+        family = table.removeprefix(EDGES_PREFIX)
+        try:
+            names = _unified_shards(families, family, max_year)
+            if names is None:
+                return None
+            if set(names) - available:
+                raise ValueError("missing shard")
+        except (ValueError, TypeError, KeyError) as error:
+            raise WorldModelNotAvailable(f"{UNIFIED_EDGES}: unreadable current {family} generation") from error
+        from huggingface_hub import hf_hub_download
+
+        repo = f"{ORGANISATION}/{UNIFIED_EDGES}"
+        try:
+            return [hf_hub_download(repo_id=repo, repo_type="dataset", filename=name, revision=sha,
+                                    token=self.token) for name in names]
+        except Exception as error:
+            raise _access_error(repo, f"could not read the pinned {family} shards", error) from error
 
     def edge_families(self) -> list[str]:
         if isinstance(self.revision, dict):
-            pinned = sorted(t for t in self.revision if t.startswith(EDGES_PREFIX))
+            pinned = {table for table in self.revision if table.startswith(EDGES_PREFIX)}
+            if self.revision.get(UNIFIED_EDGES):
+                _, unified, _ = self._edge_catalogue()
+                pinned.update(EDGES_PREFIX + family for family in unified)
             if pinned:
-                return pinned
+                return sorted(pinned)
         from huggingface_hub import HfApi
 
         try:

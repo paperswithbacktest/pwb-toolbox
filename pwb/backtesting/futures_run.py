@@ -465,7 +465,7 @@ def _add_futures_legs(engine, roots, daily, table, sessions, options, held=None)
 def _other_pivot(symbols, start, end):
     import pwb.datasets as pwb_ds
 
-    pivot = pwb_ds.get_pricing(symbol_list=symbols, fields=["open", "high", "low", "close"],
+    pivot = pwb_ds.get_pricing(symbol_list=symbols, fields=["open", "high", "low", "close", "volume"],
                                start_date=start.strftime("%Y-%m-%d"), extend=True)
     pivot.attrs.pop("pwb_routes", None)
     if end is not None:

@@ -33,6 +33,6 @@ jobs:
       # The default engine (Tradewind since 0.1.56).
       - run: python -m pytest -q -p no:cacheprovider
       # The way back: the engine and harness tests on PWB_ENGINE=backtrader.
-      - run: python -m pytest -q -p no:cacheprovider tests/test_engine_selector.py tests/test_engine_runner.py tests/test_harness_checks.py
+      - run: python -m pytest -q -p no:cacheprovider tests/test_engine_selector.py tests/test_engine_runner.py tests/test_harness_checks.py tests/test_volume_feed.py
         env:
           PWB_ENGINE: backtrader

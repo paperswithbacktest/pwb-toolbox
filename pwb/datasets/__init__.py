@@ -2396,12 +2396,12 @@ ALLOWED_FIELDS = {"open", "high", "low", "close", "volume", *NOMINAL_COLUMNS.val
 # it in several, first match wins. ``Universe-Daily-Price`` carries one row per
 # (symbol, repo_id) and no preference, and until 2026-10-18 the reader took the
 # last row -- which is ``Stocks-Daily-Price`` by alphabetical accident. That was
-# harmless while the stock feed held stocks only. Since the Massive merge of
+# harmless while the stock feed held stocks only. Since the vendor merge of
 # 2026-10-11 it also holds every US-listed ETF and the 2024-25 crypto ETFs, so
 # the index regenerated on 2026-10-17 sent 6 229 bare tickers to the stock feed:
 # 5 155 ETFs, 1 058 crypto. Measured on the published strategies: 816 of them
 # name a bare ETF ticker -- SPY 484, TLT 128, IEF 123, GLD 105, IWM 104, QQQ 92 --
-# and for each the series now started on 2003-09-10 (the first Massive session)
+# and for each the series now started on 2003-09-10 (the first vendor session)
 # instead of 1993 for SPY, 1999 for QQQ, 2002 for TLT, and ``__extend_etfs``'
 # proxies (SPY <- SPX, GLD <- GC1 ...) no longer applied, since they act on the
 # ETF feed alone.
@@ -2874,6 +2874,42 @@ def _load_for_pricing(repo_id, names, extend, shard_window, nominal=False):
         _SHARD_WINDOW.reset(token)
 
 
+#: Price datasets whose volume is absent or meaningless (0 or a tick count, no
+#: shares): a ``get_pricing`` read of "volume" that finds none there is expected
+#: and stays silent, so a forex, index, crypto, bond or commodity backtest
+#: (``run_strategy`` always asks for the volume) prints no warning.
+VOLUMELESS_PRICE_DATASETS = frozenset({
+    "Forex-Daily-Price",
+    "Indices-Daily-Price",
+    "Cryptocurrencies-Daily-Price",
+    "Bonds-Daily-Price",
+    "Commodities-Daily-Price",
+})
+
+
+def _warn_missing_fields(missing, repos, available) -> None:
+    """Warn that ``get_pricing`` returns NaN for fields no loaded dataset has.
+
+    The field used to raise ``KeyError`` in the pivot; since 0.2.4 it is NaN,
+    which a caller could take for missing rows. "volume" read only from
+    ``VOLUMELESS_PRICE_DATASETS`` is expected and not reported.
+    """
+    reported = [
+        field for field in missing
+        if not (field == "volume" and repos and set(repos) <= VOLUMELESS_PRICE_DATASETS)
+    ]
+    if not reported:
+        return
+    have = sorted(c for c in available if c not in ("symbol",))
+    warnings.warn(
+        f"get_pricing: no loaded dataset provides {', '.join(repr(f) for f in reported)}; "
+        f"returned as NaN. Datasets loaded: {', '.join(repos) or 'none'}. "
+        f"Fields available: {', '.join(have) or 'none'}.",
+        UserWarning,
+        stacklevel=3,
+    )
+
+
 @_prepared.cached("get_pricing", skip=lambda arguments: _SUPERSET_READS.get())
 def get_pricing(
     symbol_list,
@@ -2884,6 +2920,8 @@ def get_pricing(
     keep_single_level=False,  # backward-compat flag
     pit_cut=True,
     nominal=False,
+    security_master=False,
+    security_master_as_of=None,
 ):
     """
     Fetch OHLC pricing for the requested symbols.
@@ -2920,6 +2958,18 @@ def get_pricing(
         the names read from ``Stocks-Daily-Price`` only; for the others
         (ETFs, indices, crypto...) the column is absent from the panel.
         ``False`` (default): the panel is the one of the releases before it.
+    security_master : bool
+        Resolve each stock ticker through ``Stocks-Daily-SecurityMaster``
+        (:mod:`pwb.datasets.security_master_prices`): on each date, the bars of
+        the company that traded under the ticker then, read from that
+        company's series, under the requested ticker. ``EQR`` in 2005 reads
+        the series now filed under ``VMRK``; ``VMRK`` in 2005 has no bar; an
+        old-ticker copy the price files still carry (``duplicate_of``) is
+        replaced by the series it repeats. Tickers the SecurityMaster does not
+        list are routed as usual. ``False`` (default): unchanged behaviour.
+    security_master_as_of : date-like, optional
+        Knowledge cutoff of the identity read (who owned a ticker when).
+        Defaults to ``end_date``.
 
     Returns
     -------
@@ -2939,6 +2989,15 @@ def get_pricing(
         # caller's list in place: a strategy that kept ``SYMS = ["sp500"]`` and
         # called twice lost the pseudo-symbol on the second call.
         symbol_list, pit_top_n, pit_added, explicit = _resolve_universe(symbol_list)
+
+    resolved_pieces = {}
+    if security_master:
+        from . import security_master_prices
+
+        resolved_pieces = security_master_prices.plan(
+            symbol_list, start_date, end_date,
+            security_master_as_of if security_master_as_of is not None else end_date)
+        symbol_list = [sym for sym in symbol_list if sym not in resolved_pieces]
 
     fields = [f.lower() for f in fields]
     bad = [f for f in fields if f not in ALLOWED_FIELDS]
@@ -3039,6 +3098,12 @@ def get_pricing(
             print(f"Warning: No dataset found for symbol '{sym}'")
             unmapped.append(sym)
 
+    if resolved_pieces:
+        from . import security_master_prices
+
+        # The map is a map of Stocks-Daily-Price: its series go there directly.
+        grouped[STOCKS_DAILY_DATASET].extend(security_master_prices.series_needed(resolved_pieces))
+
     loaded = {}
     pruned = []
     reused_names = {name for names in reused.values() for name in names}
@@ -3078,6 +3143,10 @@ def get_pricing(
         # by the caller next to "sp500" stays on every date.
         df = apply_pit_membership(df, *pit_top_n, only=pit_added - explicit)
 
+    if df.empty and resolved_pieces:
+        # Every name resolved to dates with no company behind the ticker:
+        # an empty panel, not the KeyError an empty concat would give.
+        df = pd.DataFrame(columns=["date", "symbol", *fields])
     df["date"] = pd.to_datetime(df["date"])
     if pit_top_n is not None and not pit_cut and not df.empty:
         # Uncut, the panel still starts with the table: before its first
@@ -3091,6 +3160,12 @@ def get_pricing(
     df.set_index("date", inplace=True)
     df.sort_index(inplace=True)
     df = df.loc[start_date:end_date]
+    if resolved_pieces:
+        from . import security_master_prices
+
+        df = security_master_prices.apply(df, resolved_pieces, keep=set(symbol_list))
+        for requested in resolved_pieces:
+            routes[requested] = STOCKS_DAILY_DATASET
 
     # ------------------------------------------------------------- reshape
     if nominal:
@@ -3098,6 +3173,13 @@ def get_pricing(
         for field in nominal_fields.intersection(fields):
             if field not in df.columns:
                 df[field] = np.nan
+    missing = [field for field in fields if field not in df.columns]
+    if missing and not df.empty:
+        _warn_missing_fields(missing, sorted(loaded), df.columns)
+    for field in missing:
+        # A dataset without the field: NaN, dropped by the pivot below like
+        # any all-NaN column, instead of a KeyError.
+        df[field] = np.nan
     prices = df.pivot_table(values=fields, index=df.index, columns="symbol")
     prices = prices.swaplevel(axis=1).sort_index(axis=1)
 

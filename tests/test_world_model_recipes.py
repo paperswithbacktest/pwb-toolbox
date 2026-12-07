@@ -44,8 +44,8 @@ def test_text_peers_uses_filing_times_and_the_papers_feature_space(tmp_path):
     write_input(tmp_path, "Stocks-Yearly-Sections10K", rows)
 
     wm = WorldModel(local_dir=tmp_path)
-    assert wm.get_graph("2020-03-10T13:59:59Z", "text_similar").empty
-    result = wm.get_graph("2020-03-10T14:00:00Z", "text_similar")
+    assert wm.get_graph("2020-03-10T13:59:59Z", "text_similar", recipes=True).empty
+    result = wm.get_graph("2020-03-10T14:00:00Z", "text_similar", recipes=True)
     assert result[["src", "dst"]].values.tolist() == [["E1", "E102"]]
     assert result["weight"].iloc[0] == pytest.approx(1.0, abs=1e-6)
     assert result["known_at"].iloc[0] == pd.Timestamp("2020-03-10T14:00:00Z")
@@ -111,11 +111,11 @@ def test_events_exclude_earlier_snapshots_of_unannounced_earnings(tmp_path):
     ])
 
     wm = WorldModel(local_dir=tmp_path)
-    assert wm.get_graph("2020-03-10T20:00:00Z", "concerns", period="latest_known").empty
-    result = wm.get_graph("2020-03-12", "concerns", period="latest_known")
+    assert wm.get_graph("2020-03-10T20:00:00Z", "concerns", recipes=True, period="latest_known").empty
+    result = wm.get_graph("2020-03-12", "concerns", recipes=True, period="latest_known")
     assert result["source_doc"].tolist() == ["0000000010-20-000001"]
     assert result["known_at"].iloc[0] == pd.Timestamp("2020-03-11T03:59:59Z")
-    result = wm.get_graph("2020-03-13", "concerns", period="latest_known")
+    result = wm.get_graph("2020-03-13", "concerns", recipes=True, period="latest_known")
     assert set(result["source_doc"]) == {"0000000010-20-000001", "AAA:2020-03-13"}
     assert set(result["dst"]) == {"ISSUER"}
 
@@ -124,7 +124,7 @@ def test_events_exclude_earlier_snapshots_of_unannounced_earnings(tmp_path):
     ], EDGES_SCHEMA)
     archived = wm.get_graph("2020-03-13", "concerns", period="latest_known")
     assert archived["src"].tolist() == ["ARCHIVED"]
-    selected = wm.get_graph("2020-03-13", "concerns", period="latest_known",
+    selected = wm.get_graph("2020-03-13", "concerns", recipes=True, period="latest_known",
                             method="events:v2:filings-and-earnings-surprises")
     assert set(selected["source_doc"]) == {"0000000010-20-000001", "AAA:2020-03-13"}
 
@@ -142,10 +142,10 @@ def test_explicit_events_reports_the_missing_source(tmp_path, with_archive):
 
     wm = WorldModel(local_dir=tmp_path)
     with pytest.raises(WorldModelUnpublished, match="Stocks-Weekly-EarningSurprise"):
-        wm.get_graph("2020-03-13", "concerns", method=EVENT_RECIPE_METHOD, period="latest_known")
+        wm.get_graph("2020-03-13", "concerns", recipes=True, method=EVENT_RECIPE_METHOD, period="latest_known")
     if not with_archive:
         with pytest.raises(WorldModelUnpublished, match="Stocks-Weekly-EarningSurprise"):
-            wm.get_graph("2020-03-13", "concerns", period="latest_known")
+            wm.get_graph("2020-03-13", "concerns", recipes=True, period="latest_known")
 
 
 def test_events_wait_for_first_entity_registration(tmp_path):
@@ -165,8 +165,8 @@ def test_events_wait_for_first_entity_registration(tmp_path):
     ])
 
     wm = WorldModel(local_dir=tmp_path)
-    assert wm.get_graph("2020-03-12T11:59:59Z", "concerns", period="latest_known").empty
-    result = wm.get_graph("2020-03-14", "concerns", period="latest_known")
+    assert wm.get_graph("2020-03-12T11:59:59Z", "concerns", recipes=True, period="latest_known").empty
+    result = wm.get_graph("2020-03-14", "concerns", recipes=True, period="latest_known")
     assert result["dst"].tolist() == ["ISSUER"]
     assert result["known_at"].tolist() == [pd.Timestamp("2020-03-12T12:00:00Z")]
 
@@ -195,9 +195,9 @@ def test_nav_uses_tagged_snapshot_and_returns_window_correlations(tmp_path):
     ], EDGES_SCHEMA)
 
     wm = WorldModel(local_dir=tmp_path)
-    before = wm.get_graph("2021-01-05T16:29:59Z", "nav_corr", period="latest_known")
+    before = wm.get_graph("2021-01-05T16:29:59Z", "nav_corr", recipes=True, period="latest_known")
     assert before.empty
-    result = wm.get_graph("2021-01-05T16:30:00Z", "nav_corr", period="latest_known")
+    result = wm.get_graph("2021-01-05T16:30:00Z", "nav_corr", recipes=True, period="latest_known")
     assert not result.empty
     assert set(result["known_at"]) == {pd.Timestamp("2021-01-05T16:30:00Z")}
     assert result["source_doc"].str.endswith("@2020-12-31").all()
@@ -229,4 +229,4 @@ def test_unreadable_recipe_inputs_do_not_fall_through_to_an_empty_graph(tmp_path
 
     wm = WorldModel(local_dir=tmp_path)
     with pytest.raises(WorldModelNotAvailable, match="Stocks-Yearly-Sections10K.*unreadable"):
-        wm.get_graph("2020-03-10", "text_similar")
+        wm.get_graph("2020-03-10", "text_similar", recipes=True)
