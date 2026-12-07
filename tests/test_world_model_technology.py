@@ -9,10 +9,17 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from pwb.world_model import WorldModel, technology_kernel
-from pwb.world_model._technology_recipe import CATALOGUE, FAMILY
-from pwb.world_model.technology_kernel import METHOD, PATENT_COLUMNS
 from test_world_model import EDGES_SCHEMA, edge, write_table
+
+from pwb.world_model import WorldModel, technology_kernel
+from pwb.world_model._source import HubSource, LocalSource
+from pwb.world_model._technology_recipe import (
+    CATALOGUE,
+    CONSOLIDATED,
+    FAMILY,
+    _manifest,
+)
+from pwb.world_model.technology_kernel import METHOD, PATENT_COLUMNS
 
 
 def test_technology_cutover_requires_parity_and_respects_dated_identity(tmp_path):
@@ -69,6 +76,15 @@ def test_unreachable_hub_catalogue_manifest_falls_back_to_archive(tmp_path, monk
     ):
         result = remote.get_graph("2020-12-01", relations="tech_similar", families=["Technology"])
     assert result[["src", "dst", "weight"]].values.tolist() == [["A", "B", 1.0]]
+
+
+def test_explicit_historical_edge_storage_skips_live_technology_catalogue(tmp_path):
+    with patch.object(HubSource, "snapshot", side_effect=AssertionError("no current catalogue lookup")):
+        assert _manifest(HubSource(revision={CONSOLIDATED: "a" * 40})) == (None, None)
+        assert _manifest(HubSource(revision={FAMILY: "a" * 40})) == (None, None)
+    for table in (CONSOLIDATED, FAMILY):
+        with patch.object(LocalSource, "_directory", side_effect=AssertionError("no current catalogue lookup")):
+            assert _manifest(LocalSource(tables={table: tmp_path})) == (None, None)
 
 
 def test_technology_kernel_matches_producer_copy_seal():

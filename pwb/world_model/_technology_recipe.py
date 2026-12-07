@@ -21,10 +21,13 @@ from .technology_kernel import EDGE_COLUMNS, PATENT_COLUMNS, technology_frame
 
 CATALOGUE = "Stocks-Daily-Patents"
 FAMILY = EDGES_PREFIX + "Technology"
+CONSOLIDATED = "WorldModel-Edges"
 
 
 def _manifest(source):
     if isinstance(source, LocalSource):
+        if FAMILY in source.tables or CONSOLIDATED in source.tables:
+            return None, None
         path = Path(source._directory(CATALOGUE)) / "manifest.json"
         if not path.is_file():
             return None, None
@@ -32,7 +35,10 @@ def _manifest(source):
 
     from huggingface_hub import hf_hub_download
 
-    if source._revision_of(FAMILY) is not None:
+    # A pinned consolidated store is itself the source of historical edges.
+    if source._revision_of(FAMILY) is not None or (
+        isinstance(source.revision, dict) and source.revision.get(CONSOLIDATED)
+    ):
         return None, None
     try:
         catalogue_sha, _ = source.snapshot(CATALOGUE)
