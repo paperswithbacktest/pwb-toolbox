@@ -3,14 +3,16 @@
 import json
 from hashlib import sha256
 from pathlib import Path
+from unittest.mock import patch
 
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
-from test_world_model import EDGES_SCHEMA, edge, write_table
-
+import pytest
 from pwb.world_model import WorldModel, technology_kernel
+from pwb.world_model._technology_recipe import CATALOGUE, FAMILY
 from pwb.world_model.technology_kernel import METHOD, PATENT_COLUMNS
+from test_world_model import EDGES_SCHEMA, edge, write_table
 
 
 def test_technology_cutover_requires_parity_and_respects_dated_identity(tmp_path):
@@ -52,6 +54,22 @@ def test_technology_cutover_requires_parity_and_respects_dated_identity(tmp_path
     assert result[["src", "dst"]].values.tolist() == [["A", "B"]]
     assert result["known_at"].iloc[0] == pd.Timestamp("2020-12-10T12:00:00Z")
     assert result["weight"].iloc[0] == 1.0
+
+
+def test_unreachable_hub_catalogue_manifest_falls_back_to_archive(tmp_path, monkeypatch):
+    write_table(tmp_path / FAMILY, [edge("A", "B", "tech_similar", "2016-01-01", "2021-01-01",
+                                        "2020-06-02", method=METHOD, weight=1.0)], EDGES_SCHEMA)
+    local = WorldModel(local_dir=tmp_path)
+    monkeypatch.delenv("PWB_WORLD_MODEL_DIR", raising=False)
+    remote = WorldModel(token="test-token")
+    monkeypatch.setattr(remote.source, "snapshot", lambda table: (table, ["train-2020.parquet"]))
+    monkeypatch.setattr(remote.source, "files", local.source.files)
+    with patch("huggingface_hub.hf_hub_download", side_effect=TimeoutError), pytest.warns(
+        RuntimeWarning, match=f"{CATALOGUE}: technology parity manifest unavailable",
+    ):
+        result = remote.get_graph("2020-12-01", relations="tech_similar", families=["Technology"])
+    assert result[["src", "dst", "weight"]].values.tolist() == [["A", "B", 1.0]]
+
 
 def test_technology_kernel_matches_producer_copy_seal():
     raw = Path(technology_kernel.__file__).read_bytes()

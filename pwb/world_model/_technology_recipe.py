@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from warnings import warn
 
 import pandas as pd
 import pyarrow as pa
@@ -35,12 +36,20 @@ def _manifest(source):
         return None, None
     try:
         catalogue_sha, _ = source.snapshot(CATALOGUE)
-    except WorldModelNotAvailable:
-        # Discovery of an optional catalogue must not interrupt archive readers.
+        archive_sha, _ = source.snapshot(FAMILY)
+    except WorldModelUnpublished:
         return None, None
-    path = hf_hub_download(repo_id=f"{ORGANISATION}/{CATALOGUE}", repo_type="dataset",
-                           filename="manifest.json", revision=catalogue_sha, token=source.token)
-    archive_sha, _ = source.snapshot(FAMILY)
+    except WorldModelNotAvailable:
+        warn(f"{CATALOGUE}: technology parity manifest unavailable, using the archive",
+             RuntimeWarning, stacklevel=3)
+        return None, None
+    try:
+        path = hf_hub_download(repo_id=f"{ORGANISATION}/{CATALOGUE}", repo_type="dataset",
+                               filename="manifest.json", revision=catalogue_sha, token=source.token)
+    except Exception:  # noqa: BLE001 - Hub downloads can fail via HTTP, transport or cache errors.
+        warn(f"{CATALOGUE}: technology parity manifest unavailable, using the archive",
+             RuntimeWarning, stacklevel=3)
+        return None, None
     return json.loads(Path(path).read_bytes()), archive_sha
 
 
