@@ -137,6 +137,19 @@ public. Both reads apply the reading rule: rows known at `as_of`, then per
 credentials cannot read. The reader raises `WorldModelNotAvailable` and
 reports the access or availability failure.
 
+### Prices by company: `get_pricing(..., security_master=True)`
+
+Off by default. With the option, a stock ticker passed to
+`pwb.datasets.get_pricing` means the company that traded under it on each
+date: the identity table, read at `security_master_as_of` (default
+`end_date`), gives the owner of the ticker over the window; the price-series
+map gives that company's series in `Stocks-Daily-Price`; its bars over those
+dates are returned under the requested ticker. `EQR` over 2005 reads the
+series now filed under `VMRK`; `VMRK` over 2005 has no bar; a copy the price
+files still carry (`duplicate_of`, e.g. `FORD`) is replaced by the series it
+repeats. Tickers absent from the SecurityMaster (ETFs, indices, crypto) are
+routed as usual.
+
 ## Pinning and local builds
 
 ```python

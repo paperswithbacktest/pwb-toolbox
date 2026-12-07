@@ -49,6 +49,7 @@ def write_master(root):
         "series_symbol": "EQR", "preferred_series_symbol": "VMRK", "entity_id": "company",
         "composite_figi": "COMPOSITE", "valid_from": dates("2024-01-01"), "valid_to": dates("2025-03-01"),
         "known_at": datetime(2025, 3, 2, tzinfo=timezone.utc), "requires_successor_observation": True,
+        "series_status": "retired_duplicate", "duplicate_of": None,
     }], edition / "price-series" / "train.parquet")
     return edition
 

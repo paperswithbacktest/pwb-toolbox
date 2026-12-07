@@ -62,7 +62,7 @@ DETAIL_COLUMNS = ["cik", "name", "source", "confidence", "valid_from", "valid_to
 SECURITY_COLUMNS = CLASS_COLUMNS + ["cik", "composite_figi", "cusip"]
 PRICE_SERIES_COLUMNS = [
     "series_symbol", "preferred_series_symbol", "entity_id", "composite_figi",
-    "valid_from", "valid_to", "known_at", "requires_successor_observation",
+    "valid_from", "valid_to", "known_at", "requires_successor_observation", "series_status", "duplicate_of",
 ]
 
 
