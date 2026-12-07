@@ -220,18 +220,25 @@ def recipe(frames, tag: str, publication, cutoff, *, top_k: int = TOP_K):
     frames = [frame for frame in frames if not frame.empty]
     if not frames:
         return pd.DataFrame()
-    returns = monthly_returns(month_end_nav(frames))
+    nav = month_end_nav(frames)
+    month_ends = nav.index.end_time.normalize()
+    cutoff_clock = pd.Timedelta(hours=23, minutes=59, seconds=59)
+    end_known_at = (month_ends + cutoff_clock).tz_localize("America/New_York")
+    closed = (month_ends.date <= tag_day) & (end_known_at <= cutoff)
+    if not closed.any():
+        return pd.DataFrame()
+    returns = monthly_returns(nav.loc[closed])
     if returns.empty:
         return pd.DataFrame()
-    returns = returns.loc[returns.index[returns.index.end_time.date <= tag_day]]
-    if returns.empty:
-        return pd.DataFrame()
+    window_proofs = pd.Series(end_known_at, index=nav.index)
     method = f"{METHOD_VERSION}:nav{tag}:factor=median:w{WINDOW_MONTHS}:k{top_k}:h{TOP_HEDGES}"
     factor = common_factor(returns)
     slugs = np.array(returns.columns)
     ids = np.array([_strategy_entity(slug, tag) for slug in slugs])
     result, previous = [], None
     for first, last in windows(returns.index):
+        # The observed end of the window also proves its earlier calendar start.
+        known_at = max(publication, window_proofs[last])
         block = returns.loc[first:last]
         cols = eligible(block)
         pos = returns.columns.get_indexer(cols)
@@ -262,7 +269,7 @@ def recipe(frames, tag: str, publication, cutoff, *, top_k: int = TOP_K):
             "src": np.where(swap, dst, src), "dst": np.where(swap, src, dst), "relation": "nav_corr",
             "weight": rho.astype("float32"), "sign": np.sign(rho).astype("int8"),
             "valid_from": first.start_time.date(), "valid_to": (last + 1).start_time.date(),
-            "known_at": publication, "source": "Strategies-NAV", "source_doc": f"{NAV_REPO}@{tag}",
+            "known_at": known_at, "source": "Strategies-NAV", "source_doc": f"{NAV_REPO}@{tag}",
             "confidence": fisher_confidence(rho, n).astype("float32"), "method": method, "evidence": evidence,
         }))
     return pd.concat(result, ignore_index=True) if result else pd.DataFrame()

@@ -84,6 +84,8 @@ def recipe(disclosures, text, earnings, cutoff, resolve_panel):
         for event, destination in zip(events, resolved.itertuples(index=False)):
             if pd.isna(destination.entity_id) or pd.isna(destination.known_at):
                 continue
+            # The exclusive next-day bound is fixed by the event-date rule.
+            # Both endpoints are known once the event date and its identity are public.
             known_at = max(event["observation"], destination.known_at)
             if known_at > cutoff:
                 continue

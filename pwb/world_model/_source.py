@@ -32,6 +32,10 @@ class WorldModelNotAvailable(LookupError):
     """A World Model table is not published, not reachable, or not readable with this token."""
 
 
+class WorldModelUnpublished(WorldModelNotAvailable):
+    """The requested World Model table is absent from the source."""
+
+
 def shard_year(path: str):
     """Year in a shard's file name (``train-2013.parquet`` -> 2013), or ``None``."""
     found = _SHARD_YEAR.search(path.replace(os.sep, "/"))
@@ -116,10 +120,12 @@ class LocalSource:
         if table in self.tables:
             return self.tables[table]
         if self.root is None:
-            raise WorldModelNotAvailable(f"{table}: no local directory given for it")
+            raise WorldModelUnpublished(f"{table}: no local directory given for it")
         directory = os.path.join(self.root, table)
+        if not os.path.exists(directory):
+            raise WorldModelUnpublished(f"{table}: not found in {self.root}")
         if not os.path.isdir(directory):
-            raise WorldModelNotAvailable(f"{table}: not found in {self.root}")
+            raise WorldModelNotAvailable(f"{table}: unreadable table directory {directory}")
         if os.path.exists(os.path.join(directory, "manifest.json")):
             return directory
         generations = sorted(
@@ -193,6 +199,12 @@ class HubSource:
                 sha, files = info.sha, sorted(s.rfilename for s in info.siblings)
                 _prepared.note_revision("hub", repo_id, sha)
         except Exception as exc:  # noqa: BLE001 - one message for every cause
+            from huggingface_hub.errors import RepositoryNotFoundError
+
+            failure = exc.__cause__ or exc
+            if (isinstance(failure, RepositoryNotFoundError) and
+                    getattr(getattr(failure, "response", None), "status_code", None) == 404):
+                raise WorldModelUnpublished(f"{table}: no published repository at the selected revision") from exc
             raise WorldModelNotAvailable(
                 f"{repo_id} could not be read ({type(exc).__name__}). It is a private "
                 "dataset: check that it is published and that HF_ACCESS_TOKEN can read it, "

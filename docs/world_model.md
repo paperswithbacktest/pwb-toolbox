@@ -108,7 +108,7 @@ An explicit relation can be calculated from dated inputs:
 | --- | --- |
 | `text_similar` | `Stocks-Yearly-Sections10K`. Cosine between business sections using the preceding year's IDF. The filing acceptance is used when available; a date-only filing becomes available at 23:59:59 New York time. |
 | `concerns` | `Stocks-Daily-Disclosures8K`, `Stocks-Daily-Text8K`, and `Stocks-Weekly-EarningSurprise`. An event needs both an available observation and an available issuer link. An earnings surprise also needs its release date. |
-| `nav_corr` | `Strategies-NAV`. Correlations of residual monthly returns over disjoint 36-month windows. No window is visible before publication of the pinned, dated NAV snapshot. |
+| `nav_corr` | `Strategies-NAV`. Correlations of residual monthly returns over disjoint 36-month windows. A window is visible only after its last month has closed and the pinned NAV snapshot is public. |
 
 ```python
 events = wm.get_graph("2025-03-03", relations="concerns", period="latest_known")
@@ -122,7 +122,8 @@ with its timezone). Expect a cold text recipe to read the input shards. It
 keeps term counts for at most two calendar years at once. Remote recipes
 read only the required Parquet columns at the pinned revision.
 
-Published graph families remain the default until parity is established.
+Published graph families remain the default until parity is established. An unreadable recipe input
+raises an error rather than falling back as if the source were unpublished.
 Use `families=[...]` to select an archived family. The events recipe uses a
 new method because the inputs and event set differ from the archive;
 select it explicitly with `method="events:v2:filings-and-earnings-surprises"`.

@@ -21,6 +21,7 @@ from ._source import (
     HubSource,
     LocalSource,
     WorldModelNotAvailable,
+    WorldModelUnpublished,
     scan,
 )
 
@@ -390,7 +391,7 @@ class WorldModel:
                 continue
             try:
                 frame = read_recipe(self, relation, cutoff)
-            except WorldModelNotAvailable:
+            except WorldModelUnpublished:
                 continue  # Existing materialized generations remain readable.
             selected.add(relation)
             if not frame.empty:

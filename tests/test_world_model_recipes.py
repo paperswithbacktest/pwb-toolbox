@@ -10,7 +10,7 @@ import pyarrow.parquet as pq
 import pytest
 import scipy.sparse as sp
 
-from pwb.world_model import WorldModel, _nav_recipe, _text_recipes
+from pwb.world_model import WorldModel, WorldModelNotAvailable, _nav_recipe, _text_recipes
 
 from test_world_model import EDGES_SCHEMA, ENTITIES_SCHEMA, IDENTIFIERS_SCHEMA, edge, entity, ident, write_table
 
@@ -141,3 +141,26 @@ def test_nav_uses_tagged_snapshot_and_returns_window_correlations(tmp_path):
     assert (result["weight"] < -0.5).any()
     short = _nav_recipe._strategy_entity("short", "2020-12-31")
     assert short not in set(result["src"]) | set(result["dst"])
+
+    frame = pd.DataFrame(rows)
+    early_publication = pd.Timestamp("2020-12-31T15:00:00Z")
+    boundary = pd.Timestamp("2021-01-01T04:59:59Z")
+    preceding = _nav_recipe.recipe([frame], "2020-12-31", early_publication, boundary - pd.Timedelta(seconds=1))
+    assert pd.to_datetime(preceding["valid_to"]).lt(pd.Timestamp("2021-01-01")).all()
+    closed = _nav_recipe.recipe([frame], "2020-12-31", early_publication, boundary)
+    latest = closed[pd.to_datetime(closed["valid_to"]).eq(pd.Timestamp("2021-01-01"))]
+    assert not latest.empty
+    assert set(latest["known_at"]) == {boundary}
+
+
+def test_unreadable_recipe_inputs_do_not_fall_through_to_an_empty_graph(tmp_path):
+    directory = tmp_path / "Stocks-Yearly-Sections10K"
+    directory.mkdir()
+    (directory / "manifest.json").write_text("{ broken")
+    write_table(tmp_path / "WorldModel-Edges-InputOutput", [
+        edge("A", "B", "io_flow", "2020-01-01", "2021-01-01", "2020-01-01"),
+    ], EDGES_SCHEMA)
+
+    wm = WorldModel(local_dir=tmp_path)
+    with pytest.raises(WorldModelNotAvailable, match="Stocks-Yearly-Sections10K.*unreadable"):
+        wm.get_graph("2020-03-10", "text_similar")
