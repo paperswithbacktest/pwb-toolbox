@@ -732,6 +732,14 @@ def _flatten_out_bars(pivot_df: pd.DataFrame, membership: "_Membership") -> None
         block = pivot_df[columns].to_numpy(copy=True)
         block[mask] = close[mask]
         pivot_df[columns] = block
+    # Nothing trades while the name is away: volume zero, as on a filled bar.
+    have = set(pivot_df.columns)
+    kept = [i for i, s in enumerate(names) if (s, "volume") in have]
+    if kept:
+        columns = [(names[i], "volume") for i in kept]
+        block = pivot_df[columns].to_numpy(dtype=float, copy=True)
+        block[mask[:, kept]] = 0.0
+        pivot_df[columns] = block
 
 
 def _session_days(index: pd.DatetimeIndex, sessions: pd.DatetimeIndex) -> pd.DatetimeIndex:
@@ -772,11 +780,15 @@ def _flatten_filled_bars(pivot_df: pd.DataFrame, filled: pd.DataFrame) -> None:
         return
     have = set(pivot_df.columns)
     for field in ("open", "high", "low", "volume"):
-        columns = [(s, field) for s in names]
-        if any(c not in have for c in columns):
+        # Per symbol: a name without the column (a mixed panel, a test frame)
+        # must not stop the others from being flattened.
+        kept = [i for i, s in enumerate(names) if (s, field) in have]
+        if not kept:
             continue
+        columns = [(names[i], field) for i in kept]
+        sub = mask[:, kept]
         block = pivot_df[columns].to_numpy(dtype=float, copy=True)
-        block[mask] = 0.0 if field == "volume" else close[mask]
+        block[sub] = 0.0 if field == "volume" else close[:, kept][sub]
         pivot_df[columns] = block
 
 
@@ -800,7 +812,7 @@ def _blank_out_bars(pivot_df: pd.DataFrame, membership: "_Membership") -> None:
     if not names:
         return
     mask = np.column_stack([membership.out[s] for s in names])
-    for field in ("open", "high", "low", "close", "nominal_close"):
+    for field in ("open", "high", "low", "close", "nominal_close", "volume"):
         columns = [(s, field) for s in names]
         if any(c not in pivot_df.columns for c in columns):
             continue
@@ -1733,6 +1745,15 @@ def run_strategy(
     (``pwb.backtesting.feeds.FEED_EXTRA_LINES``). ``False`` (default): the run
     of the releases before it.
 
+    ``data.volume`` (since 0.2.4) -- the volume of the bar as the price
+    dataset gives it: shares for ``Stocks-Daily-Price`` (back-adjusted for
+    later splits, like the close), NaN for a symbol whose dataset has none,
+    0 for a forex pair (``Forex-Daily-Price`` stores 0), zero on a forward-filled bar and on a bar
+    outside a point-in-time universe. Up to 0.2.3 the panel was loaded
+    without it and every feed read NaN. It is only read by the strategy: the
+    fills (next bar open, no volume cap on either engine's default broker)
+    and the costs (half-spread of the symbol and year) do not use it.
+
     ``futures`` -- futures roots (``["GC", "BZ"]``) the strategy trades as real
     contracts of ``Futures-Daily-Price``, on Tradewind only. Each root is one feed
     named after it, the ratio-adjusted series of the contract held (signals);
@@ -1992,7 +2013,13 @@ def run_strategy(
     pricing_kwargs = {"nominal": True} if nominal else {}
     pivot_df = pwb_ds.get_pricing(
         symbol_list=symbols,
-        fields=["open", "high", "low", "close"],
+        # "volume" since 0.2.4: before, every feed read ``data.volume`` as
+        # NaN, and a strategy computing a size, a turnover or an Amihud ratio
+        # from it computed on NaN. It is only read: no fill model of the
+        # default engines looks at it. A symbol whose dataset has no volume
+        # comes back without the column (``get_pricing`` drops an all-NaN
+        # one) and its feed reads NaN; Forex-Daily-Price stores 0.
+        fields=["open", "high", "low", "close", "volume"],
         start_date=start_date,
         extend=True,  # Extend the dataset with proxy data
         # "hold" values a position carried through an exit at its real
@@ -2093,13 +2120,29 @@ def run_strategy(
         if isinstance(pivot_df.columns, pd.MultiIndex)
         else None
     )
+    # The volume is not forward-filled: a real bar keeps the volume of its
+    # row (NaN when the source has none), a filled bar gets zero below.
+    volume_columns = [c for c in pivot_df.columns if isinstance(c, tuple) and c[1] == "volume"]
+    raw_volume = pivot_df[volume_columns].to_numpy(dtype=float, copy=True)
     pivot_df.ffill(inplace=True)  # forward-fill holes
+    if volume_columns:
+        pivot_df[volume_columns] = raw_volume
     if filled is not None:
         _flatten_filled_bars(pivot_df, filled)
     if leading_fill == "bfill":
         # 0.2.2 and before: the first real bar copied backwards -- a price
         # from the future for every bar before it. Kept for the transition.
+        # Its volume is not copied: nothing traded there.
+        leading = (
+            pivot_df[[(s, "close") for s, _ in volume_columns]].isna().to_numpy()
+            if volume_columns
+            else None
+        )
         pivot_df.bfill(inplace=True)
+        if leading is not None and leading.any():
+            block = pivot_df[volume_columns].to_numpy(dtype=float, copy=True)
+            block[leading] = 0.0
+            pivot_df[volume_columns] = block
     # "nan": the bars before a symbol's first real bar stay empty. The forward
     # fill above cannot reach them, and only ever copies the past.
     all_years = set(trading_days.year)

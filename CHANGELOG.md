@@ -3,6 +3,41 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
+## Unreleased: `data.volume` is the bar's volume, not NaN
+
+**`run_strategy` loads the volume.** It called `get_pricing(fields=["open", "high", "low",
+"close"])` since the first commit of the engine, so every feed read `data.volume` as NaN, on
+both engines. 380 published strategies read it (size, turnover, liquidity screens, Amihud);
+they computed on NaN, which in most of them means a screen that kept nothing, a fallback
+value, or a liquidity filter that never filtered. The list is in the pull request
+(`affected_strategies.txt`). The futures path's other symbols load it too.
+
+- Stocks and ETFs read the volume of their dataset. A real bar whose source has no volume
+  reads NaN (it is not forward-filled). A forward-filled bar (a hole, another market's
+  session), a bar outside a point-in-time universe (`pit_exit="liquidate"` or `"hold"`) and,
+  under `leading_fill="bfill"`, a back-filled bar before the first real one read 0. Under
+  `leading_fill="nan"` the bars before the first real one are NaN, as the prices.
+- A symbol without volume reads what its dataset stores: `Forex-Daily-Price` stores 0 (EURUSD,
+  GBPUSD read 0 on every bar); a dataset or a symbol with no volume at all has no volume column
+  in the panel and reads NaN, as before. Nothing raises. `get_pricing` asked for a field no
+  loaded dataset has returns NaN for it instead of raising `KeyError`. A strategy dividing by
+  the volume must guard against 0 and NaN alike.
+- Execution and costs do not change: the volume is only read. backtrader's default broker has
+  no `filler` and Tradewind's default fill model is `NextBarFillModel`; neither caps a fill on
+  the volume (Tradewind's `VolumeShareFillModel` exists only in the opt-in `realistic`
+  profile, which `run_strategy` does not use). Costs are the half-spread of the symbol and
+  year. Tested: same fills, commissions and NAV bit for bit with and without the volume
+  column, including a volume of 2 shares a bar under orders of thousands
+  (`tests/test_volume_feed.py`, both engines).
+- `Stocks-Daily-Price.volume` is back-adjusted to today's share basis (AAPL before its 2014
+  and 2020 splits is multiplied by 28), for the splits its close is adjusted for; the splits
+  left raw in the file's close (mostly reverse splits of small caps) are raw in the volume too.
+  **The volume of `Stocks-1Min-Price` is
+  not split-adjusted**, despite its `adj_*` columns: a minute strategy comparing volumes across
+  a split, or dividing a dollar amount by them, must adjust them itself.
+- The strategies that read the volume will move when re-measured on this version; the others
+  do not.
+
 ## 0.2.3 (December 2026): no price before a series' first real bar
 
 Four pull requests merged on `main` since 0.2.2 (#110, #112, #113, #114). Requires
