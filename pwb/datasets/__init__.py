@@ -2874,6 +2874,42 @@ def _load_for_pricing(repo_id, names, extend, shard_window, nominal=False):
         _SHARD_WINDOW.reset(token)
 
 
+#: Price datasets whose volume is absent or meaningless (0 or a tick count, no
+#: shares): a ``get_pricing`` read of "volume" that finds none there is expected
+#: and stays silent, so a forex, index, crypto, bond or commodity backtest
+#: (``run_strategy`` always asks for the volume) prints no warning.
+VOLUMELESS_PRICE_DATASETS = frozenset({
+    "Forex-Daily-Price",
+    "Indices-Daily-Price",
+    "Cryptocurrencies-Daily-Price",
+    "Bonds-Daily-Price",
+    "Commodities-Daily-Price",
+})
+
+
+def _warn_missing_fields(missing, repos, available) -> None:
+    """Warn that ``get_pricing`` returns NaN for fields no loaded dataset has.
+
+    The field used to raise ``KeyError`` in the pivot; since 0.2.4 it is NaN,
+    which a caller could take for missing rows. "volume" read only from
+    ``VOLUMELESS_PRICE_DATASETS`` is expected and not reported.
+    """
+    reported = [
+        field for field in missing
+        if not (field == "volume" and repos and set(repos) <= VOLUMELESS_PRICE_DATASETS)
+    ]
+    if not reported:
+        return
+    have = sorted(c for c in available if c not in ("symbol",))
+    warnings.warn(
+        f"get_pricing: no loaded dataset provides {', '.join(repr(f) for f in reported)}; "
+        f"returned as NaN. Datasets loaded: {', '.join(repos) or 'none'}. "
+        f"Fields available: {', '.join(have) or 'none'}.",
+        UserWarning,
+        stacklevel=3,
+    )
+
+
 @_prepared.cached("get_pricing", skip=lambda arguments: _SUPERSET_READS.get())
 def get_pricing(
     symbol_list,
@@ -3137,12 +3173,13 @@ def get_pricing(
         for field in nominal_fields.intersection(fields):
             if field not in df.columns:
                 df[field] = np.nan
-    for field in fields:
-        # A dataset without the field (``volume`` on a forex-only or an
-        # index-only panel): NaN, dropped by the pivot below like any all-NaN
-        # column, instead of a KeyError.
-        if field not in df.columns:
-            df[field] = np.nan
+    missing = [field for field in fields if field not in df.columns]
+    if missing and not df.empty:
+        _warn_missing_fields(missing, sorted(loaded), df.columns)
+    for field in missing:
+        # A dataset without the field: NaN, dropped by the pivot below like
+        # any all-NaN column, instead of a KeyError.
+        df[field] = np.nan
     prices = df.pivot_table(values=fields, index=df.index, columns="symbol")
     prices = prices.swaplevel(axis=1).sort_index(axis=1)
 
