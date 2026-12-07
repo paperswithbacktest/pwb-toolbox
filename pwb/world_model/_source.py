@@ -210,7 +210,10 @@ class HubSource:
             failure = exc.__cause__ or exc
             if (isinstance(failure, RepositoryNotFoundError) and
                     getattr(getattr(failure, "response", None), "status_code", None) == 404):
-                raise WorldModelUnpublished(f"{table}: no published repository at the selected revision") from exc
+                raise WorldModelNotAvailable(
+                    f"{repo_id} returned 404; the repository may be absent or private "
+                    "and inaccessible to the supplied credentials."
+                ) from exc
             raise WorldModelNotAvailable(
                 f"{repo_id} could not be read ({type(exc).__name__}). It is a private "
                 "dataset: check that it is published and that HF_ACCESS_TOKEN can read it, "

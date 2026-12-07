@@ -126,6 +126,13 @@ present on the trading session. An unpublished table raises
 `WorldModelUnpublished`. An unreadable manifest or Parquet raises
 `WorldModelNotAvailable` and identifies the table.
 
+Each selected SecurityMaster shard must declare the dated boundary format
+`pwb.security_master.known_at=max_boundary_evidence_v1` in its Parquet
+metadata. Use a generation built with that format for both identity and
+price-series reads. A Hub 404 may indicate a private dataset that the
+credentials cannot read. The reader raises `WorldModelNotAvailable` and
+reports the access or availability failure.
+
 ## Pinning and local builds
 
 ```python

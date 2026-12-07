@@ -10,9 +10,10 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.dataset as ds
+import pyarrow.parquet as pq
 
 from . import _pit
-from ._security_recipe import CLASS_COLUMNS, SECURITY_MASTER, issuer_edges
+from ._security_recipe import BOUNDARY_SCHEMA_METADATA, CLASS_COLUMNS, SECURITY_MASTER, issuer_edges
 from ._source import (
     EDGES_PREFIX,
     ENTITIES,
@@ -320,6 +321,13 @@ class WorldModel:
     def _read_security_master(self, cutoff, subdirectory, columns):
         try:
             paths = self.source.files(SECURITY_MASTER, max_year=cutoff.year, subdirectory=subdirectory)
+            for path in paths:
+                metadata = pq.read_schema(path).metadata or {}
+                if any(metadata.get(key) != value for key, value in BOUNDARY_SCHEMA_METADATA.items()):
+                    raise WorldModelNotAvailable(
+                        f"{SECURITY_MASTER}: {path} lacks the point-in-time boundary format; "
+                        "select a generation built with the dated boundary proofs."
+                    )
             table = scan(paths, columns=columns, filter=_known_filter(cutoff))
             if table is not None and (missing := set(columns) - set(table.column_names)):
                 raise ValueError(f"missing columns: {', '.join(sorted(missing))}")

@@ -8,6 +8,7 @@ from . import _pit
 
 SECURITY_MASTER = "WorldModel-SecurityMaster"
 ISSUER_METHOD = "reference:v0.2"
+BOUNDARY_SCHEMA_METADATA = {b"pwb.security_master.known_at": b"max_boundary_evidence_v1"}
 CLASS_COLUMNS = [
     "entity_id", "security_entity_id", "share_class_figi", "valid_from", "valid_to", "known_at",
 ]
