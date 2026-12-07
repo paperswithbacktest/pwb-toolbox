@@ -75,6 +75,24 @@ def test_text_recipe_primitives_match_published_lazy_prices_cosine():
     assert new_vector.multiply(old_vector).sum() == pytest.approx(0.516031027, abs=1e-6)
 
 
+def test_text_peers_match_the_pinned_industry_momentum_paper():
+    # Directed output of papers@fb2548530965102def654a45355351bdd9bd5f3e,
+    # published/text_based_industry_momentum/strategy.py::text_peers.
+    def filing(cik, day, terms):
+        return dict(cik=str(cik), symbol=f"S{cik}", date=day, section="business", text=terms,
+                    filing_url=f"https://www.sec.gov/{cik:010d}-{day[2:4]}-000001")
+
+    previous = [filing(1, "2019-04-04", "turbine rotor blade")]
+    previous.extend(filing(i, "2019-04-04", "restaurant menu lunch") for i in range(2, 102))
+    current = [filing(102, "2020-03-10", "turbine rotor blade"), filing(103, "2020-03-11", "rotor blade")]
+    features = {year: _text_recipes.year_features(pd.DataFrame(rows))
+                for year, rows in ((2019, previous), (2020, current))}
+    result = _text_recipes.text_peers(lambda year: features.get(year, (None, None)), [2019, 2020])
+    keys = sorted((int(row.cik), row.date.strftime("%Y-%m-%d"), int(row.cik_peer))
+                  for row in result.itertuples())
+    assert keys == [(102, "2020-03-10", 1), (103, "2020-03-11", 1), (103, "2020-03-11", 102)]
+
+
 def test_events_exclude_earlier_snapshots_of_unannounced_earnings(tmp_path):
     identities = [
         ident("ISSUER", "0000000010", "2017-01-01", None, "2017-01-01", scheme="cik"),
