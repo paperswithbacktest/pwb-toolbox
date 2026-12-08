@@ -1,7 +1,7 @@
 """WM strategy correlations from monthly NAV returns, using the producer's method."""
 
 from base64 import b32encode
-from datetime import date
+from datetime import date, timedelta
 from hashlib import sha256
 
 import numpy as np
@@ -33,6 +33,12 @@ from .c105_nav_kernel import (
 NAV_REPO = "paperswithbacktest/Strategies-NAV"
 
 
+def nav_input_end(tag: str, cutoff) -> date:
+    """Exclusive NAV observation date in New York, bounded by the snapshot tag."""
+    reading_day = pd.Timestamp(cutoff).tz_convert("America/New_York").date()
+    return min(reading_day, date.fromisoformat(tag) + timedelta(days=1))
+
+
 def _strategy_entity(slug, tag):
     digest = sha256(f"pwb_strategy:{slug}@nav{tag}".encode("utf-8")).digest()
     return "E" + b32encode(digest).decode("ascii")[:12]
@@ -45,8 +51,8 @@ def recipe(frames, tag: str, publication, cutoff, *, top_k: int = TOP_K):
         raise ValueError("The NAV snapshot publication requires a timezone")
     if publication > cutoff:
         return pd.DataFrame()
-    tag_day = date.fromisoformat(tag)
-    frames = [frame.loc[pd.to_datetime(frame["date"]).dt.date <= tag_day] for frame in frames if not frame.empty]
+    end = nav_input_end(tag, cutoff)
+    frames = [frame.loc[pd.to_datetime(frame["date"]).dt.date < end] for frame in frames if not frame.empty]
     frames = [frame for frame in frames if not frame.empty]
     if not frames:
         return pd.DataFrame()
@@ -54,7 +60,7 @@ def recipe(frames, tag: str, publication, cutoff, *, top_k: int = TOP_K):
     month_ends = nav.index.end_time.normalize()
     cutoff_clock = pd.Timedelta(hours=23, minutes=59, seconds=59)
     end_known_at = (month_ends + cutoff_clock).tz_localize("America/New_York")
-    closed = (month_ends.date <= tag_day) & (end_known_at <= cutoff)
+    closed = (month_ends.date < end) & (end_known_at <= cutoff)
     if not closed.any():
         return pd.DataFrame()
     returns = monthly_returns(nav.loc[closed])

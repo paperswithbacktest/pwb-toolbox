@@ -211,12 +211,27 @@ def test_nav_uses_tagged_snapshot_and_returns_window_correlations(tmp_path):
     frame = pd.DataFrame(rows)
     early_publication = pd.Timestamp("2020-12-31T15:00:00Z")
     boundary = pd.Timestamp("2021-01-01T04:59:59Z")
-    preceding = _nav_recipe.recipe([frame], "2020-12-31", early_publication, boundary - pd.Timedelta(seconds=1))
+    preceding = _nav_recipe.recipe([frame], "2020-12-31", early_publication, boundary)
     assert pd.to_datetime(preceding["valid_to"]).lt(pd.Timestamp("2021-01-01")).all()
-    closed = _nav_recipe.recipe([frame], "2020-12-31", early_publication, boundary)
+    closed = _nav_recipe.recipe([frame], "2020-12-31", early_publication, boundary + pd.Timedelta(seconds=1))
     latest = closed[pd.to_datetime(closed["valid_to"]).eq(pd.Timestamp("2021-01-01"))]
     assert not latest.empty
     assert set(latest["known_at"]) == {boundary}
+
+    # A bare date maps to the end of day D. Neither that reader nor the
+    # Parquet projection may use D's closing NAV in the signal for D.
+    (directory / "publication.json").write_text(json.dumps({
+        "tag": "2020-12-31", "published_at": early_publication.isoformat(),
+    }))
+    opts = dict(relations="nav_corr", recipes=True, period="latest_known")
+    on_d = wm.get_graph("2020-12-31", **opts)
+    assert not on_d.empty
+    assert pd.to_datetime(on_d["valid_to"]).lt(pd.Timestamp("2021-01-01")).all()
+    modified = [{**row, "value": row["value"] * 10} if row["date"] == date(2020, 12, 31) else row for row in rows]
+    write_input(tmp_path, "Strategies-NAV", modified)
+    pd.testing.assert_frame_equal(wm.get_graph("2020-12-31", **opts), on_d)
+    following = wm.get_graph("2021-01-01", **opts)
+    assert pd.to_datetime(following["valid_to"]).eq(pd.Timestamp("2021-01-01")).any()
 
 
 def test_unreadable_recipe_inputs_do_not_fall_through_to_an_empty_graph(tmp_path):

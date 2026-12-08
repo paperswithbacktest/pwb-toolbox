@@ -108,7 +108,7 @@ Use `recipes=True` to compute an explicitly requested relation from dated inputs
 | --- | --- |
 | `text_similar` | `Stocks-Yearly-Sections10K`. Cosine between business sections using the preceding year's IDF. The filing acceptance is used when available; a date-only filing becomes available at 23:59:59 New York time. |
 | `concerns` | `Stocks-Daily-Disclosures8K`, `Stocks-Daily-Text8K`, and `Stocks-Weekly-EarningSurprise`. An event needs both an available observation and an available issuer link. An earnings surprise also needs its release date. |
-| `nav_corr` | `Strategies-NAV`. Correlations of residual monthly returns over disjoint 36-month windows. A window is visible only after its last month has closed and the pinned NAV snapshot is public. |
+| `nav_corr` | `Strategies-NAV`. Correlations of residual monthly returns over disjoint 36-month windows. For a New York reading date D, the latest eligible NAV is the last close strictly before D, including for a date without a time. The window must have closed and the pinned NAV snapshot must be public. |
 
 ```python
 events = wm.get_graph("2025-03-03", relations="concerns", period="latest_known", recipes=True)

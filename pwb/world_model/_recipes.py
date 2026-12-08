@@ -36,7 +36,7 @@ def _projected_paths(source, name, cutoff):
     return source.files(name, max_year=cutoff.year), None
 
 
-def _dataset(inputs, cutoff, columns, date_column, *, year=None, section=None):
+def _dataset(inputs, cutoff, columns, date_column, *, year=None, section=None, before_day=None):
     paths, filesystem = inputs
     if year is not None:
         paths = [path for path in paths if shard_year(path) in (None, year)]
@@ -52,6 +52,8 @@ def _dataset(inputs, cutoff, columns, date_column, *, year=None, section=None):
         return day
 
     end = cutoff.tz_convert("America/New_York").date() + pd.Timedelta(days=1)
+    if before_day is not None:
+        end = min(end, before_day)
     if year is not None:
         end = min(end, date(year + 1, 1, 1))
     expression = pc.field(date_column) < boundary(end)
@@ -122,11 +124,12 @@ def read_recipe(model, relation, cutoff):
 
         return recipe(disclosures, text, earnings, cutoff, model.resolve_panel, first_known)
     if relation == "nav_corr":
-        from ._nav_recipe import recipe
+        from ._nav_recipe import nav_input_end, recipe
 
         tag, publication = _nav_publication(source)
         if publication > cutoff:
             return pd.DataFrame()
-        nav = _dataset(_projected_paths(source, "Strategies-NAV", cutoff), cutoff, ("slug", "date", "value"), "date")
+        nav = _dataset(_projected_paths(source, "Strategies-NAV", cutoff), cutoff, ("slug", "date", "value"), "date",
+                       before_day=nav_input_end(tag, cutoff))
         return recipe([nav], tag, publication, cutoff)
     raise ValueError(f"Unknown graph recipe: {relation}")
