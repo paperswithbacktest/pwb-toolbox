@@ -3,6 +3,37 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
+## Unreleased (aimed at 0.2.5): the price panel read one period at a time, opt-in
+
+**`run_strategy(..., load_period_years=N)`** (or `PWB_LOAD_PERIOD_YEARS=N`) passes
+`period_years=N` to `get_pricing`, which then reads the stocks and ETFs N calendar years at a
+time, outside the shard memo and on the system Arrow allocator, and pivots each period before
+reading the next. Default off: one read, as before, bit for bit.
+
+- The panel is the single read's, cell for cell: values, dates, column order, column *levels*
+  (the harness walks `columns.levels[0]`) and routes. Only names whose rows are independent of
+  one another are cut; a ticker both the ETF and stock feeds carry, a reused ticker, an ETF
+  extended by its proxy, every other repository (forex, indices, bonds...) and
+  `security_master=True` stay one read of the whole window. `tests/test_period_loading.py`.
+- Measured (8 Dec 2026, cache off): empty run of 1 422 stocks 1990-2026, `nominal=True`:
+  6.1 GB peak RSS and 42 s read at once, 3.4 to 4.3 GB and 21-28 s by year. The loader itself
+  stays at ~2.1 GB (panel 0.6 GB); what remains is the harness's copies of the panel (forward
+  fill, feeds, cost tables), which this change does not touch.
+- Five published strategies (seed 20261208) replayed both ways: NAV bit-identical for four,
+  within 1.5e-15 for the fifth, whose own result varies by 1.9e-15 between two full runs
+  (it iterates sets of tickers).
+- `nominal_price` returns an empty shard-less frame as is instead of raising (a period before
+  the table starts).
+- The harness no longer copies the panel around (both modes): the flatten, blank and volume
+  steps write into the panel's array instead of `pivot_df[columns] = block`, each feed is a
+  read-only view on its columns instead of `pivot_df[symbol].copy()`, the reindex is skipped
+  when every row is a session, the close copy and the saved volume are dropped once used, the
+  Roll fallback reads by period when the panel did, and the allocators' free pages are handed
+  back before `cerebro.run`. Same cells, same NAV bit for bit (`tests/test_panel_copies.py`,
+  five published strategies). Empty run of 1 422 stocks by year, peak RSS through the 4 GB-capped queue (8 Dec 2026, two runs
+  each): 4.26-4.28 GB (stopped) before, 3.36-3.40 after the in-place writes and views,
+  3.21-3.23 with the Roll fallback by period, 2.6-2.7 GB with everything.
+
 ## 0.2.4 (2026-12-08): `data.volume` is the bar's volume, SecurityMaster, World Model relations
 
 Ten pull requests merged on `main` since 0.2.3 (#118 to #127; #116 stays open). Same

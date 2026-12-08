@@ -474,11 +474,19 @@ def _read_piece(path, symbols, columns, window, generation, budget) -> tuple[pd.
     return frame, True
 
 
-def _read_parquet_files(paths: list[str], desc: str, symbols=None, columns=None, window=None) -> pd.DataFrame:
+#: The dataset whose shards a ``get_pricing(..., period_years=N)`` read is
+#: loading one period at a time: those reads skip the memo (see
+#: ``_pricing_by_period``), every other read -- the split table behind
+#: ``nominal``, the proxies behind ``extend`` -- goes through it as usual.
+_UNMEMOISED_DATASET: ContextVar = ContextVar("pwb_unmemoised_dataset", default=None)
+
+
+def _read_parquet_files(paths: list[str], desc: str, symbols=None, columns=None, window=None,
+                        memo=True) -> pd.DataFrame:
     if not paths:
         raise ValueError("No parquet files provided.")
 
-    budget = _read_memo_budget()
+    budget = _read_memo_budget() if memo else 0
     generation = _READ_MEMO.next_generation()
     iterator = tqdm(paths, desc=desc, unit="file") if len(paths) > 1 else paths
     frames = []
@@ -1007,7 +1015,8 @@ def _load_dataset_from_pwb(dataset_name: str, split: str, pwb_api_key: str, symb
         return _empty_frame(columns)
     sources = _api_fetch_all(dataset_name, files, index, root)
     return _read_parquet_files(sources, desc=f"Load {dataset_name}", symbols=symbols,
-                               columns=columns, window=_row_window(window))
+                               columns=columns, window=_row_window(window),
+                               memo=_UNMEMOISED_DATASET.get() != dataset_name)
 
 
 def _list_hf_split_parquet_files(repo_files: list[str], split: str) -> list[str]:
@@ -1123,7 +1132,8 @@ def _load_dataset_from_hf(dataset_name: str, split: str, hf_token: str, symbols=
         for file_name in iterator
     ]
     return _read_parquet_files(local_files, desc=f"Load {dataset_name}", symbols=symbols,
-                               columns=columns, window=_row_window(window))
+                               columns=columns, window=_row_window(window),
+                               memo=_UNMEMOISED_DATASET.get() != dataset_name)
 
 STOCKS_DAILY_DATASET = "Stocks-Daily-Price"
 
@@ -2874,6 +2884,236 @@ def _load_for_pricing(repo_id, names, extend, shard_window, nominal=False):
         _SHARD_WINDOW.reset(token)
 
 
+# --------------------------------------------------------------------------- #
+# ``get_pricing`` one period at a time (``period_years``)                     #
+# --------------------------------------------------------------------------- #
+# Read in one go, a panel holds several copies of the whole history at some
+# point: the long frame of every row (strings and date objects included), the
+# memo keeping each shard as read (up to ``PWB_READ_MEMO_MB``), their
+# concatenation, the sort and the pivot. 600 stocks over 1990-2026 (a 0.27 GB
+# panel) peak at 3.4 GB in ``get_pricing`` alone. With ``period_years=N`` the
+# names that allow it are read N calendar years at a time -- the shards of
+# the period, outside the memo -- and each period is pivoted before the next
+# one is read, so the loader holds one period of long rows on top of the panel
+# it is building.
+#
+# The panel is the one the single read returns, cell for cell, column levels
+# included. Everything ``get_pricing`` does to a row of those names depends on
+# that row alone: the adjustment (``adj_close / close`` of the row), the
+# nominal price (the splits dated after the row), the point-in-time cut (the
+# membership of the row's date), the window, and the pivot (one cell per date
+# and symbol). What reads a whole series stays a single read of the whole
+# window, as before: a ticker both the ETF and the stock feed carry (the two
+# series are compared), a reused ticker (instruments ranked by sessions in the
+# window), an ETF extended by its proxy (scaled at the ETF's first close), and
+# every repository other than the two monthly-sharded ones (forex directions,
+# index currencies, bond rates). ``security_master=True`` is never cut.
+def _pricing_periods(start_date, end_date, years):
+    """``[(first day, last day), ...]``: blocks of ``years`` calendar years that
+    cover ``[start_date, end_date]``, or ``None`` when the window cannot be cut
+    that way (an open side, a time of day or a zone, an empty window)."""
+    if years is None:
+        return None
+    if isinstance(years, bool) or int(years) != years or years < 1:
+        raise ValueError(f"period_years={years!r}: a whole number of years, 1 or more")
+    if start_date is None or end_date is None:
+        return None
+    try:
+        lo, hi = pd.Timestamp(start_date), pd.Timestamp(end_date)
+    except (ValueError, TypeError):
+        return None
+    if lo.tzinfo is not None or hi.tzinfo is not None:
+        return None
+    if lo != lo.normalize() or hi != hi.normalize() or lo > hi:
+        return None
+    out = []
+    while lo <= hi:
+        last = min(pd.Timestamp(year=lo.year + int(years), month=1, day=1) - pd.Timedelta(days=1), hi)
+        out.append((lo, last))
+        lo = last + pd.Timedelta(days=1)
+    return out
+
+
+def _period_names(grouped, extend, contested, reused_names) -> dict:
+    """``{repository: [names]}`` that ``get_pricing`` may read one period at a time."""
+    out = {}
+    for repo_id in _PRUNABLE_REPOS:
+        names = [
+            name for name in dict.fromkeys(grouped.get(repo_id, ()))
+            if name not in contested and name not in reused_names
+            and not (repo_id == "ETFs-Daily-Price" and extend and name in _ETF_PROXIES)
+        ]
+        if names:
+            out[repo_id] = names
+    return out
+
+
+@contextmanager
+def _system_arrow_pool():
+    """Arrow's allocations on the system allocator for the duration.
+
+    The default pool of the macOS and Linux wheels, mimalloc, keeps what the
+    parquet reads free in its own segments: after the 37 yearly reads of
+    1 422 stocks the process held 2.07 GB, against 1.56 GB with the system
+    allocator (same panel; measured 8 Dec 2026). The pool only decides where
+    the bytes live, never what they are.
+    """
+    previous = pa.default_memory_pool()
+    if previous.backend_name == "system":
+        yield
+        return
+    pa.set_memory_pool(pa.system_memory_pool())
+    try:
+        yield
+    finally:
+        pa.set_memory_pool(previous)
+
+
+def _pricing_by_period(grouped, by_period, periods, **kwargs):
+    """The panel of ``get_pricing``, read one period at a time; ``None`` when no
+    row falls in the window (``get_pricing`` then reads as it always did, and
+    returns the empty panel it always returned)."""
+    with _system_arrow_pool():
+        return _pricing_by_period_reads(grouped, by_period, periods, **kwargs)
+
+
+def _pricing_by_period_reads(grouped, by_period, periods, *, contested, reused, fields, extend,
+                             nominal, pit_top_n, pit_cut, pit_only, start_date, end_date,
+                             keep_single_level):
+    reused_names = {name for names in reused.values() for name in names}
+    first_member = None
+    if pit_top_n is not None and not pit_cut:
+        from .pit_universe import load_pit_universe
+
+        first_member = load_pit_universe(*pit_top_n)["date"].min()
+
+    def rows(frames):
+        # The steps of ``get_pricing`` between the concatenation and the pivot.
+        df = pd.concat(frames, ignore_index=True)
+        if pit_top_n is not None and pit_cut and not df.empty:
+            from .pit_universe import apply_pit_membership
+
+            df = apply_pit_membership(df, *pit_top_n, only=pit_only)
+        df["date"] = pd.to_datetime(df["date"])
+        if first_member is not None and not df.empty:
+            early = df["symbol"].astype(str).isin(pit_only) & (df["date"] < first_member)
+            df = df[~early]
+        df.set_index("date", inplace=True)
+        df.sort_index(inplace=True)
+        return df.loc[start_date:end_date]
+
+    columns, symbols = set(), set()
+
+    def pivot(df):
+        columns.update(df.columns)
+        symbols.update(df["symbol"].unique())
+        if df.empty:
+            return None
+        df = df.copy() if any(f not in df.columns for f in fields) else df
+        for field in fields:
+            if field not in df.columns:
+                df[field] = np.nan
+        return df.pivot_table(values=fields, index=df.index, columns="symbol")
+
+    # The names that stay a single read, exactly as the single read does them.
+    loaded = {}
+    for repo_id, syms in grouped.items():
+        cut = by_period.get(repo_id, ())
+        names = [name for name in dict.fromkeys(syms) if name not in cut]
+        if not names:
+            continue
+        ext_flag = extend if repo_id != "Indices-Daily-Price" else False
+        # What is left of a monthly-sharded repository is a contested, reused
+        # or proxied name, which the single read never windows either.
+        shard_window = _pricing_shard_window(
+            repo_id, names, ext_flag, contested, reused_names, start_date, end_date
+        )
+        df_part = _load_for_pricing(repo_id, names, ext_flag, shard_window, nominal)
+        if not df_part.empty:
+            loaded[repo_id] = df_part
+    loaded = _arbitrate_collisions(loaded, contested, start_date, end_date)
+    loaded = _resolve_reused_tickers(loaded, reused, start_date, end_date)
+    routes = _loaded_routes(grouped, loaded, contested | set(reused))
+    frames = [frame for frame in loaded.values() if not frame.empty]
+    whole = pivot(rows(frames)) if frames else None
+    del frames
+    repos = set(loaded)
+    loaded = None
+
+    blocks = []
+    for lo, hi in periods:
+        window = _Window(lo, hi, rows=False)
+        parts = []
+        for repo_id, names in by_period.items():
+            # Each period's shards are read once: kept in the memo, they would
+            # pile up to the whole history this exists to avoid holding.
+            token = _UNMEMOISED_DATASET.set(repo_id)
+            try:
+                part = _load_for_pricing(repo_id, names, extend, window, nominal)
+            finally:
+                _UNMEMOISED_DATASET.reset(token)
+            if not part.empty:
+                parts.append(part)
+                repos.add(repo_id)
+        wide = pivot(rows(parts).loc[lo:hi]) if parts else None
+        del parts
+        side = whole.loc[lo:hi] if whole is not None else None
+        pieces = [w for w in (side, wide) if w is not None and not w.empty]
+        if len(pieces) == 2:
+            blocks.append(pd.concat(pieces, axis=1).sort_index())
+        elif pieces:
+            blocks.append(pieces[0])
+    if not blocks:
+        return None
+
+    nominal_fields = set(NOMINAL_COLUMNS.values())
+    missing = [
+        field for field in fields
+        if field not in columns and not (nominal and field in nominal_fields)
+    ]
+    if missing:
+        _warn_missing_fields(missing, sorted(repos), columns)
+    # One allocation for the panel, filled block by block, each block freed
+    # once copied in: ``concat`` + ``swaplevel`` + ``sort_index`` would hold
+    # up to four copies of the panel at once. The layout is the pivot's: the
+    # columns sorted by (symbol, field), one float64 block, one row per date.
+    # The single read's pivot keeps every symbol and field in the levels of its
+    # columns, those without a value included (an unused level); the harness
+    # walks ``columns.levels[0]``, so the levels are rebuilt as it has them.
+    sym_level = pd.Index(sorted(symbols), dtype=object)
+    field_level = pd.Index(sorted(fields), dtype=object)
+    names = list(blocks[0].columns.names)[::-1]  # [symbol, None] once swapped
+    labels = sorted({(sym, field) for block in blocks for field, sym in block.columns})
+    position = {label: i for i, label in enumerate(labels)}
+    index = blocks[0].index.append([block.index for block in blocks[1:]]) if len(blocks) > 1 \
+        else blocks[0].index
+    values = np.full((len(labels), len(index)), np.nan)
+    row = 0
+    while blocks:
+        block = blocks.pop(0)
+        at = [position[(sym, field)] for field, sym in block.columns]
+        values[at, row:row + len(block)] = block.to_numpy(dtype=float).T
+        row += len(block)
+        del block
+    columns_index = pd.MultiIndex(
+        levels=[sym_level, field_level],
+        codes=[
+            sym_level.get_indexer([sym for sym, _ in labels]),
+            field_level.get_indexer([field for _, field in labels]),
+        ],
+        names=names,
+    )
+    prices = pd.DataFrame(values.T, index=index, columns=columns_index, copy=False)
+    del values
+    if keep_single_level:
+        if isinstance(prices.columns, pd.MultiIndex):
+            prices.columns = [
+                col if not isinstance(col, tuple) else col[-1] for col in prices.columns
+            ]
+    prices.attrs["pwb_routes"] = routes
+    return prices
+
+
 #: Price datasets whose volume is absent or meaningless (0 or a tick count, no
 #: shares): a ``get_pricing`` read of "volume" that finds none there is expected
 #: and stays silent, so a forex, index, crypto, bond or commodity backtest
@@ -2922,6 +3162,7 @@ def get_pricing(
     nominal=False,
     security_master=False,
     security_master_as_of=None,
+    period_years=None,
 ):
     """
     Fetch OHLC pricing for the requested symbols.
@@ -2970,6 +3211,15 @@ def get_pricing(
     security_master_as_of : date-like, optional
         Knowledge cutoff of the identity read (who owned a ticker when).
         Defaults to ``end_date``.
+    period_years : int, optional
+        Read the stocks and ETFs ``period_years`` calendar years at a time and
+        pivot each period before reading the next, instead of reading the whole
+        window at once: the peak memory of the read is the panel plus one
+        period of rows, not several copies of the whole history. The panel is
+        the same, cell for cell (see ``_pricing_by_period`` for which names
+        are cut and why the result cannot differ). ``None`` (default): one
+        read, as before. Ignored with ``security_master=True`` and when either
+        date is open.
 
     Returns
     -------
@@ -3103,6 +3353,21 @@ def get_pricing(
 
         # The map is a map of Stocks-Daily-Price: its series go there directly.
         grouped[STOCKS_DAILY_DATASET].extend(security_master_prices.series_needed(resolved_pieces))
+
+    periods = None if resolved_pieces else _pricing_periods(start_date, end_date, period_years)
+    if periods:
+        by_period = _period_names(
+            grouped, extend, contested, {name for names in reused.values() for name in names}
+        )
+        if by_period:
+            prices = _pricing_by_period(
+                grouped, by_period, periods, contested=contested, reused=reused,
+                fields=fields, extend=extend, nominal=nominal, pit_top_n=pit_top_n,
+                pit_cut=pit_cut, pit_only=pit_added - explicit, start_date=start_date,
+                end_date=end_date, keep_single_level=keep_single_level,
+            )
+            if prices is not None:
+                return prices
 
     loaded = {}
     pruned = []
