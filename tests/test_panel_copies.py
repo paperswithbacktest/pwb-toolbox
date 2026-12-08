@@ -44,6 +44,11 @@ class ReindexTest(unittest.TestCase):
                 self.assertTrue(out.index.equals(days))
                 self.assertTrue(be._panel_values(out).flags.f_contiguous)
 
+    def test_same_rows_in_columns_is_not_copied(self):
+        laid = be._reindex_panel(_panel(), _panel().index[1:])
+        out = be._reindex_panel(laid, laid.index)
+        self.assertTrue(np.shares_memory(be._panel_values(out), be._panel_values(laid)))
+
     def test_mixed_dtypes_fall_back(self):
         panel = _panel()
         panel[("A", "volume")] = panel[("A", "volume")].astype(np.float32)

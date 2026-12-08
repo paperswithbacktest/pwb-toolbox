@@ -768,6 +768,11 @@ def _reindex_panel(pivot_df: pd.DataFrame, trading_days: pd.DatetimeIndex) -> pd
     values = _panel_values(pivot_df)
     if values is None or not trading_days.is_unique or not pivot_df.index.is_unique:
         return pivot_df.reindex(trading_days)
+    if values.flags.f_contiguous and pivot_df.index.equals(trading_days):
+        # Every row is a session already (the period read lays its panel out
+        # in columns): the same cells, without the copy. ``run_strategy`` owns
+        # the frame ``get_pricing`` returned -- the era cut writes into it.
+        return pd.DataFrame(values, index=trading_days, columns=pivot_df.columns, copy=False)
     rows = pivot_df.index.get_indexer(trading_days)
     missing = rows < 0
     take = np.where(missing, 0, rows)
