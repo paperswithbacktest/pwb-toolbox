@@ -8,7 +8,8 @@ at a date**. The tables are private datasets on the Hugging Face Hub:
 |---|---|
 | `WorldModel-Entities` | One row per version of an entity (name, type, country) |
 | `WorldModel-Identifiers` | Tickers, CIKs, CUSIPs... mapped to an `entity_id`, with time intervals |
-| `WorldModel-Edges-<Family>` | Relations between entities, one dataset per family |
+| `WorldModel-Edges` | Relations between entities: the certified families in one store, read by default |
+| `WorldModel-Edges-<Family>` | Relations between entities, one dataset per family (Research, TextSimilarity; rollback) |
 
 Reading them needs a Hub token that can see them (`HF_ACCESS_TOKEN`, or
 `huggingface-cli login`).
@@ -187,7 +188,13 @@ model.resolve("GOOGL", "2024-01-02")
 
 A backtest is reproducible from `(as_of, method, revision)`. Without a
 revision, the current commit of each table is read and recorded by the
-prepared-data cache.
+prepared-data cache, except the edges: the certified families are read from
+the `WorldModel-Edges` store at a commit pinned in the package (0.2.5:
+`b1cc3bb8`). `revision={"WorldModel-Edges": "<sha>"}` reads another commit of
+the store, `{"WorldModel-Edges": None}` the per-family `WorldModel-Edges-<Family>`
+repositories, and a family pin (`{"WorldModel-Edges-Strategy": "<sha>"}`) takes
+precedence over the store. Research and TextSimilarity are read from their own
+repositories.
 
 `WorldModel(local_dir=...)`, or the `PWB_WORLD_MODEL_DIR` environment
 variable, reads a local build instead of the Hub: one sub-directory per table,

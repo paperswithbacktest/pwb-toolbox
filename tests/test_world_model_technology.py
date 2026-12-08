@@ -68,7 +68,8 @@ def test_unreachable_hub_catalogue_manifest_falls_back_to_archive(tmp_path, monk
                                         "2020-06-02", method=METHOD, weight=1.0)], EDGES_SCHEMA)
     local = WorldModel(local_dir=tmp_path)
     monkeypatch.delenv("PWB_WORLD_MODEL_DIR", raising=False)
-    remote = WorldModel(token="test-token")
+    # The live catalogue only serves the per-family archive (rollback path).
+    remote = WorldModel(revision={CONSOLIDATED: None}, token="test-token")
     monkeypatch.setattr(remote.source, "snapshot", lambda table: (table, ["train-2020.parquet"]))
     monkeypatch.setattr(remote.source, "files", local.source.files)
     with patch("huggingface_hub.hf_hub_download", side_effect=TimeoutError), pytest.warns(

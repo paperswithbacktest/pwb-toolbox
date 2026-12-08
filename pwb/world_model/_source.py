@@ -22,6 +22,13 @@ ENTITIES = "WorldModel-Entities"
 IDENTIFIERS = "WorldModel-Identifiers"
 EDGES_PREFIX = "WorldModel-Edges-"
 UNIFIED_EDGES = "WorldModel-Edges"
+#: Certified commit of the consolidated edge store read by default (data-api #306).
+#: ``revision={"WorldModel-Edges": None}`` reads the per-family repositories instead.
+DEFAULT_EDGES_REVISION = "b1cc3bb8624a0ceb30e4f75ec45e568f5ec326cd"
+#: Legacy families whose repositories also shipped an ``entities.parquet`` (null
+#: ``sign``) in each generation, so a read without a relation filter typed
+#: ``sign`` as float64 there. The consolidated store holds edges only.
+LEGACY_ENTITY_FAMILIES = frozenset({"Events", "Evidence", "Markets", "Strategy"})
 INPUT_OUTPUT = EDGES_PREFIX + "InputOutput"
 #: A directory holding one sub-directory per table (``WorldModel-Identifiers/``...).
 LOCAL_DIR_ENV = "PWB_WORLD_MODEL_DIR"
@@ -263,9 +270,21 @@ class HubSource:
     ``revision`` pins every table to one commit (``str``), or each table to its
     own (``{"WorldModel-Identifiers": "<sha>", ...}``); unpinned tables are
     read at their current revision, which the prepared-data cache records.
+    The edge families are read from the consolidated ``WorldModel-Edges``
+    store at :data:`DEFAULT_EDGES_REVISION` unless the mapping sets
+    ``WorldModel-Edges`` itself (``None`` reads the per-family repositories)
+    or pins a family; a ``str`` revision keeps the per-family repositories.
     """
 
     def __init__(self, revision=None, token=None):
+        # Edge pins given by the caller, before the consolidated default is added.
+        self._explicit_edges = isinstance(revision, dict) and any(
+            table == UNIFIED_EDGES or table.startswith(EDGES_PREFIX) for table in revision
+        )
+        if revision is None:
+            revision = {UNIFIED_EDGES: DEFAULT_EDGES_REVISION}
+        elif isinstance(revision, dict) and UNIFIED_EDGES not in revision:
+            revision = {**revision, UNIFIED_EDGES: DEFAULT_EDGES_REVISION}
         self.revision = revision
         self.token = token if token is not None else (os.getenv("HF_ACCESS_TOKEN") or None)
         self._snapshots: dict = {}
@@ -400,13 +419,14 @@ class HubSource:
             raise _access_error(repo, f"could not read the pinned {family} shards", error) from error
 
     def edge_families(self) -> list[str]:
+        unified = set()
         if isinstance(self.revision, dict):
             pinned = {table for table in self.revision if table.startswith(EDGES_PREFIX)}
             if self.revision.get(UNIFIED_EDGES):
-                _, unified, _ = self._edge_catalogue()
-                pinned.update(EDGES_PREFIX + family for family in unified)
-            if pinned:
-                return sorted(pinned)
+                _, families, _ = self._edge_catalogue()
+                unified = {EDGES_PREFIX + family for family in families}
+            if self._explicit_edges and (pinned or unified):
+                return sorted(pinned | unified)
         from huggingface_hub import HfApi
 
         try:
@@ -417,4 +437,6 @@ class HubSource:
                 f"the {EDGES_PREFIX}<Family> datasets could not be listed on the Hub "
                 f"({type(exc).__name__}); pass families=[...] explicitly"
             ) from exc
-        return [n for n in names if n.startswith(EDGES_PREFIX)]
+        # By default the families absent from the consolidated store
+        # (Research, TextSimilarity) are still listed and read as before.
+        return sorted(unified.union(n for n in names if n.startswith(EDGES_PREFIX)))

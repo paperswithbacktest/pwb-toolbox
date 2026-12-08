@@ -22,6 +22,7 @@ from ._source import (
     EDGES_PREFIX,
     ENTITIES,
     IDENTIFIERS,
+    LEGACY_ENTITY_FAMILIES,
     LOCAL_DIR_ENV,
     HubSource,
     LocalSource,
@@ -86,9 +87,15 @@ class WorldModel:
     revision : str or dict, optional
         Hub commit to read, for every table (``str``) or per table
         (``{"WorldModel-Identifiers": "<sha>"}``). A backtest is reproducible
-        from ``(as_of, method, revision)``. Set ``WorldModel-Edges`` in the
-        mapping to use a certified consolidated commit. Explicit legacy
-        family pins take precedence. Default: the current revision.
+        from ``(as_of, method, revision)``. The edge families are read from
+        the consolidated ``WorldModel-Edges`` store at its certified commit
+        (``pwb.world_model._source.DEFAULT_EDGES_REVISION``); set
+        ``WorldModel-Edges`` in the mapping to another commit, or to ``None``
+        to read the per-family ``WorldModel-Edges-<Family>`` repositories
+        (rollback). Explicit legacy family pins take precedence, and the
+        families the store does not hold (Research, TextSimilarity) are read
+        from their own repositories. Default: the current revision of every
+        other table.
     local_dir : str, optional
         Read a local build instead of the Hub: a directory holding one
         sub-directory per table. Default: ``$PWB_WORLD_MODEL_DIR`` if set.
@@ -136,7 +143,14 @@ class WorldModel:
             if table != EDGES_PREFIX + "SupplyChain":
                 storage.add("resolution")
             scanned = scanned.drop([name for name in scanned.column_names if name in storage])
-        return _frame(scanned, columns or empty, keep_schema=bool(extra_columns))
+        frame = _frame(scanned, columns or empty, keep_schema=bool(extra_columns))
+        if (unified is not None and filter is None and "sign" in frame.columns
+                and table.removeprefix(EDGES_PREFIX) in LEGACY_ENTITY_FAMILIES
+                and pd.api.types.is_integer_dtype(frame["sign"])):
+            # Keep the dtype the per-family repository returned: its entity
+            # rows (null sign) made ``sign`` float64 in an unfiltered read.
+            frame["sign"] = frame["sign"].astype("float64")
+        return frame
 
     # ------------------------------------------------------------------
     # Views at one date
