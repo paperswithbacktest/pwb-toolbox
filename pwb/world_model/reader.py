@@ -62,6 +62,13 @@ LATEST_KNOWN = "latest_known"
 PERIODS = (None, LATEST_KNOWN)
 DETAIL_COLUMNS = ["cik", "name", "source", "confidence", "valid_from", "valid_to", "known_at"]
 SECURITY_COLUMNS = CLASS_COLUMNS + ["cik", "composite_figi", "cusip"]
+#: Edge columns of a store shard once its storage columns are dropped.
+STORED_EDGE_SCHEMA = pa.schema([
+    ("src", pa.string()), ("dst", pa.string()), ("relation", pa.string()), ("weight", pa.float32()),
+    ("sign", pa.int8()), ("valid_from", pa.date32()), ("valid_to", pa.date32()),
+    ("known_at", pa.timestamp("us", tz="UTC")), ("source", pa.string()), ("source_doc", pa.string()),
+    ("confidence", pa.float32()), ("method", pa.string()), ("evidence", pa.string()),
+])
 #: Ticker sources whose interval end is a projection, not an observation: the
 #: producer keeps a ticker read on an SEC filing cover valid for 180 days after
 #: the last filing that shows it (``MAX_COVER_AGE``), past a rename it has not
@@ -151,10 +158,13 @@ class WorldModel:
             scanned = scanned.drop([name for name in scanned.column_names if name in storage])
         family = table.removeprefix(EDGES_PREFIX)
         legacy_entities = (
-            unified is not None and filter is None and family in LEGACY_ENTITIES_SINCE
-            and scanned is not None
+            unified is not None and filter is None and not extra_columns and family in LEGACY_ENTITIES_SINCE
             and (cutoff if cutoff.tzinfo else cutoff.tz_localize("UTC")) >= pd.Timestamp(LEGACY_ENTITIES_SINCE[family])
         )
+        if legacy_entities and scanned is None:
+            # No store shard is that old, while the per-family files were not
+            # sharded by year: an empty part with the stored edge schema.
+            scanned = STORED_EDGE_SCHEMA.empty_table()
         frame = _frame(scanned, columns or empty, keep_schema=bool(extra_columns) or legacy_entities)
         if legacy_entities:
             # Keep what the per-family repository returned: its entity rows

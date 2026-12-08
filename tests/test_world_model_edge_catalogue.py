@@ -173,3 +173,12 @@ def test_evidence_read_without_visible_edges_keeps_the_legacy_typed_frame(tmp_pa
     untyped = model.get_graph("2026-09-01", families=["Evidence"])
     assert untyped.empty and str(untyped["weight"].dtype) == "object"
     assert str(model.get_graph("2026-12-01", families=["Evidence"])["sign"].dtype) == "float64"
+
+
+def test_family_read_older_than_every_store_shard_keeps_the_legacy_typed_frame(tmp_path):
+    # Legacy Events entity rows start in 1974, its edges (and the store's shards) in 1994.
+    _catalogue(tmp_path, [{**edge("E1", "C1", "concerns", "1994-02-05", None, "1994-02-05"),
+                           "resolution": None}], family="Events")
+    typed = WorldModel(local_dir=tmp_path).get_graph("1985-01-02", families=["Events"])
+    assert typed.empty
+    assert (str(typed["sign"].dtype), str(typed["weight"].dtype)) == ("float64", "float32")
