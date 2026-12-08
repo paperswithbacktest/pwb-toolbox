@@ -2948,12 +2948,38 @@ def _period_names(grouped, extend, contested, reused_names) -> dict:
     return out
 
 
-def _pricing_by_period(grouped, by_period, periods, *, contested, reused, fields, extend,
-                       nominal, pit_top_n, pit_cut, pit_only, start_date, end_date,
-                       keep_single_level):
+@contextmanager
+def _system_arrow_pool():
+    """Arrow's allocations on the system allocator for the duration.
+
+    The default pool of the macOS and Linux wheels, mimalloc, keeps what the
+    parquet reads free in its own segments: after the 37 yearly reads of
+    1 422 stocks the process held 2.07 GB, against 1.56 GB with the system
+    allocator (same panel; measured 8 Dec 2026). The pool only decides where
+    the bytes live, never what they are.
+    """
+    previous = pa.default_memory_pool()
+    if previous.backend_name == "system":
+        yield
+        return
+    pa.set_memory_pool(pa.system_memory_pool())
+    try:
+        yield
+    finally:
+        pa.set_memory_pool(previous)
+
+
+def _pricing_by_period(grouped, by_period, periods, **kwargs):
     """The panel of ``get_pricing``, read one period at a time; ``None`` when no
     row falls in the window (``get_pricing`` then reads as it always did, and
     returns the empty panel it always returned)."""
+    with _system_arrow_pool():
+        return _pricing_by_period_reads(grouped, by_period, periods, **kwargs)
+
+
+def _pricing_by_period_reads(grouped, by_period, periods, *, contested, reused, fields, extend,
+                             nominal, pit_top_n, pit_cut, pit_only, start_date, end_date,
+                             keep_single_level):
     reused_names = {name for names in reused.values() for name in names}
     first_member = None
     if pit_top_n is not None and not pit_cut:
