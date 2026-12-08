@@ -714,6 +714,41 @@ def _pit_membership(symbols, present: pd.DataFrame, trading_days, cut: bool = Tr
     return _Membership(trading_days, pd.DataFrame(out, index=trading_days, columns=names))
 
 
+def _release_free_memory() -> None:
+    """Hand the pages the allocators hold free back to the system.
+
+    The load and the steps above free far more than they keep -- the yearly
+    reads of a 1 422-stock panel peak at 2.2 GB for a 0.6 GB panel -- and
+    neither macOS's allocator nor Arrow's pool return those pages on their own:
+    they stay in the process's resident memory, unused, while the engine then
+    allocates its own state (one more copy of the panel, in Tradewind) in new
+    pages. Measured on that empty run (8 Dec 2026): -545 MB of RSS before
+    ``cerebro.run``, peak 3.25 -> 2.87 GB. Nothing is moved or freed that is
+    still referenced, so no value changes; on a platform without the call it
+    does nothing.
+    """
+    try:
+        import pyarrow as pa
+
+        pa.default_memory_pool().release_unused()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import ctypes
+
+        if sys.platform == "darwin":
+            libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+            libc.malloc_zone_pressure_relief.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+            libc.malloc_zone_pressure_relief.restype = ctypes.c_size_t
+            libc.malloc_zone_pressure_relief(None, 0)  # every zone, as much as it can
+        elif sys.platform.startswith("linux"):
+            libc = ctypes.CDLL("libc.so.6")
+            libc.malloc_trim.argtypes = [ctypes.c_size_t]
+            libc.malloc_trim(0)
+    except Exception:  # noqa: BLE001 -- another libc: nothing to release
+        pass
+
+
 def _panel_values(pivot_df: pd.DataFrame) -> "np.ndarray | None":
     """The ``(sessions x columns)`` float array the panel's cells live in, or None.
 
@@ -2370,6 +2405,7 @@ def run_strategy(
         if fill_used == "nan" and bt.__name__ == "backtrader":
             _value_held_positions_only(cerebro.broker)
         # Run the strategy
+        _release_free_memory()
         strategy = cerebro.run()[0]
         strategy.commission_policy = commission_policy
         strategy.cost_schemes = schemes
