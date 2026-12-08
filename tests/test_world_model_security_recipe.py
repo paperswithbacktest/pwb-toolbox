@@ -306,3 +306,37 @@ def test_an_interval_reads_open_until_its_end_was_public(tmp_path):
     after = security_master("2026-09-01", local_dir=tmp_path)
     assert len(after) == 1 and str(pd.Timestamp(after.iloc[0]["valid_to"]).date()) == "2026-08-18"
     assert security_master("2017-05-03", local_dir=tmp_path).empty
+
+
+def _cover_identifiers(root, source="sec_xbrl_notes:0000000000-24-000001"):
+    # The producer keeps a ticker read on a filing cover valid 180 days after
+    # the last filing showing it: here past the 2025-03-01 rename.
+    from test_world_model import IDENTIFIERS_SCHEMA, ident, write_table
+
+    write_table(root / "WorldModel-Identifiers",
+                [ident("company", "EQR", "2024-01-01", "2025-08-28", "2024-03-01", source=source)],
+                IDENTIFIERS_SCHEMA)
+
+
+def test_filing_cover_ticker_end_is_bounded_by_the_security_master(tmp_path):
+    _cover_identifiers(tmp_path)
+    write_master(tmp_path)
+    model = WorldModel(local_dir=tmp_path)
+    # After the rename the SecurityMaster ends EQR: the projected cover interval no longer resolves.
+    assert model.resolve("EQR", "2025-04-01") is None
+    assert model.resolve("EQR", "2025-08-27") is None
+    found = model.resolve("EQR", "2025-02-03", details=True)
+    assert found["entity_id"] == "company"
+    assert (found["valid_from"], found["valid_to"]) == (date(2024, 1, 1), date(2025, 3, 1))
+    panel = model.resolve_panel(["EQR"], ["2025-02-03", "2025-04-01"], details=True)
+    assert panel["entity_id"].isna().tolist() == [False, True]
+    assert panel["valid_to"].iloc[0] == pd.Timestamp("2025-03-01")
+
+
+def test_other_ticker_sources_and_a_missing_security_master_keep_the_identifiers_interval(tmp_path):
+    _cover_identifiers(tmp_path / "listed", source="catalogue_cik_snapshot")
+    write_master(tmp_path / "listed")
+    assert WorldModel(local_dir=tmp_path / "listed").resolve("EQR", "2025-04-01") == "company"
+    _cover_identifiers(tmp_path / "alone")
+    alone = WorldModel(local_dir=tmp_path / "alone").resolve("EQR", "2025-04-01", details=True)
+    assert (alone["entity_id"], alone["valid_to"]) == ("company", date(2025, 8, 28))
