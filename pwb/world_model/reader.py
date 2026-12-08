@@ -13,6 +13,7 @@ import pyarrow.dataset as ds
 import pyarrow.parquet as pq
 
 from . import _pit
+from ._recipes import EVENT_RECIPE_METHOD, RECIPE_FAMILY, read_recipe
 from ._security_recipe import (
     BOUNDARY_SCHEMA_METADATA, CLASS_COLUMNS, IDENTITY_VERSION_KEY, SECURITY_MASTER, SERIES_VERSION_KEY, issuer_edges,
     latest_versions,
@@ -33,7 +34,7 @@ from ._source import (
 #: reader checks a caller's spelling without importing the producer's code.
 RELATIONS = frozenset({
     "io_flow", "customer_of", "supplier_to", "geo_exposure", "text_similar", "text_change",
-    "tech_similar", "common_owner", "port_exposure", "issuer_of", "in_sector",
+    "tech_similar", "common_owner", "port_exposure", "issuer_of", "in_sector", "concerns", "nav_corr",
 })
 #: Relations never stored: ``supplier_to`` is ``customer_of`` reversed;
 #: ``in_sector`` comes from the Sectors table.
@@ -365,7 +366,7 @@ class WorldModel:
         return self.source.edge_families()
 
     def get_graph(self, as_of, relations=None, method=None, *, date=None, families=None,
-                  period=None, columns: list[str] | None = None) -> pd.DataFrame:
+                  period=None, columns: list[str] | None = None, recipes: bool = False) -> pd.DataFrame:
         """Edges of the graph as it was knowable at ``as_of``.
 
         Parameters
@@ -402,6 +403,9 @@ class WorldModel:
             period then known is read instead. The period chosen is returned in
             a ``reference_period`` column (its ``valid_from``). ``date`` does
             not apply.
+        recipes : bool, optional
+            Compute explicitly requested C105 relations from pinned inputs.
+            The default keeps the published families and existing recipe routing.
         columns : list of str, optional
             Extra stored edge fields to append to the default projection.
             A field must exist in a selected shard at the cutoff. Its value
@@ -425,20 +429,36 @@ class WorldModel:
         stored = None if requested is None else sorted({DERIVED.get(r, r) for r in requested})
 
         derive_issuer = families is None and stored is not None and "issuer_of" in stored
-        families = self.edge_families() if families is None else families
-        families = [f if f.startswith(EDGES_PREFIX) else EDGES_PREFIX + f for f in families]
-        expression = None if stored is None else pc.field("relation").isin(stored)
+        explicit_families = None if families is None else {
+            name.removeprefix(EDGES_PREFIX) for name in families
+        }
+        selected = {
+            relation for relation in stored or ()
+            if relation in RECIPE_FAMILY
+            and (recipes or (relation == "concerns" and method == EVENT_RECIPE_METHOD))
+            and not (relation == "concerns" and method == "events:v1")
+            and (explicit_families is None or RECIPE_FAMILY[relation] in explicit_families)
+        }
+        computed = [_pit.typed(frame) for relation in sorted(selected)
+                    if not (frame := read_recipe(self, relation, cutoff)).empty]
+        if stored is not None:
+            stored = [relation for relation in stored if relation not in selected]
         technology = None
-        if not extra_columns and (stored is None or "tech_similar" in stored):
-            from ._technology_recipe import FAMILY, read_technology
+        parts = []
+        if stored is None or stored:
+            families = self.edge_families() if families is None else families
+            families = [f if f.startswith(EDGES_PREFIX) else EDGES_PREFIX + f for f in families]
+            expression = None if stored is None else pc.field("relation").isin(stored)
+            if not extra_columns and (stored is None or "tech_similar" in stored):
+                from ._technology_recipe import FAMILY, read_technology
 
-            if FAMILY in families:
-                technology = read_technology(self.source, cutoff)
-                if technology is not None:
-                    families = [family for family in families if family != FAMILY]
-        parts = [self._read(family, cutoff, expression, extra_columns=extra_columns) for family in families]
-        if technology is not None:
-            parts.append(_pit.typed(technology))
+                if FAMILY in families:
+                    technology = read_technology(self.source, cutoff)
+                    if technology is not None:
+                        families = [family for family in families if family != FAMILY]
+            parts = [self._read(family, cutoff, expression, extra_columns=extra_columns) for family in families]
+            if technology is not None:
+                parts.append(_pit.typed(technology))
         derived_issuer = None
         stored_issuer = any(part["relation"].eq("issuer_of").any() for part in parts)
         if derive_issuer and not stored_issuer:
@@ -449,11 +469,12 @@ class WorldModel:
                 pass
             else:
                 derived_issuer = issuer_edges(master, cutoff)
-        if not families and derived_issuer is None and technology is None:
+        if not families and not selected and derived_issuer is None and technology is None:
             raise WorldModelNotAvailable(
                 f"no {EDGES_PREFIX}<Family> dataset is published yet in "
                 f"{self.source.describe()}: the graph has no edges to return"
             )
+        parts.extend(computed)
         available = {column for part in parts for column in part.columns}
         missing = [column for column in extra_columns if column not in available]
         if missing:
@@ -594,12 +615,13 @@ def security_master(as_of, *, price_series=False, revision=None, local_dir=None)
 
 
 def get_graph(as_of, relations=None, method=None, *, date=None, families=None, period=None,
-              revision=None, local_dir=None, columns: list[str] | None = None) -> pd.DataFrame:
+              revision=None, local_dir=None, columns: list[str] | None = None, recipes: bool = False) -> pd.DataFrame:
     """Edges knowable at ``as_of`` and true on its date (or, with
     ``period="latest_known"``, of their latest period known then).
     See :meth:`WorldModel.get_graph`."""
     return _model(revision, local_dir).get_graph(
-        as_of, relations=relations, method=method, date=date, families=families, period=period, columns=columns
+        as_of, relations=relations, method=method, date=date, families=families, period=period,
+        columns=columns, recipes=recipes,
     )
 
 

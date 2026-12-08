@@ -85,11 +85,11 @@ def in_window(paths: list[str], max_year) -> list[str]:
     return [p for p in paths if (shard_year(p) is None or shard_year(p) <= max_year)]
 
 
-def scan(paths: list[str], columns=None, filter=None, *, extra_columns=()) -> pa.Table | None:
+def scan(paths: list[str], columns=None, filter=None, *, extra_columns=(), filesystem=None) -> pa.Table | None:
     """Filtered read of Parquet files; ``None`` when there is no file."""
     if not paths:
         return None
-    dataset = ds.dataset(sorted(paths), format="parquet")
+    dataset = ds.dataset(sorted(paths), format="parquet", filesystem=filesystem)
     if extra_columns:
         # Older shards can predate an optional edge field. Keep their rows and
         # read the field as null there, using its type from a newer shard.

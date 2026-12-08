@@ -102,6 +102,34 @@ Returns the edges (`src`, `dst`, `relation`, `weight`, `sign`, `valid_from`,
 edges = wm.get_graph("2026-01-01", relations="io_flow", period="latest_known")
 ```
 
+Use `recipes=True` to compute an explicitly requested relation from dated inputs:
+
+| Relation | Inputs and timing |
+| --- | --- |
+| `text_similar` | `Stocks-Yearly-Sections10K`. Cosine between business sections using the preceding year's IDF. The filing acceptance is used when available; a date-only filing becomes available at 23:59:59 New York time. |
+| `concerns` | `Stocks-Daily-Disclosures8K`, `Stocks-Daily-Text8K`, and `Stocks-Weekly-EarningSurprise`. An event needs both an available observation and an available issuer link. An earnings surprise also needs its release date. |
+| `nav_corr` | `Strategies-NAV`. Correlations of residual monthly returns over disjoint 36-month windows. For a New York reading date D, the latest eligible NAV is the last close strictly before D, including for a date without a time. The window must have closed and the pinned NAV snapshot must be public. |
+
+```python
+events = wm.get_graph("2025-03-03", relations="concerns", period="latest_known", recipes=True)
+correlations = wm.get_graph("2026-01-01", relations="nav_corr", period="latest_known", recipes=True)
+```
+
+Include the input dataset revisions in the pin for repeatable results. A
+local `Strategies-NAV` directory also requires `publication.json` with
+`tag` (the `YYYY-MM-DD` NAV tag) and `published_at` (an ISO 8601 timestamp
+with its timezone). Expect a cold text recipe to read the input shards. It
+keeps term counts for at most two calendar years at once. Remote recipes
+read only the required Parquet columns at the pinned revision.
+
+Published graph families remain the default until parity is established. An unreadable recipe input
+raises an error rather than falling back as if the source were unpublished.
+Use `families=[...]` without recipe opt-in to select an archived family. The events recipe uses a
+new method because the inputs and event set differ from the archive;
+select it explicitly with `method="events:v2:filings-and-earnings-surprises"`.
+If the selected archive or necessary input is absent and no fallback can
+be read, `get_graph` raises `WorldModelNotAvailable`.
+
 An explicit `relations="issuer_of"` request keeps the published issuer edges
 when they are known at `as_of`. This preserves existing historical queries
 until the linked recipe passes the parity gate. Where no stored issuer edge
