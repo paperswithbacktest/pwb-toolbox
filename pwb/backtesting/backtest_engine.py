@@ -1758,9 +1758,12 @@ def run_strategy(
     ``load_period_years`` -- read the price panel that many calendar years at
     a time (``get_pricing(..., period_years=N)``) instead of the whole window
     in one read. The read of a wide universe peaks at several copies of the
-    whole history (the long rows, the shard memo, the sort, the pivot): 4.5 GB
-    for 1 422 stocks over 1990-2026, for a panel of 0.6 GB. Read by period, it
-    holds the panel being built plus one period of rows. The panel -- and so
+    whole history (the long rows, the shard memo, the sort, the pivot); read
+    by period, it holds the panel being built plus one period of rows.
+    Measured on an empty run of 1 422 stocks over 1990-2026 (a 0.6 GB panel,
+    8 Dec 2026): 6.1 GB peak RSS read at once, 3.4 to 4.3 GB by year -- the
+    rest is the harness's own copies of the panel (fills, feeds), which this
+    option does not touch. The panel -- and so
     every bar, fill and NAV -- is the same, cell for cell; only the stocks and
     ETFs whose rows are independent of one another are cut (see
     ``pwb.datasets._pricing_by_period``). The feeds still hold the whole

@@ -2887,11 +2887,11 @@ def _load_for_pricing(repo_id, names, extend, shard_window, nominal=False):
 # --------------------------------------------------------------------------- #
 # ``get_pricing`` one period at a time (``period_years``)                     #
 # --------------------------------------------------------------------------- #
-# Read in one go, the panel of 1 422 stocks over 1990-2026 peaks at 4.5 GB
-# before the backtest starts, ~7 times the 0.64 GB of the panel itself: the
-# long frame of every row (9 M rows, strings included), the memo keeping each
-# shard as read (up to ``PWB_READ_MEMO_MB``), their concatenation, the sort
-# and the pivot each hold a copy at some point. With ``period_years=N`` the
+# Read in one go, a panel holds several copies of the whole history at some
+# point: the long frame of every row (strings and date objects included), the
+# memo keeping each shard as read (up to ``PWB_READ_MEMO_MB``), their
+# concatenation, the sort and the pivot. 600 stocks over 1990-2026 (a 0.27 GB
+# panel) peak at 3.4 GB in ``get_pricing`` alone. With ``period_years=N`` the
 # names that allow it are read N calendar years at a time -- the shards of
 # the period, outside the memo -- and each period is pivoted before the next
 # one is read, so the loader holds one period of long rows on top of the panel
