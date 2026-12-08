@@ -30,7 +30,10 @@ reads (relations and families, several dates; table in the 0.2.5 pull request).
   entity rows (null `sign`) that an unfiltered read scanned. The reader now casts `sign` to
   `float64` on an unfiltered read of the four families that shipped such rows (Events,
   Evidence, Markets, Strategy), at read time; the published data is untouched. A read by
-  `relations=` keeps `int8` on both paths, as before.
+  `relations=` keeps `int8` on both paths, as before. From the first `known_at` of those
+  entity rows until a family's first edge (Evidence 2026-09-12 to 2026-11-23, Events and
+  Markets before their first edges), an edge-less unfiltered read keeps the typed empty frame
+  the per-family repositories returned (`weight` float32, `sign` float64).
 
 **`world_model.resolve` ends a filing-cover ticker where the SecurityMaster does.**
 `resolve("EQR", "2026-12-01")` returned Equity Residential with an interval ending 2027-01-26,
