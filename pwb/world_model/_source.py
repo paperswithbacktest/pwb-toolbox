@@ -26,9 +26,18 @@ UNIFIED_EDGES = "WorldModel-Edges"
 #: ``revision={"WorldModel-Edges": None}`` reads the per-family repositories instead.
 DEFAULT_EDGES_REVISION = "b1cc3bb8624a0ceb30e4f75ec45e568f5ec326cd"
 #: Legacy families whose repositories also shipped an ``entities.parquet`` (null
-#: ``sign``) in each generation, so a read without a relation filter typed
-#: ``sign`` as float64 there. The consolidated store holds edges only.
-LEGACY_ENTITY_FAMILIES = frozenset({"Events", "Evidence", "Markets", "Strategy"})
+#: ``sign``) in each generation, with the first ``known_at`` of those entity
+#: rows (UTC, at the revisions the store was certified against). From that
+#: cutoff on, a read without a relation filter scanned them, so ``sign`` came
+#: out float64 and an edge-less result kept its column dtypes. The
+#: consolidated store holds edges only; the reader restores both.
+LEGACY_ENTITIES_SINCE = {
+    "Events": "1974-01-01T00:00:00+00:00",
+    "Evidence": "2026-09-12T16:27:46+00:00",
+    "Markets": "1974-01-01T00:00:00+00:00",
+    "Strategy": "2026-11-26T19:00:59+00:00",
+}
+LEGACY_ENTITY_FAMILIES = frozenset(LEGACY_ENTITIES_SINCE)
 INPUT_OUTPUT = EDGES_PREFIX + "InputOutput"
 #: A directory holding one sub-directory per table (``WorldModel-Identifiers/``...).
 LOCAL_DIR_ENV = "PWB_WORLD_MODEL_DIR"

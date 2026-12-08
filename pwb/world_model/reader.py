@@ -22,7 +22,7 @@ from ._source import (
     EDGES_PREFIX,
     ENTITIES,
     IDENTIFIERS,
-    LEGACY_ENTITY_FAMILIES,
+    LEGACY_ENTITIES_SINCE,
     LOCAL_DIR_ENV,
     HubSource,
     LocalSource,
@@ -149,13 +149,20 @@ class WorldModel:
             if table != EDGES_PREFIX + "SupplyChain":
                 storage.add("resolution")
             scanned = scanned.drop([name for name in scanned.column_names if name in storage])
-        frame = _frame(scanned, columns or empty, keep_schema=bool(extra_columns))
-        if (unified is not None and filter is None and "sign" in frame.columns
-                and table.removeprefix(EDGES_PREFIX) in LEGACY_ENTITY_FAMILIES
-                and pd.api.types.is_integer_dtype(frame["sign"])):
-            # Keep the dtype the per-family repository returned: its entity
-            # rows (null sign) made ``sign`` float64 in an unfiltered read.
-            frame["sign"] = frame["sign"].astype("float64")
+        family = table.removeprefix(EDGES_PREFIX)
+        legacy_entities = (
+            unified is not None and filter is None and family in LEGACY_ENTITIES_SINCE
+            and scanned is not None
+            and (cutoff if cutoff.tzinfo else cutoff.tz_localize("UTC")) >= pd.Timestamp(LEGACY_ENTITIES_SINCE[family])
+        )
+        frame = _frame(scanned, columns or empty, keep_schema=bool(extra_columns) or legacy_entities)
+        if legacy_entities:
+            # Keep what the per-family repository returned: its entity rows
+            # (null sign), scanned by an unfiltered read, made ``sign``
+            # float64 and kept the part, typed, when no edge was visible.
+            if pd.api.types.is_integer_dtype(frame["sign"]):
+                frame["sign"] = frame["sign"].astype("float64")
+            frame.attrs["keep_when_empty"] = True
         return frame
 
     # ------------------------------------------------------------------
@@ -565,7 +572,7 @@ class WorldModel:
         missing = [column for column in extra_columns if column not in available]
         if missing:
             raise ValueError(f"edge column(s) absent from the selected shards at the cutoff: {missing}")
-        parts = [p for p in parts if not p.empty]
+        parts = [p for p in parts if not p.empty or p.attrs.get("keep_when_empty")]
         if derived_issuer is not None and not derived_issuer.empty:
             parts.append(derived_issuer)
         if not parts:

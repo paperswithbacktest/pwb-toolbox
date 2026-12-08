@@ -159,3 +159,17 @@ def test_hub_reads_the_pinned_consolidated_store_by_default(tmp_path, monkeypatc
     assert legacy.edge_families() == [f"WorldModel-Edges-{name}" for name in ("Research", "SupplyChain",
                                                                               "TextSimilarity")]
     assert len(requested) == 1
+
+
+def test_evidence_read_without_visible_edges_keeps_the_legacy_typed_frame(tmp_path):
+    # Between the legacy Evidence entity rows (2026-09-12) and its first edges, the
+    # per-family read returned an empty frame typed by those rows (sign float64).
+    _catalogue(tmp_path, [{**edge("P1", "S1", "replicates", "2026-01-01", None, "2026-11-23"),
+                           "sign": 1, "resolution": None}], family="Evidence")
+    model = WorldModel(local_dir=tmp_path)
+    typed = model.get_graph("2026-11-15", families=["Evidence"])
+    assert typed.empty
+    assert (str(typed["sign"].dtype), str(typed["weight"].dtype)) == ("float64", "float32")
+    untyped = model.get_graph("2026-09-01", families=["Evidence"])
+    assert untyped.empty and str(untyped["weight"].dtype) == "object"
+    assert str(model.get_graph("2026-12-01", families=["Evidence"])["sign"].dtype) == "float64"
