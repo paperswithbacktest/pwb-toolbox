@@ -1730,6 +1730,7 @@ def run_strategy(
     futures_options=None,
     nominal=False,
     leading_fill=None,
+    load_period_years=None,
 ):
     """Run a tactical asset allocation strategy with Backtrader (or Tradewind).
 
@@ -1753,6 +1754,19 @@ def run_strategy(
     without it and every feed read NaN. It is only read by the strategy: the
     fills (next bar open, no volume cap on either engine's default broker)
     and the costs (half-spread of the symbol and year) do not use it.
+
+    ``load_period_years`` -- read the price panel that many calendar years at
+    a time (``get_pricing(..., period_years=N)``) instead of the whole window
+    in one read. The read of a wide universe peaks at several copies of the
+    whole history (the long rows, the shard memo, the sort, the pivot): 4.5 GB
+    for 1 422 stocks over 1990-2026, for a panel of 0.6 GB. Read by period, it
+    holds the panel being built plus one period of rows. The panel -- and so
+    every bar, fill and NAV -- is the same, cell for cell; only the stocks and
+    ETFs whose rows are independent of one another are cut (see
+    ``pwb.datasets._pricing_by_period``). The feeds still hold the whole
+    history, as both engines need it from the first bar. ``None`` (default):
+    ``PWB_LOAD_PERIOD_YEARS`` in the environment, else one read, as before;
+    ``0`` is one read too.
 
     ``futures`` -- futures roots (``["GC", "BZ"]``) the strategy trades as real
     contracts of ``Futures-Daily-Price``, on Tradewind only. Each root is one feed
@@ -2011,6 +2025,12 @@ def run_strategy(
     if nominal:
         require_feed_lines()  # before the download, not at the first feed
     pricing_kwargs = {"nominal": True} if nominal else {}
+    if load_period_years is None:
+        load_period_years = os.getenv("PWB_LOAD_PERIOD_YEARS") or 0
+    if int(load_period_years):
+        # Passed only when asked for, so a loader replaced in a test keeps the
+        # signature it has always had.
+        pricing_kwargs["period_years"] = int(load_period_years)
     pivot_df = pwb_ds.get_pricing(
         symbol_list=symbols,
         # "volume" since 0.2.4: before, every feed read ``data.volume`` as

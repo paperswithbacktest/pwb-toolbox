@@ -220,6 +220,12 @@ def nominal_price(df: pd.DataFrame, splits: pd.DataFrame | None = None, *, distr
             "assume_split_adjusted=True if close is the split-adjusted close."
         )
     present = [c for c in NOMINAL_COLUMNS if c in df.columns]
+    if not present and df.empty and list(df.columns) == ["symbol"]:
+        # What the loaders return for a window no shard covers: nothing to
+        # price. ``get_pricing(..., period_years=N)`` asks for such windows
+        # (a period before the table starts); a single read whose window holds
+        # no shard raised here before.
+        return df.copy()
     if not present:
         raise ValueError(f"no price column among {list(NOMINAL_COLUMNS)} in {list(df.columns)}")
     out = df.copy()
