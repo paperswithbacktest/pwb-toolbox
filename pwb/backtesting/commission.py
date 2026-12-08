@@ -414,7 +414,7 @@ def get_cost_breakdown(symbols, start_date="2020-01-01", year=None) -> dict:
     return out
 
 
-def _roll_for(symbols, start_date) -> dict:
+def _roll_for(symbols, start_date, period_years=None) -> dict:
     """Estimate from daily closes, for the symbols the dataset does not cover.
 
     The prices are usually in memory already: ``run_strategy`` loaded them a
@@ -424,8 +424,15 @@ def _roll_for(symbols, start_date) -> dict:
     of reading the 779 files a second time (4 s, measured on 0.1.49). The
     rows are the ones a fresh read gives; only the closes are used here, so
     an integer column changing dtype cannot reach the estimate.
+
+    ``period_years`` -- the run read its panel one period at a time
+    (``run_strategy(load_period_years=N)``), so the memo holds nothing to serve
+    this load from: it is read by period too, the same rows. One read of the
+    whole history of the 116 names a 1 422-stock universe leaves to Roll held
+    +475 MB; by year, +83 MB (8 Dec 2026).
     """
     out: dict[str, Cost] = {}
+    by_period = {"period_years": int(period_years)} if period_years else {}
     try:
         with superset_reads():
             df = get_pricing(
@@ -433,6 +440,7 @@ def _roll_for(symbols, start_date) -> dict:
                 fields=["open", "high", "low", "close"],
                 start_date=start_date,
                 extend=True,
+                **by_period,
             )
     except Exception as exc:  # noqa: BLE001
         print(f"[costs] pricing unavailable for the Roll fallback ({exc})")
@@ -733,6 +741,7 @@ def get_cost_schedules(
     measurable=None,
     active_years=None,
     currencies=None,
+    period_years=None,
 ) -> tuple[dict, dict]:
     """``({symbol: {year: half_spread}}, {symbol: Cost})`` over the traded span.
 
@@ -764,6 +773,10 @@ def get_cost_schedules(
     ``measured``/``extrapolated`` label, and a symbol with no priced year in
     the span is ``default``. Without ``active_years`` the behaviour is as
     before -- the caller that has the prices is ``run_strategy``.
+
+    ``period_years`` -- read the prices of the Roll fallback that many calendar
+    years at a time, as ``run_strategy(load_period_years=N)`` read its panel
+    (``get_pricing(..., period_years=N)``: the same rows, less memory).
 
     Why this exists, and why ``get_cost_breakdown`` was not enough
     -------------------------------------------------------------
@@ -850,7 +863,10 @@ def get_cost_schedules(
         summary[symbol] = Cost(symbol, at_start, source, start_year)
 
     if uncovered:
-        summary.update(_roll_for(uncovered, start_date))
+        summary.update(
+            _roll_for(uncovered, start_date, period_years)
+            if period_years else _roll_for(uncovered, start_date)
+        )
 
     # A symbol outside the equity universe gets the floor, not Roll, and not
     # the equity pool median either.

@@ -49,7 +49,7 @@ def _apply_broker_kwargs(broker: bt.BrokerBase, kwargs: dict) -> None:
 
 def _apply_per_symbol_commissions(
     broker, symbols, start_date, enable_impact=False, feeds=None, end_date=None,
-    active_years=None,
+    active_years=None, period_years=None,
 ) -> None:
     """Charge each symbol its own spread, for the years actually being traded.
 
@@ -99,6 +99,9 @@ def _apply_per_symbol_commissions(
         measurable=measurable,
         active_years=active_years,
         currencies=currencies,
+        # Only when the panel was read by period: the Roll fallback's prices
+        # are then read the same way (see ``commission._roll_for``).
+        **({"period_years": period_years} if period_years else {}),
     )
     lambdas = pwb_bt.load_lambda_params() if enable_impact else {}
     year = int(str(start_date)[:4])
@@ -2329,6 +2332,7 @@ def run_strategy(
                 feeds=feeds,
                 end_date=pivot_df.index.max(),
                 active_years=active_years,
+                period_years=pricing_kwargs.get("period_years"),
             )
         else:
             schemes = None

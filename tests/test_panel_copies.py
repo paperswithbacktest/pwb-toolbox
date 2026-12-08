@@ -121,5 +121,38 @@ class SameNavTest(pl.SameNavTest):
         pass  # covered by test_period_loading
 
 
+class RollByPeriodTest(pl._Case):
+    """The Roll fallback reads by period when the panel did, and prices the same."""
+
+    def _run(self, years):
+        seen = []
+        real = ds.get_pricing
+
+        def spy(*a, **k):
+            seen.append(k.get("period_years"))
+            return real(*a, **k)
+
+        with self.hub.serving(), \
+             mock.patch.object(ds, "get_pricing", side_effect=spy), \
+             mock.patch.object(cm, "get_pricing", side_effect=spy), \
+             mock.patch.object(cm, "load_cost_params", return_value={}):
+            ds._READ_MEMO.clear()
+            strategy = be.run_strategy(
+                None, {}, pl.Rebalance, {}, ["AAA", "BBB", "LATE"], "2016-01-01", 1_000_000.0,
+                load_period_years=years,
+            )
+        rates = {name: s.p.half_spread for name, s in strategy.cost_schemes.items()}
+        return strategy, rates, seen
+
+    def test_same_rates_and_nav(self):
+        ref, ref_rates, ref_seen = self._run(None)
+        out, rates, seen = self._run(1)
+        self.assertEqual(ref_seen, [None, None])  # the panel, then the Roll fallback
+        self.assertEqual(seen, [1, 1])
+        self.assertEqual(rates, ref_rates)
+        self.assertTrue(all(rate > 0 for rate in rates.values()))
+        self.assertEqual([r["value"] for r in ref.log_data], [r["value"] for r in out.log_data])
+
+
 if __name__ == "__main__":
     unittest.main()
