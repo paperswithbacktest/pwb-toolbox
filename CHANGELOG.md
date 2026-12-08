@@ -34,7 +34,34 @@ reading the next. Default off: one read, as before, bit for bit.
   each): 4.26-4.28 GB (stopped) before, 3.36-3.40 after the in-place writes and views,
   3.21-3.23 with the Roll fallback by period, 2.6-2.7 GB with everything.
 
-## Unreleased: `data.volume` is the bar's volume, not NaN
+## 0.2.4 (2026-12-08): `data.volume` is the bar's volume, SecurityMaster, World Model relations
+
+Ten pull requests merged on `main` since 0.2.3 (#118 to #127; #116 stays open). Same
+requirements as 0.2.3 (`tradewind>=0.0.5`, `pwb-backtrader>=1.9.78.126`, `pandas>=2.2,<3`).
+
+**Volume (#123, #124).** `run_strategy` loads the volume, so `data.volume` is no longer NaN;
+`get_pricing` warns instead of raising on a field no loaded dataset has. Details below.
+
+**SecurityMaster (#119 to #122).** `pwb.world_model.security_master(as_of)` reads the identity
+intervals and the price-series map of `Stocks-Daily-SecurityMaster` (public, gated: request
+access on its Hub page; `WorldModelAccessNotGranted` says so), point in time on `known_at`,
+and refuses a shard without the `known_at` format attestation. `get_pricing(...,
+security_master=True, security_master_as_of=None)` reads a stock ticker as the company that
+traded under it on each date: `BK` over 2010 returns the bars filed under `BNY`, `EQR` over 2010
+those filed under `VMRK`, and `BNY` or `VMRK` over 2010 return nothing. Off by default: without
+the option nothing changes. The identity is read at `security_master_as_of` (default
+`end_date`), so a window whose intervals were learnt later resolves only with a later `as_of`.
+`get_graph(relations="issuer_of")` derives company-to-security edges from the same table.
+
+**World Model relations (#118, #125, #126).** `get_graph` computes the dated relations on
+demand: `text_similar` from each year's Business sections, `concerns` from 8-K filings
+deduplicated by accession, `nav_corr` over disjoint 36-month windows of catalogue residuals,
+and `tech_similar` from `Stocks-Daily-Patents` when a parity receipt covers the current
+generation. The archived edge sets stay the default where they exist; a certified generation
+of the consolidated `WorldModel-Edges` catalogue is read when present, and
+`revision={"WorldModel-Edges": "<sha>"}` pins one.
+
+### `data.volume` is the bar's volume, not NaN
 
 **`run_strategy` loads the volume.** It called `get_pricing(fields=["open", "high", "low",
 "close"])` since the first commit of the engine, so every feed read `data.volume` as NaN, on
