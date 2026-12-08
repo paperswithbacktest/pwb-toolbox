@@ -24,6 +24,15 @@ reading the next. Default off: one read, as before, bit for bit.
   (it iterates sets of tickers).
 - `nominal_price` returns an empty shard-less frame as is instead of raising (a period before
   the table starts).
+- The harness no longer copies the panel around (both modes): the flatten, blank and volume
+  steps write into the panel's array instead of `pivot_df[columns] = block`, each feed is a
+  read-only view on its columns instead of `pivot_df[symbol].copy()`, the reindex is skipped
+  when every row is a session, the close copy and the saved volume are dropped once used, the
+  Roll fallback reads by period when the panel did, and the allocators' free pages are handed
+  back before `cerebro.run`. Same cells, same NAV bit for bit (`tests/test_panel_copies.py`,
+  five published strategies). Empty run of 1 422 stocks by year, peak RSS through the 4 GB-capped queue (8 Dec 2026, two runs
+  each): 4.26-4.28 GB (stopped) before, 3.36-3.40 after the in-place writes and views,
+  3.21-3.23 with the Roll fallback by period, 2.6-2.7 GB with everything.
 
 ## Unreleased: `data.volume` is the bar's volume, not NaN
 
