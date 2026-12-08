@@ -2183,6 +2183,9 @@ def run_strategy(
                 f"{'s' if eras > 1 else ''} under the ticker)"
             )
     present = closes.notna()
+    # A copy of the close columns (1/6 of the panel), not needed past this
+    # point; the run would otherwise hold it to the end.
+    del closes
     if checking:
         started = time.perf_counter()
         try:
@@ -2252,6 +2255,7 @@ def run_strategy(
     pivot_df.ffill(inplace=True)  # forward-fill holes
     if volume_columns:
         _set_columns(pivot_df, volume_columns, raw_volume, _panel_values(pivot_df))
+    del raw_volume
     if filled is not None:
         _flatten_filled_bars(pivot_df, filled)
     if leading_fill == "bfill":
