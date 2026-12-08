@@ -22,6 +22,7 @@ from ._source import (
     EDGES_PREFIX,
     ENTITIES,
     IDENTIFIERS,
+    LEGACY_ENTITIES_SINCE,
     LOCAL_DIR_ENV,
     HubSource,
     LocalSource,
@@ -61,6 +62,19 @@ LATEST_KNOWN = "latest_known"
 PERIODS = (None, LATEST_KNOWN)
 DETAIL_COLUMNS = ["cik", "name", "source", "confidence", "valid_from", "valid_to", "known_at"]
 SECURITY_COLUMNS = CLASS_COLUMNS + ["cik", "composite_figi", "cusip"]
+#: Edge columns of a store shard once its storage columns are dropped.
+STORED_EDGE_SCHEMA = pa.schema([
+    ("src", pa.string()), ("dst", pa.string()), ("relation", pa.string()), ("weight", pa.float32()),
+    ("sign", pa.int8()), ("valid_from", pa.date32()), ("valid_to", pa.date32()),
+    ("known_at", pa.timestamp("us", tz="UTC")), ("source", pa.string()), ("source_doc", pa.string()),
+    ("confidence", pa.float32()), ("method", pa.string()), ("evidence", pa.string()),
+])
+#: Ticker sources whose interval end is a projection, not an observation: the
+#: producer keeps a ticker read on an SEC filing cover valid for 180 days after
+#: the last filing that shows it (``MAX_COVER_AGE``), past a rename it has not
+#: seen yet. The SecurityMaster identity table records the observed end.
+COVER_SOURCES = ("sec_xbrl_notes:", "sec_xbrl_cover:")
+MASTER_BOUND_COLUMNS = ["entity_id", "ticker", "valid_from", "valid_to", "known_at"]
 PRICE_SERIES_COLUMNS = [
     "series_symbol", "preferred_series_symbol", "entity_id", "composite_figi",
     "valid_from", "valid_to", "known_at", "requires_successor_observation", "series_status", "duplicate_of",
@@ -86,9 +100,15 @@ class WorldModel:
     revision : str or dict, optional
         Hub commit to read, for every table (``str``) or per table
         (``{"WorldModel-Identifiers": "<sha>"}``). A backtest is reproducible
-        from ``(as_of, method, revision)``. Set ``WorldModel-Edges`` in the
-        mapping to use a certified consolidated commit. Explicit legacy
-        family pins take precedence. Default: the current revision.
+        from ``(as_of, method, revision)``. The edge families are read from
+        the consolidated ``WorldModel-Edges`` store at its certified commit
+        (``pwb.world_model._source.DEFAULT_EDGES_REVISION``); set
+        ``WorldModel-Edges`` in the mapping to another commit, or to ``None``
+        to read the per-family ``WorldModel-Edges-<Family>`` repositories
+        (rollback). Explicit legacy family pins take precedence, and the
+        families the store does not hold (Research, TextSimilarity) are read
+        from their own repositories. Default: the current revision of every
+        other table.
     local_dir : str, optional
         Read a local build instead of the Hub: a directory holding one
         sub-directory per table. Default: ``$PWB_WORLD_MODEL_DIR`` if set.
@@ -136,7 +156,24 @@ class WorldModel:
             if table != EDGES_PREFIX + "SupplyChain":
                 storage.add("resolution")
             scanned = scanned.drop([name for name in scanned.column_names if name in storage])
-        return _frame(scanned, columns or empty, keep_schema=bool(extra_columns))
+        family = table.removeprefix(EDGES_PREFIX)
+        legacy_entities = (
+            unified is not None and filter is None and not extra_columns and family in LEGACY_ENTITIES_SINCE
+            and (cutoff if cutoff.tzinfo else cutoff.tz_localize("UTC")) >= pd.Timestamp(LEGACY_ENTITIES_SINCE[family])
+        )
+        if legacy_entities and scanned is None:
+            # No store shard is that old, while the per-family files were not
+            # sharded by year: an empty part with the stored edge schema.
+            scanned = STORED_EDGE_SCHEMA.empty_table()
+        frame = _frame(scanned, columns or empty, keep_schema=bool(extra_columns) or legacy_entities)
+        if legacy_entities:
+            # Keep what the per-family repository returned: its entity rows
+            # (null sign), scanned by an unfiltered read, made ``sign``
+            # float64 and kept the part, typed, when no edge was visible.
+            if pd.api.types.is_integer_dtype(frame["sign"]):
+                frame["sign"] = frame["sign"].astype("float64")
+            frame.attrs["keep_when_empty"] = True
+        return frame
 
     # ------------------------------------------------------------------
     # Views at one date
@@ -261,16 +298,72 @@ class WorldModel:
         position = pd.Series(-1, index=queries.index, dtype="int64")
         position.loc[hit.index] = hit.to_numpy()
         resolved = position >= 0
+        resolved, bounds = self._master_bounds(queries, rows, position, resolved, scheme)
         out = pd.DataFrame({"ticker": queries["ticker"].to_numpy()})
         out["entity_id"] = pd.Series(pd.NA, index=queries.index, dtype="object")
         if resolved.any():
             picked = rows.iloc[position[resolved].to_numpy()]
             out.loc[resolved, "entity_id"] = picked["entity_id"].to_numpy()
         if details:
-            out = self._details(out, queries, rows, position, resolved)
+            out = self._details(out, queries, rows, position, resolved, bounds)
         return out
 
-    def _details(self, out, queries, rows, position, resolved) -> pd.DataFrame:
+    def _master_bounds(self, queries, rows, position, resolved, scheme):
+        """Bound the SEC-cover ticker intervals by the SecurityMaster identity rows.
+
+        A ``ticker_us`` match read on a filing cover (:data:`COVER_SOURCES`)
+        ends at a projection. When the SecurityMaster lists the same entity
+        and ticker at the query's cutoff, the date must fall in one of its
+        intervals: otherwise the ticker no longer names the entity (``EQR``
+        after its 2026-08-18 rename was still resolved until 2027-01-26), and
+        the interval returned is the intersection of both. Pairs the
+        SecurityMaster does not list are left as they are.
+
+        Returns the updated ``resolved`` mask and the bounds
+        (``valid_from``/``valid_to`` by query position), or ``None``.
+        """
+        if scheme != "ticker_us" or not resolved.any():
+            return resolved, None
+        picked = rows.iloc[position[resolved].to_numpy()]
+        cover = picked["source"].astype("string").str.startswith(COVER_SOURCES).fillna(False).to_numpy(bool)
+        if not cover.any():
+            return resolved, None
+        index = resolved[resolved].index[cover]
+        asked = pd.DataFrame({
+            "_query": index,
+            "entity_id": picked["entity_id"].to_numpy()[cover],
+            "ticker": queries.loc[index, "value"].to_numpy(),
+            "_cutoff": queries.loc[index, "_cutoff"].to_numpy(),
+            "_date": queries.loc[index, "_date"].to_numpy(),
+        })
+        try:
+            master = self._read_security_master(
+                asked["_cutoff"].max(), "data", MASTER_BOUND_COLUMNS,
+                filter=pc.field("ticker").isin(asked["ticker"].unique().tolist()),
+            )
+        except WorldModelUnpublished:
+            return resolved, None
+        except WorldModelNotAvailable as exc:
+            warnings.warn(f"filing-cover ticker ends left as projected: {exc}", stacklevel=5)
+            return resolved, None
+        if master.empty:
+            return resolved, None
+        pairs = asked.merge(_pit.typed(master), on=["entity_id", "ticker"])
+        pairs = pairs[pairs["known_at"] <= pairs["_cutoff"]]
+        if pairs.empty:
+            return resolved, None
+        # The SecurityMaster's reading rule: the latest version of each interval.
+        pairs = latest_versions(pairs, ["_query", "valid_from"])
+        holds = (pairs["valid_from"] <= pairs["_date"]) & (
+            pairs["valid_to"].isna() | (pairs["_date"] < pairs["valid_to"])
+        )
+        holding = pairs[holds].sort_values(["_query", "valid_from"]).drop_duplicates("_query", keep="last")
+        dropped = sorted(set(pairs["_query"]) - set(holding["_query"]))
+        resolved = resolved.copy()
+        resolved.loc[dropped] = False
+        return resolved, holding.set_index("_query")[["valid_from", "valid_to"]]
+
+    def _details(self, out, queries, rows, position, resolved, bounds=None) -> pd.DataFrame:
         for column in DETAIL_COLUMNS:
             out[column] = pd.Series(np.nan, index=out.index, dtype="object")
         if not resolved.any():
@@ -278,6 +371,15 @@ class WorldModel:
         picked = rows.iloc[position[resolved].to_numpy()]
         for column in ("source", "confidence", "valid_from", "valid_to", "known_at"):
             out.loc[resolved, column] = picked[column].to_numpy()
+        if bounds is not None and not bounds.empty:
+            start = pd.to_datetime(out.loc[bounds.index, "valid_from"])
+            end = pd.to_datetime(out.loc[bounds.index, "valid_to"])
+            master_start = pd.to_datetime(bounds["valid_from"])
+            master_end = pd.to_datetime(bounds["valid_to"])
+            out.loc[bounds.index, "valid_from"] = np.maximum(start, master_start).to_numpy(object)
+            out.loc[bounds.index, "valid_to"] = end.where(
+                master_end.isna() | (end.notna() & (end <= master_end)), master_end
+            ).to_numpy(object)
 
         matched = pd.DataFrame({
             "_query": np.flatnonzero(resolved.to_numpy()),
@@ -330,7 +432,7 @@ class WorldModel:
     # get_graph
     # ------------------------------------------------------------------
 
-    def _read_security_master(self, cutoff, subdirectory, columns):
+    def _read_security_master(self, cutoff, subdirectory, columns, filter=None):
         try:
             paths = self.source.files(SECURITY_MASTER, max_year=cutoff.year, subdirectory=subdirectory)
             for path in paths:
@@ -340,7 +442,8 @@ class WorldModel:
                         f"{SECURITY_MASTER}: {path} lacks the point-in-time boundary format; "
                         "select a generation built with the dated boundary proofs."
                     )
-            table = scan(paths, columns=columns, filter=_known_filter(cutoff))
+            expression = _known_filter(cutoff) if filter is None else _known_filter(cutoff) & filter
+            table = scan(paths, columns=columns, filter=expression)
             if table is not None and (missing := set(columns) - set(table.column_names)):
                 raise ValueError(f"missing columns: {', '.join(sorted(missing))}")
         except WorldModelNotAvailable:
@@ -479,7 +582,7 @@ class WorldModel:
         missing = [column for column in extra_columns if column not in available]
         if missing:
             raise ValueError(f"edge column(s) absent from the selected shards at the cutoff: {missing}")
-        parts = [p for p in parts if not p.empty]
+        parts = [p for p in parts if not p.empty or p.attrs.get("keep_when_empty")]
         if derived_issuer is not None and not derived_issuer.empty:
             parts.append(derived_issuer)
         if not parts:

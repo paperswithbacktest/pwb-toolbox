@@ -3,7 +3,59 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
-## Unreleased (aimed at 0.2.5): the price panel read one period at a time, opt-in
+## 0.2.5 (2026-12-09): consolidated World Model edges, the price panel read by period, small fixes
+
+Same requirements as 0.2.4. The World Model now reads its edges from the consolidated
+`WorldModel-Edges` store by default; `get_pricing` can read the panel one period at a time
+(opt-in); three defects seen while testing 0.2.4 are fixed.
+
+**World Model edges from `WorldModel-Edges` by default.** `WorldModel()`, `get_graph(...)` and
+the other readers read the nine certified edge families (Events, Evidence, Geography,
+InputOutput, Markets, Ownership, Strategy, SupplyChain, Technology) from the consolidated
+private store `paperswithbacktest/WorldModel-Edges`, pinned to its certified commit
+`b1cc3bb8624a0ceb30e4f75ec45e568f5ec326cd` (`pwb.world_model._source.DEFAULT_EDGES_REVISION`;
+data-api #306). Same rows, values and dtypes as the per-family repositories on the acceptance
+reads (relations and families, several dates; table in the 0.2.5 pull request).
+
+- Research and TextSimilarity are not in the store: they are still listed and read from their
+  own `WorldModel-Edges-<Family>` repositories, as before.
+- Rollback: `WorldModel(revision={"WorldModel-Edges": None})` (or `revision=` of the
+  module-level functions) reads every family from the per-family repositories; a family pin
+  (`{"WorldModel-Edges-Strategy": "<sha>"}`) still takes precedence over the store; another
+  commit of the store is `{"WorldModel-Edges": "<sha>"}`. Pinning another table
+  (`{"WorldModel-Identifiers": ...}`) keeps the store default; a `str` revision keeps the
+  per-family repositories.
+- `get_graph(families=["Strategy"])` and `families=["Evidence"]` returned `sign` as `int8` from
+  the store against `float64` from the per-family repositories, whose generations also held
+  entity rows (null `sign`) that an unfiltered read scanned. The reader now casts `sign` to
+  `float64` on an unfiltered read of the four families that shipped such rows (Events,
+  Evidence, Markets, Strategy), at read time; the published data is untouched. A read by
+  `relations=` keeps `int8` on both paths, as before. From the first `known_at` of those
+  entity rows until a family's first edge (Evidence 2026-09-12 to 2026-11-23, Events and
+  Markets before their first edges), an edge-less unfiltered read keeps the typed empty frame
+  the per-family repositories returned (`weight` float32, `sign` float64).
+
+**`world_model.resolve` ends a filing-cover ticker where the SecurityMaster does.**
+`resolve("EQR", "2026-12-01")` returned Equity Residential with an interval ending 2027-01-26,
+although `Stocks-Daily-SecurityMaster` ends `EQR` on 2026-08-18 (renamed `VMRK`). Cause: the
+Identifiers producer keeps a ticker read on an SEC filing cover (`sec_xbrl_notes:`,
+`sec_xbrl_cover:`) valid 180 days after the last filing that shows it (`MAX_COVER_AGE`), past a
+rename no filing has shown yet. When the SecurityMaster, as known at the query's cutoff, lists
+the same entity and ticker, `resolve`/`resolve_panel` now require the date to fall in one of
+its intervals and return the intersection of both; otherwise the ticker does not resolve
+(`None`). Point in time: before the SecurityMaster learnt the end (2026-08-18), the projection
+stands. Other sources, pairs the SecurityMaster does not list, and a source without the
+SecurityMaster are unchanged.
+
+**`get_pricing`.**
+
+- A list with no routed symbol (`get_pricing(["EQR"])` without `security_master`, the ticker
+  being absent from `Universe-Daily-Price`) raised `KeyError: 'date'`; it returns an empty
+  panel in the usual format (`DatetimeIndex` named `date`, `(symbol, field)` columns).
+- The docstring listed the suffixes as `{CRYPTO, STOCK, CMDTY, IDX, ETF, FX, BND}`; the code
+  routes `{CRP, STK, CMD, IDX, ETF, FXR, BND}` (`BTC.CRP`, `SPX.IDX`).
+
+### The price panel read one period at a time, opt-in
 
 **`run_strategy(..., load_period_years=N)`** (or `PWB_LOAD_PERIOD_YEARS=N`) passes
 `period_years=N` to `get_pricing`, which then reads the stocks and ETFs N calendar years at a

@@ -359,3 +359,24 @@ class ExecutionUnchangedTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UnroutedSymbolTest(unittest.TestCase):
+    """A list whose names no dataset carries gives an empty panel, not ``KeyError: 'date'``."""
+
+    def test_no_routed_symbol_gives_an_empty_panel(self):
+        universe = pd.DataFrame({"symbol": ["AAA"], "repo_id": ["paperswithbacktest/Stocks-Daily-Price"]})
+        get_pricing = getattr(pwb_ds.get_pricing, "__wrapped__", pwb_ds.get_pricing)
+        with mock.patch.object(pwb_ds, "load_dataset", lambda *a, **k: universe.copy()), \
+                mock.patch.object(pwb_ds, "_load_for_pricing", side_effect=AssertionError("nothing to load")), \
+                mock.patch.object(pwb_ds, "_bare_symbol_routes", lambda u: {}), \
+                mock.patch.object(pwb_ds, "_arbitrated_symbols", lambda u: set()), \
+                mock.patch.object(pwb_ds, "_dated_names", lambda u: {}), \
+                mock.patch("builtins.print"):
+            for fields in (["close"], ["open", "close", "volume"]):
+                out = get_pricing(["EQR"], fields=fields, start_date="2020-01-01", end_date="2020-12-31")
+                self.assertTrue(out.empty)
+                self.assertIsInstance(out.index, pd.DatetimeIndex)
+                self.assertEqual(out.index.name, "date")
+                self.assertIsInstance(out.columns, pd.MultiIndex)
+                self.assertEqual(out.attrs["pwb_routes"], {})

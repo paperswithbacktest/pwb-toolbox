@@ -3171,7 +3171,9 @@ def get_pricing(
     ----------
     symbol_list : str | list[str]
         One ticker or a list of tickers. Supports suffixed form "SYM.CAT"
-        where CAT in {CRYPTO, STOCK, CMDTY, IDX, ETF, FX, BND}.
+        where CAT in {CRP, STK, CMD, IDX, ETF, FXR, BND} (``BTC.CRP`` is the
+        bitcoin, ``SPX.IDX`` the S&P 500 index). An unknown suffix falls back
+        to the routing of the full symbol.
     fields : list[str] | None
         Any subset of ["open", "high", "low", "close", "volume"], plus
         ``nominal_open``/``nominal_high``/``nominal_low``/``nominal_close``
@@ -3301,7 +3303,7 @@ def get_pricing(
         return True
 
     for sym in symbol_list:
-        # Case 1: suffixed like "BTC.CRYPTO" → route directly, use base symbol for the dataset
+        # Case 1: suffixed like "BTC.CRP" → route directly, use base symbol for the dataset
         if "." in sym:
             base, cat = sym.rsplit(".", 1)
             repo_full = SUFFIX_TO_REPO.get(cat.upper())
@@ -3408,9 +3410,11 @@ def get_pricing(
         # by the caller next to "sp500" stays on every date.
         df = apply_pit_membership(df, *pit_top_n, only=pit_added - explicit)
 
-    if df.empty and resolved_pieces:
-        # Every name resolved to dates with no company behind the ticker:
-        # an empty panel, not the KeyError an empty concat would give.
+    if df.empty and "date" not in df.columns:
+        # Nothing loaded at all -- every name resolved to dates with no
+        # company behind the ticker, or no name was routed to any dataset
+        # (``["EQR"]`` without ``security_master``): an empty panel, not the
+        # KeyError an empty concat would give.
         df = pd.DataFrame(columns=["date", "symbol", *fields])
     df["date"] = pd.to_datetime(df["date"])
     if pit_top_n is not None and not pit_cut and not df.empty:

@@ -11,9 +11,8 @@ from test_world_model import EDGES_SCHEMA, edge, write_table
 from pwb.world_model import WorldModel, WorldModelNotAvailable
 
 
-def _catalogue(root, rows):
+def _catalogue(root, rows, family="SupplyChain"):
     candidate = root / "WorldModel-Edges"
-    family = "SupplyChain"
     prefix = f"family={family}/generation=verified"
     resolved = EDGES_SCHEMA.append(pa.field("resolution", pa.string()))
     schema = resolved.append(pa.field("family", pa.string(), nullable=False))
@@ -99,3 +98,87 @@ def test_pinned_hub_catalogue_downloads_only_visible_family_shards(tmp_path, mon
     monkeypatch.setattr(past.source, "files", WorldModel(tables={"WorldModel-Edges-SupplyChain": legacy}).source.files)
     assert_frame_equal(result, past.get_graph("2020-12-01", families=["SupplyChain"], columns=["resolution"]))
     assert len(requested) == 3
+
+
+def test_strategy_family_read_keeps_the_legacy_sign_dtype(tmp_path):
+    # The per-family Strategy repository also held entity rows (null sign), so an
+    # unfiltered read returned sign as float64; a relation filter dropped them (int8).
+    rows = [{**edge("S1", "S2", "nav_corr", "2026-01-01", None, "2026-11-27"), "sign": 1, "resolution": None},
+            {**edge("S1", "S3", "nav_corr", "2026-01-01", None, "2026-11-27"), "sign": -1, "resolution": None}]
+    _catalogue(tmp_path, rows, family="Strategy")
+    model = WorldModel(local_dir=tmp_path)
+    by_family = model.get_graph("2026-12-08", families=["Strategy"], period="latest_known")
+    assert str(by_family["sign"].dtype) == "float64"
+    assert sorted(by_family["sign"].tolist()) == [-1.0, 1.0]
+    by_relation = model.get_graph("2026-12-08", relations=["nav_corr"], families=["Strategy"],
+                                  period="latest_known")
+    assert str(by_relation["sign"].dtype) == "int8"
+
+
+def test_hub_reads_the_pinned_consolidated_store_by_default(tmp_path, monkeypatch):
+    import huggingface_hub
+
+    from pwb.world_model._source import DEFAULT_EDGES_REVISION
+
+    rows = [{**edge("A", "B", "customer_of", "2020-01-01", None, "2020-06-02"), "resolution": "parent"}]
+    receipt, manifest, _ = _catalogue(tmp_path, rows)
+    (first,) = manifest["families"]["SupplyChain"]["generations"]["verified"]["files"]
+    requested = []
+
+    def dataset_info(repo_id, *, revision):
+        requested.append((repo_id, revision))
+        return SimpleNamespace(sha=revision, siblings=[SimpleNamespace(rfilename=first)])
+
+    def download(*, repo_id, filename, revision, **kwargs):
+        return receipt.parent / filename
+
+    listed = [SimpleNamespace(id=f"paperswithbacktest/WorldModel-Edges-{name}")
+              for name in ("Research", "SupplyChain", "TextSimilarity")]
+    api = SimpleNamespace(dataset_info=dataset_info, list_datasets=lambda **kwargs: listed)
+    monkeypatch.delenv("PWB_WORLD_MODEL_DIR", raising=False)
+    monkeypatch.setattr(huggingface_hub, "HfApi", lambda **kwargs: api)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
+
+    model = WorldModel(token="example")
+    # Research and TextSimilarity are not in the store: still listed, read from their repositories.
+    assert model.edge_families() == [f"WorldModel-Edges-{name}" for name in ("Research", "SupplyChain",
+                                                                             "TextSimilarity")]
+    assert model.source.unified_edge_files("WorldModel-Edges-TextSimilarity", 2026) is None
+    assert model.source.unified_edge_files("WorldModel-Edges-Research", 2026) is None
+    result = model.get_graph("2020-12-01", families=["SupplyChain"])
+    assert result[["src", "dst"]].values.tolist() == [["A", "B"]]
+    assert requested == [("paperswithbacktest/WorldModel-Edges", DEFAULT_EDGES_REVISION)]
+
+    # Other tables pinned by the caller keep the consolidated default.
+    pinned = WorldModel(revision={"WorldModel-Identifiers": "c" * 40}, token="example")
+    assert pinned.source.revision["WorldModel-Edges"] == DEFAULT_EDGES_REVISION
+
+    # Rollback: the per-family repositories, listed from the Hub.
+    legacy = WorldModel(revision={"WorldModel-Edges": None}, token="example")
+    assert legacy.source.unified_edge_files("WorldModel-Edges-SupplyChain", 2020) is None
+    assert legacy.edge_families() == [f"WorldModel-Edges-{name}" for name in ("Research", "SupplyChain",
+                                                                              "TextSimilarity")]
+    assert len(requested) == 1
+
+
+def test_evidence_read_without_visible_edges_keeps_the_legacy_typed_frame(tmp_path):
+    # Between the legacy Evidence entity rows (2026-09-12) and its first edges, the
+    # per-family read returned an empty frame typed by those rows (sign float64).
+    _catalogue(tmp_path, [{**edge("P1", "S1", "replicates", "2026-01-01", None, "2026-11-23"),
+                           "sign": 1, "resolution": None}], family="Evidence")
+    model = WorldModel(local_dir=tmp_path)
+    typed = model.get_graph("2026-11-15", families=["Evidence"])
+    assert typed.empty
+    assert (str(typed["sign"].dtype), str(typed["weight"].dtype)) == ("float64", "float32")
+    untyped = model.get_graph("2026-09-01", families=["Evidence"])
+    assert untyped.empty and str(untyped["weight"].dtype) == "object"
+    assert str(model.get_graph("2026-12-01", families=["Evidence"])["sign"].dtype) == "float64"
+
+
+def test_family_read_older_than_every_store_shard_keeps_the_legacy_typed_frame(tmp_path):
+    # Legacy Events entity rows start in 1974, its edges (and the store's shards) in 1994.
+    _catalogue(tmp_path, [{**edge("E1", "C1", "concerns", "1994-02-05", None, "1994-02-05"),
+                           "resolution": None}], family="Events")
+    typed = WorldModel(local_dir=tmp_path).get_graph("1985-01-02", families=["Events"])
+    assert typed.empty
+    assert (str(typed["sign"].dtype), str(typed["weight"].dtype)) == ("float64", "float32")
