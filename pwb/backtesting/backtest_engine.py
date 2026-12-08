@@ -711,6 +711,102 @@ def _pit_membership(symbols, present: pd.DataFrame, trading_days, cut: bool = Tr
     return _Membership(trading_days, pd.DataFrame(out, index=trading_days, columns=names))
 
 
+def _panel_values(pivot_df: pd.DataFrame) -> "np.ndarray | None":
+    """The ``(sessions x columns)`` float array the panel's cells live in, or None.
+
+    A view, written in place by the steps below instead of ``pivot_df[columns]
+    = block``: that assignment moves the columns it is given into a new block
+    and leaves the old one split around them, and on a wide panel the pieces
+    are a second copy. Measured on an empty run of 1 422 stocks over 1990-2026
+    (8 Dec 2026): +380 MB for the four fields of ``_flatten_filled_bars``
+    alone. None when the panel is not one writable float64 block sharing its
+    memory with this array (mixed dtypes, a test frame, copy-on-write pandas):
+    the caller then assigns as before. The values written are the same either
+    way.
+    """
+    if not len(pivot_df.columns) or not len(pivot_df.index):
+        return None
+    try:
+        if not all(dtype == np.float64 for dtype in pivot_df.dtypes):
+            return None
+        values = pivot_df.to_numpy(copy=False)
+        if (
+            values.dtype != np.float64
+            or not values.flags.writeable
+            or values.shape != pivot_df.shape
+            or not np.shares_memory(values, pivot_df.iloc[:, -1].to_numpy(copy=False))
+            or not np.shares_memory(values, pivot_df.iloc[:, 0].to_numpy(copy=False))
+        ):
+            return None
+    except Exception:  # noqa: BLE001 -- any doubt: the assignment path
+        return None
+    return values
+
+
+def _set_columns(pivot_df: pd.DataFrame, columns: list, block: np.ndarray, values=None) -> None:
+    """``pivot_df[columns] = block``, in place in ``values`` (``_panel_values``) when given."""
+    if values is not None:
+        positions = pivot_df.columns.get_indexer(columns)
+        if (positions >= 0).all() and len(set(positions.tolist())) == len(columns):
+            values[:, positions] = block
+            return
+    pivot_df[columns] = block
+
+
+def _reindex_panel(pivot_df: pd.DataFrame, trading_days: pd.DatetimeIndex) -> pd.DataFrame:
+    """``pivot_df.reindex(trading_days)``, its cells laid out one column after another.
+
+    The feeds are views on the panel's columns (``_feed_frame``), and an engine
+    that needs a contiguous column (Tradewind's ``np.ascontiguousarray``) would
+    copy every one of them if the rows were interleaved. The reindex copies the
+    panel anyway; this copy is the one laid out in columns. Rows missing from
+    ``pivot_df`` are NaN, as ``reindex`` makes them.
+    """
+    values = _panel_values(pivot_df)
+    if values is None or not trading_days.is_unique or not pivot_df.index.is_unique:
+        return pivot_df.reindex(trading_days)
+    rows = pivot_df.index.get_indexer(trading_days)
+    missing = rows < 0
+    take = np.where(missing, 0, rows)
+    out = np.empty((len(trading_days), values.shape[1]), dtype=np.float64, order="F")
+    # Column blocks keep the temporary to a few tens of MB on a wide panel.
+    for lo in range(0, values.shape[1], 256):
+        part = values[take, lo:lo + 256]
+        if missing.any():
+            part[missing] = np.nan
+        out[:, lo:lo + 256] = part
+    return pd.DataFrame(out, index=trading_days, columns=pivot_df.columns, copy=False)
+
+
+def _feed_frame(pivot_df: pd.DataFrame, symbol, values=None) -> pd.DataFrame:
+    """The frame of one feed: ``pivot_df[symbol]``, a read-only view on ``values``.
+
+    Until 0.2.4 each feed got ``pivot_df[symbol].copy()``, a second copy of the
+    whole panel held for the run (+420 MB on 1 422 stocks over 1990-2026). The
+    engines only read the frame -- Tradewind pulls its columns into arrays at
+    ``_start`` and gathers them into its own state, backtrader's
+    ``ArrayPandasData`` reads them in order -- so the view carries the same
+    cells. Read-only, so nothing reading a feed can write through it into the
+    panel the next attempt builds its feeds from. A copy, as before, when the
+    panel is not one array (``values`` None) or the symbol's columns are not
+    adjacent.
+    """
+    if values is not None:
+        where = pivot_df.columns.get_loc(symbol)
+        if isinstance(where, slice) and where.step in (None, 1):
+            view = values[:, where]
+            view.flags.writeable = False
+            frame = pd.DataFrame(
+                view,
+                index=pivot_df.index,
+                columns=pivot_df.columns[where].get_level_values(1),
+                copy=False,
+            )
+            if np.shares_memory(frame.to_numpy(copy=False), values):
+                return frame
+    return pivot_df[symbol].copy()
+
+
 def _flatten_out_bars(pivot_df: pd.DataFrame, membership: "_Membership") -> None:
     """Make every bar outside the universe a flat bar at the last member close.
 
@@ -725,13 +821,14 @@ def _flatten_out_bars(pivot_df: pd.DataFrame, membership: "_Membership") -> None
         return
     mask = np.column_stack([membership.out[s] for s in names])
     close = pivot_df[[(s, "close") for s in names]].to_numpy()
+    values = _panel_values(pivot_df)
     for field in ("open", "high", "low"):
         columns = [(s, field) for s in names]
         if any(c not in pivot_df.columns for c in columns):
             continue
         block = pivot_df[columns].to_numpy(copy=True)
         block[mask] = close[mask]
-        pivot_df[columns] = block
+        _set_columns(pivot_df, columns, block, values)
     # Nothing trades while the name is away: volume zero, as on a filled bar.
     have = set(pivot_df.columns)
     kept = [i for i, s in enumerate(names) if (s, "volume") in have]
@@ -739,7 +836,7 @@ def _flatten_out_bars(pivot_df: pd.DataFrame, membership: "_Membership") -> None
         columns = [(names[i], "volume") for i in kept]
         block = pivot_df[columns].to_numpy(dtype=float, copy=True)
         block[mask[:, kept]] = 0.0
-        pivot_df[columns] = block
+        _set_columns(pivot_df, columns, block, values)
 
 
 def _session_days(index: pd.DatetimeIndex, sessions: pd.DatetimeIndex) -> pd.DatetimeIndex:
@@ -779,6 +876,7 @@ def _flatten_filled_bars(pivot_df: pd.DataFrame, filled: pd.DataFrame) -> None:
     if not mask.any():
         return
     have = set(pivot_df.columns)
+    values = _panel_values(pivot_df)
     for field in ("open", "high", "low", "volume"):
         # Per symbol: a name without the column (a mixed panel, a test frame)
         # must not stop the others from being flattened.
@@ -789,7 +887,7 @@ def _flatten_filled_bars(pivot_df: pd.DataFrame, filled: pd.DataFrame) -> None:
         sub = mask[:, kept]
         block = pivot_df[columns].to_numpy(dtype=float, copy=True)
         block[sub] = 0.0 if field == "volume" else close[:, kept][sub]
-        pivot_df[columns] = block
+        _set_columns(pivot_df, columns, block, values)
 
 
 def _real_outside_prices(pivot_df: pd.DataFrame, membership: "_Membership") -> dict:
@@ -812,13 +910,14 @@ def _blank_out_bars(pivot_df: pd.DataFrame, membership: "_Membership") -> None:
     if not names:
         return
     mask = np.column_stack([membership.out[s] for s in names])
+    values = _panel_values(pivot_df)
     for field in ("open", "high", "low", "close", "nominal_close", "volume"):
         columns = [(s, field) for s in names]
         if any(c not in pivot_df.columns for c in columns):
             continue
         block = pivot_df[columns].to_numpy(copy=True)
         block[mask] = np.nan
-        pivot_df[columns] = block
+        _set_columns(pivot_df, columns, block, values)
 
 
 def _refuse_outside_universe(
@@ -2117,7 +2216,7 @@ def run_strategy(
     # Create trading-day index (optional but keeps Cerebro happy)
     trading_days = _session_days(pivot_df.index, sessions)
     membership = _pit_membership(symbols, present, trading_days, cut=pit_exit != "hold")
-    pivot_df = pivot_df.reindex(trading_days)
+    pivot_df = _reindex_panel(pivot_df, trading_days)
     real_prices = None
     if pit_exit == "hold" and membership is not None:
         # The feed the strategy reads is the one "liquidate" builds -- flat
@@ -2149,7 +2248,7 @@ def run_strategy(
     raw_volume = pivot_df[volume_columns].to_numpy(dtype=float, copy=True)
     pivot_df.ffill(inplace=True)  # forward-fill holes
     if volume_columns:
-        pivot_df[volume_columns] = raw_volume
+        _set_columns(pivot_df, volume_columns, raw_volume, _panel_values(pivot_df))
     if filled is not None:
         _flatten_filled_bars(pivot_df, filled)
     if leading_fill == "bfill":
@@ -2165,7 +2264,7 @@ def run_strategy(
         if leading is not None and leading.any():
             block = pivot_df[volume_columns].to_numpy(dtype=float, copy=True)
             block[leading] = 0.0
-            pivot_df[volume_columns] = block
+            _set_columns(pivot_df, volume_columns, block, _panel_values(pivot_df))
     # "nan": the bars before a symbol's first real bar stay empty. The forward
     # fill above cannot reach them, and only ever copies the past.
     all_years = set(trading_days.year)
@@ -2186,8 +2285,11 @@ def run_strategy(
         # matches on, and what the scheme reads the bar date from.
         feeds = {}
         feed_cls = NominalPandasData if nominal else ArrayPandasData
+        # Read once per attempt: the fallback to "bfill" below fills the panel
+        # in place between two attempts.
+        values = _panel_values(pivot_df)
         for symbol in pivot_df.columns.levels[0]:
-            data = feed_cls(dataname=pivot_df[symbol].copy())
+            data = feed_cls(dataname=_feed_frame(pivot_df, symbol, values))
             cerebro.adddata(data, name=symbol)
             feeds[symbol] = data
         guard = {"liquidating": False}
