@@ -18,3 +18,6 @@ NVDA,2024-06-10,1.0,10.0,forward_split,0.1
 XRX,2017-01-03,1000.0,1518.0,forward_split,1.756697
 XRX,2017-06-15,4.0,1.0,reverse_split,2.666667
 XRX,2026-02-09,2.0,3.0,stock_dividend,0.666667
+AREN,2016-03-07,100.0,1.0,reverse_split,100.0
+PSFT,2007-11-09,1.0,3.0,forward_split,0.333333
+VSEE,2026-09-24,80.0,1.0,reverse_split,80.0

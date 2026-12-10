@@ -3,6 +3,33 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
+## Unreleased: a split belongs to the instrument, not to the ticker
+
+**`nominal_factor(..., by_instrument=True)` (default).** `Stocks-Daily-Splits` is keyed by
+ticker, so 0.2.2 applied to a series every split recorded under its ticker, including those
+of a later holder: PSFT (PeopleSoft, last bar 2005-01-07, bought at 26.50) took Powersafe's
+3-for-1 of 2007 and closed at 79.47. A split is now applied only if it is dated no later than
+the instrument's last bar in `Stocks-Daily-Price` (`after_last_bar_days=0`).
+
+- The 0.2.2 rule also applied splits dated just after a series' last bar on purpose. The
+  unadjusted minute prices cover 99 such split rows (1 to 17 days after the last bar), 97
+  distinct events (RELV and AINC are recorded twice): on all of them `close` is the raw
+  price of the last session, the split is not in it. Almost all are reverse splits (96 of
+  99 rows; one plain forward split, PRSR): forward splits are barely tested by this sample.
+- `load_last_bars` keeps the last bars it read for the life of the process
+  (`_LAST_BAR_MEMO`, never invalidated): a long-running process does not see a new Hub
+  revision of `Stocks-Daily-Price` until it is restarted or the memo is cleared.
+- On `Stocks-Daily-Price` of 2026-12-08 (revision `1c26996`), 378 symbols change (461 617
+  rows, 22 943 stock-months, 6 430 month-ends that cross 5 dollars): 357 of the 359 measured
+  on 2026-12-05 (MODI has no price left, RCT no split after its last bar), and 21 listed
+  tickers whose split of 2026-11-23 to 2026-12-07 is dated after their last bar in the file
+  (SITM, LAB, INVZ, CBSH...). Those 21 drop out once the prices reach the ex-date.
+- The last bar comes from the frame when `load_dataset(..., nominal=True)` reads the whole
+  history, otherwise from `load_last_bars(symbols)`, only for the symbols with a split after
+  their last row.
+- `by_instrument=False` is the factor of 0.2.2; `after_last_bar_days=n` keeps splits up to `n`
+  days after the last bar.
+
 ## 0.2.5 (2026-12-09): consolidated World Model edges, the price panel read by period, small fixes
 
 Same requirements as 0.2.4. The World Model now reads its edges from the consolidated
