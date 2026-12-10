@@ -26,3 +26,9 @@ _os.environ["PWB_API_HUB_INDEX"] = "0"
 # (``test_prepared_cache.py`` turns it on in a directory of its own): the other
 # tests replace the loaders, which leaves no dataset revision to key on.
 _os.environ["PWB_CACHE"] = "0"
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "network: reaches the Hub and the PWB API; skipped unless its variables are set"
+    )

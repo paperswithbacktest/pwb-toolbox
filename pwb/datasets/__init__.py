@@ -700,13 +700,16 @@ def _api_listing(dataset_name: str, split: str, pwb_api_key: str, revision=None)
         params["revision"] = revision
     try:
         resp = requests.get(
-            f"{_API_BASE_URL}/{dataset_name}",
+            f"{_api_root()}/v1/datasets/{dataset_name}" if os.getenv("PWB_API_URL") else f"{_API_BASE_URL}/{dataset_name}",
             params=params,
             headers={"pwb-api-key": pwb_api_key},
             timeout=30,
         )
         resp.raise_for_status()
     except requests.exceptions.RequestException as exc:
+        showcase = _showcase_error(getattr(exc, "response", None))
+        if showcase is not None:
+            raise showcase from None
         message = _redact_key(exc)
         if pwb_api_key:
             message = message.replace(pwb_api_key, "***")
@@ -993,8 +996,205 @@ def _api_fetch_all(dataset_name: str, urls: list, index, root) -> list:
     return [src for src, _ in results]
 
 
+# --------------------------------------------------------------------------- #
+# Showcase key: filtered rows (0.2.7)                                         #
+# --------------------------------------------------------------------------- #
+# A free account gets one dataset key: ``datasets:showcase``, which loads the
+# exact rows the free showcase strategy reads -- its ETFs, the series that
+# extend their history, their rows of the routing index and of the cost
+# tables -- and nothing else (Papers With Backtest, 10 Dec 2026). The API never
+# hands such a key a shard (a shard holds every symbol of its month): it
+# answers ``403 showcase_only``, and this client then asks
+# ``/v1/data/{dataset}/rows`` instead, which filters on the server and returns
+# one Parquet file in the dataset's own schema. The rows are those the Hub
+# route reads, file by file, so a backtest is the same to the bit
+# (``tests/test_showcase_parity.py``).
+#
+# A symbol or a dataset outside the showcase raises ``ShowcaseOnlyError`` with
+# the API's own explanation; it is never dropped silently. Answers are cached
+# in ``$PWB_CACHE_DIR/api/rows`` and revalidated by ETag.
+_API_ROOT_DEFAULT = "https://data.paperswithbacktest.com"
+_API_ACCESS: dict = {}
+
+
+class ShowcaseOnlyError(PermissionError):
+    """A free showcase key asked for data outside the showcase strategy.
+
+    The message is the API's: what was refused, which strategy the key opens,
+    and the pricing page. It never carries the key.
+    """
+
+
+def _key_id(pwb_api_key) -> str:
+    import hashlib
+
+    return hashlib.sha256(str(pwb_api_key or "").encode()).hexdigest()
+
+
+def _api_root() -> str:
+    """The API's origin: ``PWB_API_URL`` (a local or staging server), else production."""
+    return (os.getenv("PWB_API_URL") or _API_ROOT_DEFAULT).rstrip("/")
+
+
+def _showcase_error(resp):
+    """``ShowcaseOnlyError`` for an API answer ``403 showcase_only``, else ``None``."""
+    if resp is None or getattr(resp, "status_code", None) != 403:
+        return None
+    try:
+        body = resp.json()
+    except Exception:  # noqa: BLE001 - not the API's JSON
+        return None
+    if not isinstance(body, dict) or body.get("code") != "showcase_only":
+        return None
+    message = str(body.get("error") or "This free key loads only the showcase strategy's data.")
+    return ShowcaseOnlyError(_redact_key(message))
+
+
+def _window_bounds(window):
+    """``(start, end)`` strings the API parses back into the same window."""
+    def fmt(ts):
+        return ts.strftime("%Y-%m-%d") if ts == ts.normalize() else ts.isoformat()
+
+    start = None if window.lo is None else fmt(window.lo)
+    end = None
+    if window.hi is not None:
+        end = (window.hi - pd.Timedelta(days=1)).strftime("%Y-%m-%d") if window.hi_exclusive else fmt(window.hi)
+    return start, end
+
+
+def _api_rows_fetch(dataset_name: str, params: dict, pwb_api_key: str):
+    """``(source, revision)``: a cached file path, or the answer in memory."""
+    import hashlib
+    import json
+
+    url = f"{_api_root()}/v1/data/{dataset_name}/rows"
+    root = _api_cache_root()
+    stem = meta = None
+    cached = None
+    if root is not None:
+        ident = json.dumps([_api_root(), dataset_name, sorted(params.items()), _key_id(pwb_api_key)[:16]])
+        stem = os.path.join(root, "rows", hashlib.sha256(ident.encode()).hexdigest())
+        meta = stem + ".json"
+        try:
+            with open(meta, encoding="utf-8") as fh:
+                cached = json.load(fh)
+            if not os.path.exists(stem + ".parquet"):
+                cached = None
+        except (OSError, ValueError):
+            cached = None
+    headers = {"pwb-api-key": pwb_api_key}
+    if cached and cached.get("etag"):
+        headers["If-None-Match"] = cached["etag"]
+
+    failures = throttled = 0
+    while True:
+        _api_gate_wait()
+        try:
+            resp = requests.get(url, params=params, headers=headers, timeout=_HTTP_TIMEOUT_SECONDS)
+        except requests.exceptions.RequestException as exc:
+            failures += 1
+            if failures >= _HTTP_ATTEMPTS:
+                if cached:
+                    print(f"PWB {dataset_name}: API unreachable ({type(exc).__name__}); using the cached rows")
+                    os.utime(stem + ".parquet", None)
+                    return stem + ".parquet", cached.get("revision")
+                raise type(exc)(_redact_key(exc).replace(pwb_api_key, "***")) from None
+            time.sleep(_HTTP_BACKOFF_SECONDS * 2 ** (failures - 1))
+            continue
+        if resp.status_code == 429 and throttled + 1 < _HTTP_429_ATTEMPTS:
+            throttled += 1
+            _api_gate_close(resp, throttled)
+            continue
+        if resp.status_code >= 500 and failures + 1 < _HTTP_ATTEMPTS:
+            failures += 1
+            time.sleep(_HTTP_BACKOFF_SECONDS * 2 ** (failures - 1))
+            continue
+        break
+
+    if resp.status_code == 304 and cached:
+        os.utime(stem + ".parquet", None)
+        print(f"PWB {dataset_name}: rows from the local cache")
+        return stem + ".parquet", cached.get("revision")
+    showcase = _showcase_error(resp)
+    if showcase is not None:
+        raise showcase
+    if resp.status_code >= 400:
+        detail = ""
+        try:
+            body = resp.json()
+            detail = str(body.get("error") or "") if isinstance(body, dict) else ""
+        except Exception:  # noqa: BLE001
+            detail = ""
+        raise requests.exceptions.HTTPError(
+            f"{resp.status_code} from the PWB API for {dataset_name} rows"
+            + (f": {_redact_key(detail)}" if detail else ""),
+            response=resp,
+        )
+    revision = resp.headers.get("X-PWB-Revision")
+    body = resp.content
+    print(f"PWB {dataset_name}: {len(body) / 1e6:.2f} MB of rows downloaded")
+    if stem is None:
+        return BytesIO(body), revision
+    os.makedirs(os.path.dirname(stem), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix="rows-", suffix=".part", dir=os.path.dirname(stem))
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(body)
+        os.replace(tmp, stem + ".parquet")
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    with open(meta, "w", encoding="utf-8") as fh:
+        json.dump({"etag": resp.headers.get("ETag"), "revision": revision}, fh)
+    return stem + ".parquet", revision
+
+
+def _load_rows_from_pwb(dataset_name: str, split: str, pwb_api_key: str, symbols=None,
+                        columns=None, window=None) -> pd.DataFrame:
+    """The rows of ``dataset_name`` through ``/v1/data/{dataset}/rows``."""
+    window = _loader_window(window)
+    params = {"split": split}
+    if symbols:
+        params["symbols"] = ",".join(sorted({str(s) for s in symbols}))
+    if columns is not None:
+        params["columns"] = ",".join(columns)
+    if window is not None:
+        start, end = _window_bounds(window)
+        if start is not None:
+            params["start"] = start
+        if end is not None:
+            params["end"] = end
+        if not window.rows:
+            params["shards"] = "1"
+    source, revision = _api_rows_fetch(dataset_name, params, pwb_api_key)
+    # The commit the rows were read at, where provenance and the prepared-data
+    # cache look for it.
+    _API_INDEXES[dataset_name] = (revision, {}) if revision else None
+    _prepared.note_revision("api", dataset_name, revision)
+    return _read_parquet_files([source], desc=f"Load {dataset_name}", symbols=symbols,
+                               columns=columns, window=_row_window(window),
+                               memo=_UNMEMOISED_DATASET.get() != dataset_name)
+
+
 def _load_dataset_from_pwb(dataset_name: str, split: str, pwb_api_key: str, symbols=None,
                            columns=None, window=None) -> pd.DataFrame:
+    # A free account's showcase key reads filtered rows, never shards (see
+    # ``_load_rows_from_pwb``). Learnt from the API's first refusal, then
+    # remembered for the process.
+    if _API_ACCESS.get(_key_id(pwb_api_key)) == "showcase":
+        return _load_rows_from_pwb(dataset_name, split, pwb_api_key, symbols, columns, window)
+    try:
+        return _load_shards_from_pwb(dataset_name, split, pwb_api_key, symbols, columns, window)
+    except ShowcaseOnlyError:
+        _API_ACCESS[_key_id(pwb_api_key)] = "showcase"
+        return _load_rows_from_pwb(dataset_name, split, pwb_api_key, symbols, columns, window)
+
+
+def _load_shards_from_pwb(dataset_name: str, split: str, pwb_api_key: str, symbols=None,
+                          columns=None, window=None) -> pd.DataFrame:
     root = _api_cache_root()
     index = _api_file_index(dataset_name) if root is not None else None
     files = None

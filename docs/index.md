@@ -21,6 +21,11 @@ directly from the PWB API. Without an API key, log in to the Hugging Face Hub
 huggingface-cli login
 ```
 
+A free account's showcase key (scope `datasets:showcase`) loads only the rows of
+the free showcase strategy: `load_dataset` reads them filtered on the server
+(`/v1/data/{dataset}/rows`, paperswithbacktest 0.2.7 and later), and any other
+symbol or dataset raises `pwb.datasets.ShowcaseOnlyError`.
+
 ## Quick start
 
 ```python

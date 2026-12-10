@@ -27,6 +27,11 @@ instead login to the Huggingface Hub (where public PWB datasets are hosted) with
 huggingface-cli login
 ```
 
+A free Papers With Backtest account gets a showcase key (scope `datasets:showcase`): it loads the exact rows of the free
+showcase strategy, so that one strategy can be backtested on your machine with the catalogue's figures, and nothing else.
+With it, `load_dataset` reads filtered rows from the API (`/v1/data/{dataset}/rows`) instead of shards (0.2.7 and later);
+any other symbol or dataset raises `pwb.datasets.ShowcaseOnlyError`.
+
 What `get_pricing`, `load_dataset` and the cost schedules of the backtest harness return is also kept on disk between
 processes (`~/.cache/pwb_toolbox/prepared`, or `$PWB_CACHE_DIR/prepared`; capped at `PWB_PREPARED_CACHE_MAX_GB`, 10 GB by
 default; `PWB_CACHE=0` turns it off). An entry is keyed on the call, the version of the package and the exact revision
