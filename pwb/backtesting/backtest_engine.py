@@ -50,7 +50,7 @@ def _apply_broker_kwargs(broker: bt.BrokerBase, kwargs: dict) -> None:
 
 def _apply_per_symbol_commissions(
     broker, symbols, start_date, enable_impact=False, feeds=None, end_date=None,
-    active_years=None,
+    active_years=None, period_years=None,
 ) -> None:
     """Charge each symbol its own spread, for the years actually being traded.
 
@@ -100,6 +100,9 @@ def _apply_per_symbol_commissions(
         measurable=measurable,
         active_years=active_years,
         currencies=currencies,
+        # Only when the panel was read by period: the Roll fallback's prices
+        # are then read the same way (see ``commission._roll_for``).
+        **({"period_years": period_years} if period_years else {}),
     )
     lambdas = pwb_bt.load_lambda_params() if enable_impact else {}
     year = int(str(start_date)[:4])
@@ -712,6 +715,142 @@ def _pit_membership(symbols, present: pd.DataFrame, trading_days, cut: bool = Tr
     return _Membership(trading_days, pd.DataFrame(out, index=trading_days, columns=names))
 
 
+def _release_free_memory() -> None:
+    """Hand the pages the allocators hold free back to the system.
+
+    The load and the steps above free far more than they keep -- the yearly
+    reads of a 1 422-stock panel peak at 2.2 GB for a 0.6 GB panel -- and
+    neither macOS's allocator nor Arrow's pool return those pages on their own:
+    they stay in the process's resident memory, unused, while the engine then
+    allocates its own state (one more copy of the panel, in Tradewind) in new
+    pages. Measured on that empty run (8 Dec 2026): -545 MB of RSS before
+    ``cerebro.run``, peak 3.25 -> 2.87 GB. Nothing is moved or freed that is
+    still referenced, so no value changes; on a platform without the call it
+    does nothing.
+    """
+    try:
+        import pyarrow as pa
+
+        pa.default_memory_pool().release_unused()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import ctypes
+
+        if sys.platform == "darwin":
+            libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+            libc.malloc_zone_pressure_relief.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+            libc.malloc_zone_pressure_relief.restype = ctypes.c_size_t
+            libc.malloc_zone_pressure_relief(None, 0)  # every zone, as much as it can
+        elif sys.platform.startswith("linux"):
+            libc = ctypes.CDLL("libc.so.6")
+            libc.malloc_trim.argtypes = [ctypes.c_size_t]
+            libc.malloc_trim(0)
+    except Exception:  # noqa: BLE001 -- another libc: nothing to release
+        pass
+
+
+def _panel_values(pivot_df: pd.DataFrame) -> "np.ndarray | None":
+    """The ``(sessions x columns)`` float array the panel's cells live in, or None.
+
+    A view, written in place by the steps below instead of ``pivot_df[columns]
+    = block``: that assignment moves the columns it is given into a new block
+    and leaves the old one split around them, and on a wide panel the pieces
+    are a second copy. Measured on an empty run of 1 422 stocks over 1990-2026
+    (8 Dec 2026): +380 MB for the four fields of ``_flatten_filled_bars``
+    alone. None when the panel is not one writable float64 block sharing its
+    memory with this array (mixed dtypes, a test frame, copy-on-write pandas):
+    the caller then assigns as before. The values written are the same either
+    way.
+    """
+    if not len(pivot_df.columns) or not len(pivot_df.index):
+        return None
+    try:
+        if not all(dtype == np.float64 for dtype in pivot_df.dtypes):
+            return None
+        values = pivot_df.to_numpy(copy=False)
+        if (
+            values.dtype != np.float64
+            or not values.flags.writeable
+            or values.shape != pivot_df.shape
+            or not np.shares_memory(values, pivot_df.iloc[:, -1].to_numpy(copy=False))
+            or not np.shares_memory(values, pivot_df.iloc[:, 0].to_numpy(copy=False))
+        ):
+            return None
+    except Exception:  # noqa: BLE001 -- any doubt: the assignment path
+        return None
+    return values
+
+
+def _set_columns(pivot_df: pd.DataFrame, columns: list, block: np.ndarray, values=None) -> None:
+    """``pivot_df[columns] = block``, in place in ``values`` (``_panel_values``) when given."""
+    if values is not None:
+        positions = pivot_df.columns.get_indexer(columns)
+        if (positions >= 0).all() and len(set(positions.tolist())) == len(columns):
+            values[:, positions] = block
+            return
+    pivot_df[columns] = block
+
+
+def _reindex_panel(pivot_df: pd.DataFrame, trading_days: pd.DatetimeIndex) -> pd.DataFrame:
+    """``pivot_df.reindex(trading_days)``, its cells laid out one column after another.
+
+    The feeds are views on the panel's columns (``_feed_frame``), and an engine
+    that needs a contiguous column (Tradewind's ``np.ascontiguousarray``) would
+    copy every one of them if the rows were interleaved. The reindex copies the
+    panel anyway; this copy is the one laid out in columns. Rows missing from
+    ``pivot_df`` are NaN, as ``reindex`` makes them.
+    """
+    values = _panel_values(pivot_df)
+    if values is None or not trading_days.is_unique or not pivot_df.index.is_unique:
+        return pivot_df.reindex(trading_days)
+    if values.flags.f_contiguous and pivot_df.index.equals(trading_days):
+        # Every row is a session already (the period read lays its panel out
+        # in columns): the same cells, without the copy. ``run_strategy`` owns
+        # the frame ``get_pricing`` returned -- the era cut writes into it.
+        return pd.DataFrame(values, index=trading_days, columns=pivot_df.columns, copy=False)
+    rows = pivot_df.index.get_indexer(trading_days)
+    missing = rows < 0
+    take = np.where(missing, 0, rows)
+    out = np.empty((len(trading_days), values.shape[1]), dtype=np.float64, order="F")
+    # Column blocks keep the temporary to a few tens of MB on a wide panel.
+    for lo in range(0, values.shape[1], 256):
+        part = values[take, lo:lo + 256]
+        if missing.any():
+            part[missing] = np.nan
+        out[:, lo:lo + 256] = part
+    return pd.DataFrame(out, index=trading_days, columns=pivot_df.columns, copy=False)
+
+
+def _feed_frame(pivot_df: pd.DataFrame, symbol, values=None) -> pd.DataFrame:
+    """The frame of one feed: ``pivot_df[symbol]``, a read-only view on ``values``.
+
+    Until 0.2.4 each feed got ``pivot_df[symbol].copy()``, a second copy of the
+    whole panel held for the run (+420 MB on 1 422 stocks over 1990-2026). The
+    engines only read the frame -- Tradewind pulls its columns into arrays at
+    ``_start`` and gathers them into its own state, backtrader's
+    ``ArrayPandasData`` reads them in order -- so the view carries the same
+    cells. Read-only, so nothing reading a feed can write through it into the
+    panel the next attempt builds its feeds from. A copy, as before, when the
+    panel is not one array (``values`` None) or the symbol's columns are not
+    adjacent.
+    """
+    if values is not None:
+        where = pivot_df.columns.get_loc(symbol)
+        if isinstance(where, slice) and where.step in (None, 1):
+            view = values[:, where]
+            view.flags.writeable = False
+            frame = pd.DataFrame(
+                view,
+                index=pivot_df.index,
+                columns=pivot_df.columns[where].get_level_values(1),
+                copy=False,
+            )
+            if np.shares_memory(frame.to_numpy(copy=False), values):
+                return frame
+    return pivot_df[symbol].copy()
+
+
 def _flatten_out_bars(pivot_df: pd.DataFrame, membership: "_Membership") -> None:
     """Make every bar outside the universe a flat bar at the last member close.
 
@@ -726,13 +865,22 @@ def _flatten_out_bars(pivot_df: pd.DataFrame, membership: "_Membership") -> None
         return
     mask = np.column_stack([membership.out[s] for s in names])
     close = pivot_df[[(s, "close") for s in names]].to_numpy()
+    values = _panel_values(pivot_df)
     for field in ("open", "high", "low"):
         columns = [(s, field) for s in names]
         if any(c not in pivot_df.columns for c in columns):
             continue
         block = pivot_df[columns].to_numpy(copy=True)
         block[mask] = close[mask]
-        pivot_df[columns] = block
+        _set_columns(pivot_df, columns, block, values)
+    # Nothing trades while the name is away: volume zero, as on a filled bar.
+    have = set(pivot_df.columns)
+    kept = [i for i, s in enumerate(names) if (s, "volume") in have]
+    if kept:
+        columns = [(names[i], "volume") for i in kept]
+        block = pivot_df[columns].to_numpy(dtype=float, copy=True)
+        block[mask[:, kept]] = 0.0
+        _set_columns(pivot_df, columns, block, values)
 
 
 def _session_days(index: pd.DatetimeIndex, sessions: pd.DatetimeIndex) -> pd.DatetimeIndex:
@@ -772,13 +920,18 @@ def _flatten_filled_bars(pivot_df: pd.DataFrame, filled: pd.DataFrame) -> None:
     if not mask.any():
         return
     have = set(pivot_df.columns)
+    values = _panel_values(pivot_df)
     for field in ("open", "high", "low", "volume"):
-        columns = [(s, field) for s in names]
-        if any(c not in have for c in columns):
+        # Per symbol: a name without the column (a mixed panel, a test frame)
+        # must not stop the others from being flattened.
+        kept = [i for i, s in enumerate(names) if (s, field) in have]
+        if not kept:
             continue
+        columns = [(names[i], field) for i in kept]
+        sub = mask[:, kept]
         block = pivot_df[columns].to_numpy(dtype=float, copy=True)
-        block[mask] = 0.0 if field == "volume" else close[mask]
-        pivot_df[columns] = block
+        block[sub] = 0.0 if field == "volume" else close[:, kept][sub]
+        _set_columns(pivot_df, columns, block, values)
 
 
 def _real_outside_prices(pivot_df: pd.DataFrame, membership: "_Membership") -> dict:
@@ -801,13 +954,14 @@ def _blank_out_bars(pivot_df: pd.DataFrame, membership: "_Membership") -> None:
     if not names:
         return
     mask = np.column_stack([membership.out[s] for s in names])
-    for field in ("open", "high", "low", "close", "nominal_close"):
+    values = _panel_values(pivot_df)
+    for field in ("open", "high", "low", "close", "nominal_close", "volume"):
         columns = [(s, field) for s in names]
         if any(c not in pivot_df.columns for c in columns):
             continue
         block = pivot_df[columns].to_numpy(copy=True)
         block[mask] = np.nan
-        pivot_df[columns] = block
+        _set_columns(pivot_df, columns, block, values)
 
 
 def _refuse_outside_universe(
@@ -1745,6 +1899,7 @@ def run_strategy(
     leading_fill=None,
     decision_time=None,
     decision_max_staleness=None,
+    load_period_years=None,
 ):
     """Run a tactical asset allocation strategy with Backtrader (or Tradewind).
 
@@ -1759,6 +1914,31 @@ def run_strategy(
     a strategy does not read. On Tradewind it needs a release with feed lines
     (``pwb.backtesting.feeds.FEED_EXTRA_LINES``). ``False`` (default): the run
     of the releases before it.
+
+    ``data.volume`` (since 0.2.4) -- the volume of the bar as the price
+    dataset gives it: shares for ``Stocks-Daily-Price`` (back-adjusted for
+    later splits, like the close), NaN for a symbol whose dataset has none,
+    0 for a forex pair (``Forex-Daily-Price`` stores 0), zero on a forward-filled bar and on a bar
+    outside a point-in-time universe. Up to 0.2.3 the panel was loaded
+    without it and every feed read NaN. It is only read by the strategy: the
+    fills (next bar open, no volume cap on either engine's default broker)
+    and the costs (half-spread of the symbol and year) do not use it.
+
+    ``load_period_years`` -- read the price panel that many calendar years at
+    a time (``get_pricing(..., period_years=N)``) instead of the whole window
+    in one read. The read of a wide universe peaks at several copies of the
+    whole history (the long rows, the shard memo, the sort, the pivot); read
+    by period, it holds the panel being built plus one period of rows.
+    Measured on an empty run of 1 422 stocks over 1990-2026 (a 0.6 GB panel,
+    8 Dec 2026): 6.1 GB peak RSS read at once, 3.4 to 4.3 GB by year -- the
+    rest is the harness's own copies of the panel (fills, feeds), which this
+    option does not touch. The panel -- and so
+    every bar, fill and NAV -- is the same, cell for cell; only the stocks and
+    ETFs whose rows are independent of one another are cut (see
+    ``pwb.datasets._pricing_by_period``). The feeds still hold the whole
+    history, as both engines need it from the first bar. ``None`` (default):
+    ``PWB_LOAD_PERIOD_YEARS`` in the environment, else one read, as before;
+    ``0`` is one read too.
 
     ``futures`` -- futures roots (``["GC", "BZ"]``) the strategy trades as real
     contracts of ``Futures-Daily-Price``, on Tradewind only. Each root is one feed
@@ -1837,12 +2017,15 @@ def run_strategy(
     If the back-filled run raises too, that exception propagates. Fix such a
     strategy with ``is_listed(d)`` rather than relying on the fallback.
 
-    Recursive indicators do not recover from the empty bars: an exponential
-    average (``EMA``; under backtrader also ``RSI``, a smoothed average)
-    started on a late feed is NaN on its first bar and stays NaN for the whole
-    run, while a window indicator (``SMA``, a rolling max) is valid once it has
-    seen ``period`` real bars. Build such an indicator on a feed that starts
-    with the panel, or compute it in ``next`` from the bars where ``is_listed``.
+    Indicators on a late feed start on its first real bar. A window indicator
+    (``SMA``, a rolling max) is valid once it has seen ``period`` real bars. A
+    recursive one (``EMA``, ``MACD``, ``RSI``, ``ATR``) is too on tradewind >=
+    0.0.5 and pwb-backtrader >= 1.9.78.126, whose exponential smoothing waits
+    for the series' first value: NaN before it, then the indicator of the
+    series that starts on that bar. On earlier engines (and the original
+    ``backtrader`` 1.9.78.123) it is seeded on the leading NaN and stays NaN
+    for the whole run: build it on a feed that starts with the panel, or
+    compute it in ``next`` from the bars where ``is_listed``.
 
     **Point-in-time universes** (``"sp500"``, ``"liquid1000"``). ``pit_exit``
     (default ``PIT_EXIT``, ``PWB_PIT_EXIT`` in the environment) says what
@@ -2039,9 +2222,21 @@ def run_strategy(
     if nominal:
         require_feed_lines()  # before the download, not at the first feed
     pricing_kwargs = {"nominal": True} if nominal else {}
+    if load_period_years is None:
+        load_period_years = os.getenv("PWB_LOAD_PERIOD_YEARS") or 0
+    if int(load_period_years):
+        # Passed only when asked for, so a loader replaced in a test keeps the
+        # signature it has always had.
+        pricing_kwargs["period_years"] = int(load_period_years)
     pivot_df = pwb_ds.get_pricing(
         symbol_list=symbols,
-        fields=["open", "high", "low", "close"],
+        # "volume" since 0.2.4: before, every feed read ``data.volume`` as
+        # NaN, and a strategy computing a size, a turnover or an Amihud ratio
+        # from it computed on NaN. It is only read: no fill model of the
+        # default engines looks at it. A symbol whose dataset has no volume
+        # comes back without the column (``get_pricing`` drops an all-NaN
+        # one) and its feed reads NaN; Forex-Daily-Price stores 0.
+        fields=["open", "high", "low", "close", "volume"],
         start_date=start_date,
         extend=True,  # Extend the dataset with proxy data
         # "hold" values a position carried through an exit at its real
@@ -2096,6 +2291,9 @@ def run_strategy(
                 f"{'s' if eras > 1 else ''} under the ticker)"
             )
     present = closes.notna()
+    # A copy of the close columns (1/6 of the panel), not needed past this
+    # point; the run would otherwise hold it to the end.
+    del closes
     if checking:
         started = time.perf_counter()
         try:
@@ -2132,7 +2330,7 @@ def run_strategy(
     # Create trading-day index (optional but keeps Cerebro happy)
     trading_days = _session_days(pivot_df.index, sessions)
     membership = _pit_membership(symbols, present, trading_days, cut=pit_exit != "hold")
-    pivot_df = pivot_df.reindex(trading_days)
+    pivot_df = _reindex_panel(pivot_df, trading_days)
     real_prices = None
     if pit_exit == "hold" and membership is not None:
         # The feed the strategy reads is the one "liquidate" builds -- flat
@@ -2158,13 +2356,30 @@ def run_strategy(
         if isinstance(pivot_df.columns, pd.MultiIndex)
         else None
     )
+    # The volume is not forward-filled: a real bar keeps the volume of its
+    # row (NaN when the source has none), a filled bar gets zero below.
+    volume_columns = [c for c in pivot_df.columns if isinstance(c, tuple) and c[1] == "volume"]
+    raw_volume = pivot_df[volume_columns].to_numpy(dtype=float, copy=True)
     pivot_df.ffill(inplace=True)  # forward-fill holes
+    if volume_columns:
+        _set_columns(pivot_df, volume_columns, raw_volume, _panel_values(pivot_df))
+    del raw_volume
     if filled is not None:
         _flatten_filled_bars(pivot_df, filled)
     if leading_fill == "bfill":
         # 0.2.2 and before: the first real bar copied backwards -- a price
         # from the future for every bar before it. Kept for the transition.
+        # Its volume is not copied: nothing traded there.
+        leading = (
+            pivot_df[[(s, "close") for s, _ in volume_columns]].isna().to_numpy()
+            if volume_columns
+            else None
+        )
         pivot_df.bfill(inplace=True)
+        if leading is not None and leading.any():
+            block = pivot_df[volume_columns].to_numpy(dtype=float, copy=True)
+            block[leading] = 0.0
+            _set_columns(pivot_df, volume_columns, block, _panel_values(pivot_df))
     # "nan": the bars before a symbol's first real bar stay empty. The forward
     # fill above cannot reach them, and only ever copies the past.
     all_years = set(trading_days.year)
@@ -2185,8 +2400,11 @@ def run_strategy(
         # matches on, and what the scheme reads the bar date from.
         feeds = {}
         feed_cls = NominalPandasData if nominal else ArrayPandasData
+        # Read once per attempt: the fallback to "bfill" below fills the panel
+        # in place between two attempts.
+        values = _panel_values(pivot_df)
         for symbol in pivot_df.columns.levels[0]:
-            data = feed_cls(dataname=pivot_df[symbol].copy())
+            data = feed_cls(dataname=_feed_frame(pivot_df, symbol, values))
             cerebro.adddata(data, name=symbol)
             feeds[symbol] = data
         guard = {"liquidating": False}
@@ -2233,6 +2451,7 @@ def run_strategy(
                 feeds=feeds,
                 end_date=pivot_df.index.max(),
                 active_years=active_years,
+                period_years=pricing_kwargs.get("period_years"),
             )
         else:
             schemes = None
@@ -2261,6 +2480,7 @@ def run_strategy(
         if fill_used == "nan" and bt.__name__ == "backtrader":
             _value_held_positions_only(cerebro.broker)
         # Run the strategy
+        _release_free_memory()
         strategy = cerebro.run()[0]
         strategy.commission_policy = commission_policy
         strategy.cost_schemes = schemes
