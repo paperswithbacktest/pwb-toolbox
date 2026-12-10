@@ -18,7 +18,7 @@ jobs:
         python-version: ["3.10", "3.12"]
     env:
       TQDM_DISABLE: "1"
-      TRADEWIND_REF: ebfe0cd402c8cf9552088d01ec3d387ba43a437c
+      TRADEWIND_REF: d462ce4ee2747b698efe7a371ec66bbb0a2ab1c9
       PWB_BACKTRADER_REF: a08ae3aed921a634061a61d1da84afb9e01aa24b
     steps:
       - uses: actions/checkout@v4
