@@ -3,6 +3,36 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
+## 0.2.8 (unreleased): a Reg T margin account for US stocks and ETFs
+
+Requires Tradewind 0.0.9 (`set_margin`). Comes after 0.2.7.
+
+**`run_strategy(..., margin="auto")`** (default; `PWB_MARGIN` for a campaign). A panel of US
+stocks and ETFs only now trades in a **Reg T margin account**; any other panel (crypto, forex,
+commodities, indices, a mix) keeps the cash account. `margin="reg_t"` / `"cash"` force it;
+backtrader is always `"cash"`.
+
+- An order the cash cannot fund at the open -- a buy queued ahead of the sale that funds it,
+  a fill whose price opened above the close it was sized on, a book above 100 % long -- is
+  financed by a margin loan while `equity − 50 % long − 50 % short ≥ 0`, the same open's sales
+  counted; beyond, it is refused with the cause `reg_t_limit`. Maintenance call at 25 % of the
+  long value plus 30 % of the short value.
+- A debit pays interest each calendar day at the effective federal funds rate of
+  `All-Daily-Rates` (EUR: `ea_estr`) plus IBKR Pro's tiered spread (+1.5 % to 100 000 USD,
+  +1 % to 1 000 000, +0.75 % to 50 000 000, +0.5 % above; IB's public page, 2026-12-10),
+  ACT/360, floor 0.75 % (`margin_schedules`, `margin_benchmark`, `margin_benchmarks()`).
+- A debit is a loan, not an underfunded run: only Reg T refusals count against
+  `margin_tolerance`, so no more cushion re-run for a gap at the open.
+- `run_report["margin"]` (`max_debit`, `interest`, `days_in_margin`, `financed_orders`,
+  `refusals`, `margin_calls`) and a `Margin:` line.
+- A run the cash account never refused and never left in debit is the same run, bit for bit
+  (three published strategies, the showcase `the_trend_is_our_friend…` among them).
+- Measured (published `strategy.py`, 0.2.6 + Tradewind 0.0.8 against 0.2.8 + 0.0.9):
+  `robust_portfolio_optimization_with_value_at_risk_adjusted_sharpe_ratios` 272 refusals → 0,
+  Sharpe 0.732 → 0.714, 34 167 USD of interest on a book of 10 M; 
+  `a_financial_modeling_approach_to_industry_exchange_traded_funds_selection` 251 refusals and
+  a re-run at 99 % → 0 refusals, one run, Sharpe 0.496 → 0.494.
+
 ## 0.2.6 (unreleased): `decision_time`, a split belongs to the instrument
 
 Same requirements as 0.2.5. Two changes: an opt-in `decision_time` (without it, a run is the
