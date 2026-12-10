@@ -27,9 +27,177 @@ the instrument's last bar in `Stocks-Daily-Price` (`after_last_bar_days=0`).
 - `by_instrument=False` is the factor of 0.2.2; `after_last_bar_days=n` keeps splits up to `n`
   days after the last bar.
 
-## Unreleased: no price before a series' first real bar
+## 0.2.5 (2026-12-09): consolidated World Model edges, the price panel read by period, small fixes
 
-**`leading_fill="nan"` (default).** `run_strategy` back-filled its panel: before a symbol's
+Same requirements as 0.2.4. The World Model now reads its edges from the consolidated
+`WorldModel-Edges` store by default; `get_pricing` can read the panel one period at a time
+(opt-in); three defects seen while testing 0.2.4 are fixed.
+
+**World Model edges from `WorldModel-Edges` by default.** `WorldModel()`, `get_graph(...)` and
+the other readers read the nine certified edge families (Events, Evidence, Geography,
+InputOutput, Markets, Ownership, Strategy, SupplyChain, Technology) from the consolidated
+private store `paperswithbacktest/WorldModel-Edges`, pinned to its certified commit
+`b1cc3bb8624a0ceb30e4f75ec45e568f5ec326cd` (`pwb.world_model._source.DEFAULT_EDGES_REVISION`;
+data-api #306). Same rows, values and dtypes as the per-family repositories on the acceptance
+reads (relations and families, several dates; table in the 0.2.5 pull request).
+
+- Research and TextSimilarity are not in the store: they are still listed and read from their
+  own `WorldModel-Edges-<Family>` repositories, as before.
+- Rollback: `WorldModel(revision={"WorldModel-Edges": None})` (or `revision=` of the
+  module-level functions) reads every family from the per-family repositories; a family pin
+  (`{"WorldModel-Edges-Strategy": "<sha>"}`) still takes precedence over the store; another
+  commit of the store is `{"WorldModel-Edges": "<sha>"}`. Pinning another table
+  (`{"WorldModel-Identifiers": ...}`) keeps the store default; a `str` revision keeps the
+  per-family repositories.
+- `get_graph(families=["Strategy"])` and `families=["Evidence"]` returned `sign` as `int8` from
+  the store against `float64` from the per-family repositories, whose generations also held
+  entity rows (null `sign`) that an unfiltered read scanned. The reader now casts `sign` to
+  `float64` on an unfiltered read of the four families that shipped such rows (Events,
+  Evidence, Markets, Strategy), at read time; the published data is untouched. A read by
+  `relations=` keeps `int8` on both paths, as before. From the first `known_at` of those
+  entity rows until a family's first edge (Evidence 2026-09-12 to 2026-11-23, Events and
+  Markets before their first edges), an edge-less unfiltered read keeps the typed empty frame
+  the per-family repositories returned (`weight` float32, `sign` float64).
+
+**`world_model.resolve` ends a filing-cover ticker where the SecurityMaster does.**
+`resolve("EQR", "2026-12-01")` returned Equity Residential with an interval ending 2027-01-26,
+although `Stocks-Daily-SecurityMaster` ends `EQR` on 2026-08-18 (renamed `VMRK`). Cause: the
+Identifiers producer keeps a ticker read on an SEC filing cover (`sec_xbrl_notes:`,
+`sec_xbrl_cover:`) valid 180 days after the last filing that shows it (`MAX_COVER_AGE`), past a
+rename no filing has shown yet. When the SecurityMaster, as known at the query's cutoff, lists
+the same entity and ticker, `resolve`/`resolve_panel` now require the date to fall in one of
+its intervals and return the intersection of both; otherwise the ticker does not resolve
+(`None`). Point in time: before the SecurityMaster learnt the end (2026-08-18), the projection
+stands. Other sources, pairs the SecurityMaster does not list, and a source without the
+SecurityMaster are unchanged.
+
+**`get_pricing`.**
+
+- A list with no routed symbol (`get_pricing(["EQR"])` without `security_master`, the ticker
+  being absent from `Universe-Daily-Price`) raised `KeyError: 'date'`; it returns an empty
+  panel in the usual format (`DatetimeIndex` named `date`, `(symbol, field)` columns).
+- The docstring listed the suffixes as `{CRYPTO, STOCK, CMDTY, IDX, ETF, FX, BND}`; the code
+  routes `{CRP, STK, CMD, IDX, ETF, FXR, BND}` (`BTC.CRP`, `SPX.IDX`).
+
+### The price panel read one period at a time, opt-in
+
+**`run_strategy(..., load_period_years=N)`** (or `PWB_LOAD_PERIOD_YEARS=N`) passes
+`period_years=N` to `get_pricing`, which then reads the stocks and ETFs N calendar years at a
+time, outside the shard memo and on the system Arrow allocator, and pivots each period before
+reading the next. Default off: one read, as before, bit for bit.
+
+- The panel is the single read's, cell for cell: values, dates, column order, column *levels*
+  (the harness walks `columns.levels[0]`) and routes. Only names whose rows are independent of
+  one another are cut; a ticker both the ETF and stock feeds carry, a reused ticker, an ETF
+  extended by its proxy, every other repository (forex, indices, bonds...) and
+  `security_master=True` stay one read of the whole window. `tests/test_period_loading.py`.
+- Measured (8 Dec 2026, cache off): empty run of 1 422 stocks 1990-2026, `nominal=True`:
+  6.1 GB peak RSS and 42 s read at once, 3.4 to 4.3 GB and 21-28 s by year. The loader itself
+  stays at ~2.1 GB (panel 0.6 GB); what remains is the harness's copies of the panel (forward
+  fill, feeds, cost tables), which this change does not touch.
+- Five published strategies (seed 20261208) replayed both ways: NAV bit-identical for four,
+  within 1.5e-15 for the fifth, whose own result varies by 1.9e-15 between two full runs
+  (it iterates sets of tickers).
+- `nominal_price` returns an empty shard-less frame as is instead of raising (a period before
+  the table starts).
+- The harness no longer copies the panel around (both modes): the flatten, blank and volume
+  steps write into the panel's array instead of `pivot_df[columns] = block`, each feed is a
+  read-only view on its columns instead of `pivot_df[symbol].copy()`, the reindex is skipped
+  when every row is a session, the close copy and the saved volume are dropped once used, the
+  Roll fallback reads by period when the panel did, and the allocators' free pages are handed
+  back before `cerebro.run`. Same cells, same NAV bit for bit (`tests/test_panel_copies.py`,
+  five published strategies). Empty run of 1 422 stocks by year, peak RSS through the 4 GB-capped queue (8 Dec 2026, two runs
+  each): 4.26-4.28 GB (stopped) before, 3.36-3.40 after the in-place writes and views,
+  3.21-3.23 with the Roll fallback by period, 2.6-2.7 GB with everything.
+
+## 0.2.4 (2026-12-08): `data.volume` is the bar's volume, SecurityMaster, World Model relations
+
+Ten pull requests merged on `main` since 0.2.3 (#118 to #127; #116 stays open). Same
+requirements as 0.2.3 (`tradewind>=0.0.5`, `pwb-backtrader>=1.9.78.126`, `pandas>=2.2,<3`).
+
+**Volume (#123, #124).** `run_strategy` loads the volume, so `data.volume` is no longer NaN;
+`get_pricing` warns instead of raising on a field no loaded dataset has. Details below.
+
+**SecurityMaster (#119 to #122).** `pwb.world_model.security_master(as_of)` reads the identity
+intervals and the price-series map of `Stocks-Daily-SecurityMaster` (public, gated: request
+access on its Hub page; `WorldModelAccessNotGranted` says so), point in time on `known_at`,
+and refuses a shard without the `known_at` format attestation. `get_pricing(...,
+security_master=True, security_master_as_of=None)` reads a stock ticker as the company that
+traded under it on each date: `BK` over 2010 returns the bars filed under `BNY`, `EQR` over 2010
+those filed under `VMRK`, and `BNY` or `VMRK` over 2010 return nothing. Off by default: without
+the option nothing changes. The identity is read at `security_master_as_of` (default
+`end_date`), so a window whose intervals were learnt later resolves only with a later `as_of`.
+`get_graph(relations="issuer_of")` derives company-to-security edges from the same table.
+
+**World Model relations (#118, #125, #126).** `get_graph` computes the dated relations on
+demand: `text_similar` from each year's Business sections, `concerns` from 8-K filings
+deduplicated by accession, `nav_corr` over disjoint 36-month windows of catalogue residuals,
+and `tech_similar` from `Stocks-Daily-Patents` when a parity receipt covers the current
+generation. The archived edge sets stay the default where they exist; a certified generation
+of the consolidated `WorldModel-Edges` catalogue is read when present, and
+`revision={"WorldModel-Edges": "<sha>"}` pins one.
+
+### `data.volume` is the bar's volume, not NaN
+
+**`run_strategy` loads the volume.** It called `get_pricing(fields=["open", "high", "low",
+"close"])` since the first commit of the engine, so every feed read `data.volume` as NaN, on
+both engines. 380 published strategies read it (size, turnover, liquidity screens, Amihud);
+they computed on NaN, which in most of them means a screen that kept nothing, a fallback
+value, or a liquidity filter that never filtered. The list is in the body of pull request
+#123. The futures path's other symbols load it too.
+
+- Stocks and ETFs read the volume of their dataset. A real bar whose source has no volume
+  reads NaN (it is not forward-filled). A forward-filled bar (a hole, another market's
+  session), a bar outside a point-in-time universe (`pit_exit="liquidate"` or `"hold"`) and,
+  under `leading_fill="bfill"`, a back-filled bar before the first real one read 0. Under
+  `leading_fill="nan"` the bars before the first real one are NaN, as the prices.
+- A symbol without volume reads what its dataset stores: `Forex-Daily-Price` stores 0 (EURUSD,
+  GBPUSD read 0 on every bar); a dataset or a symbol with no volume at all has no volume column
+  in the panel and reads NaN, as before. Nothing raises. `get_pricing` asked for a field no
+  loaded dataset has returns NaN for it instead of raising `KeyError`, with a `UserWarning`
+  naming the field, the datasets loaded and the fields they have; "volume" read only from
+  `VOLUMELESS_PRICE_DATASETS` (forex, indices, crypto, bonds, commodities) stays silent, so
+  their backtests print nothing. A strategy dividing by the volume must guard against 0 and
+  NaN alike.
+- Execution and costs do not change: the volume is only read. backtrader's default broker has
+  no `filler` and Tradewind's default fill model is `NextBarFillModel`; neither caps a fill on
+  the volume (Tradewind's `VolumeShareFillModel` exists only in the opt-in `realistic`
+  profile, which `run_strategy` does not use). Costs are the half-spread of the symbol and
+  year. Tested: same fills, commissions and NAV bit for bit with and without the volume
+  column, including a volume of 2 shares a bar under orders of thousands
+  (`tests/test_volume_feed.py`, both engines).
+- `Stocks-Daily-Price.volume` is back-adjusted to today's share basis (AAPL before its 2014
+  and 2020 splits is multiplied by 28), for the splits its close is adjusted for; the splits
+  left raw in the file's close (mostly reverse splits of small caps) are raw in the volume too.
+  **The volume of `Stocks-1Min-Price` is
+  not split-adjusted**, despite its `adj_*` columns: a minute strategy comparing volumes across
+  a split, or dividing a dollar amount by them, must adjust them itself.
+- The strategies that read the volume will move when re-measured on this version; the others
+  do not.
+
+## 0.2.3 (December 2026): no price before a series' first real bar
+
+Four pull requests merged on `main` since 0.2.2 (#110, #112, #113, #114). Requires
+`tradewind>=0.0.5` (tradewind#68: recursive indicators on a late feed, below) and, for the
+backtrader engine, `pwb-backtrader>=1.9.78.126` in place of `backtrader` (pwb-backtrader#2, same fix;
+the fork installs the `backtrader` module: run `pip uninstall backtrader` first on an existing
+environment).
+
+**FX carry (#114): `pwb.datasets.fx_carry_return`, `bond_excess_return` and `short_rates`.** A backtest of
+`Forex-Daily-Price` books the spot change and never the interest differential, which for a
+carry trade is most of the return; a backtest of `Bonds-Daily-Price` books the price of a
+constant-maturity zero, without its yield. The new functions give, per pair or bond and per
+period, the spot (price) return, the `carry` a backtest of the spot is owed, and the total
+excess return, from the short rates of `Bonds-Daily-Price` read point in time (rates of `t`
+for the period from `t`, median of three quotes, ten days of staleness at most). Currencies
+without a bill yield (CHF, SEK, NOK, NZD...) raise unless `missing="nan"` or `"spot"`. Tenors are mixed (AUD, CNY and KRW have only a 1-year yield, against a 3-month
+bill for USD or JPY), so each row names the series of each rate (`source_foreign`,
+`source_usd`, `source_local`); the day count is ACT/365 for every currency (USD, EUR, CHF
+quote ACT/360: about 7 bp a year at 5 %).
+Nothing in `run_strategy` changes.
+
+
+**`leading_fill="nan"` (default, #112).** `run_strategy` back-filled its panel: before a symbol's
 first real bar its feed read that first bar, a price from the future, and a strategy reading
 a level there (a yield, a rate, a spread, a relative price) knew a value it could not have
 known. Those bars are now NaN; holes after the first bar are still forward-filled.
@@ -41,8 +209,15 @@ known. Those bars are now NaN; holes after the first bar are still forward-fille
 - A strategy that raises under `"nan"` is printed and re-run once, from scratch, on the
   back-filled panel: `run_report["leading_fill_used"] == "bfill"`, the exception in
   `run_report["leading_fill_error"]`. A second exception propagates.
-- Recursive indicators do not recover: an `EMA` (and backtrader's `RSI`) on a late feed is NaN
-  for the whole run; a window indicator (`SMA`) is valid after `period` real bars.
+- Indicators on a late feed start on its first real bar. A window indicator (`SMA`) is valid
+  after `period` real bars. A recursive one (`EMA`, `MACD`, `RSI`, `ATR`) recovers with the
+  corrected engines, tradewind >= 0.0.5 (tradewind#68, now required) and pwb-backtrader >=
+  1.9.78.126 (pwb-backtrader#2): NaN up to the first real bar, then the indicator of the
+  series that starts there, valid after `period` real bars. On earlier engines, and under
+  `PWB_ENGINE=backtrader` with the original `backtrader` package (1.9.78.123), it is seeded on
+  the leading NaN and stays NaN for the whole run. End-to-end test of 5 Dec 2026 on
+  `analysis_of_trend_following_systems` (an EMA on late series): Sharpe 0.3116 on both
+  corrected engines, the NAV identical bit for bit to 0.2.2; 0.3017 with tradewind 0.0.4.
 - Measured on 240 published strategies (190 that read bonds, forex, indices or rates before
   the series starts, 40 other late series, 10 controls): 100 NAV identical, 138 changed
   (median Sharpe change -0.001), 1 crash on the new version only, 1 timeout on both. Two
@@ -50,6 +225,23 @@ known. Those bars are now NaN; holes after the first bar are still forward-fille
   crashes (`int(target / close[0])` on NaN; the fallback above now re-runs it under `"bfill"`)
   and `diversifying_in_public_real_estate_the_ex_post_performance` goes flat (an expanding
   window started at the panel's first bar). Both are fixed in the strategy with `is_listed(d)`.
+
+**World Model: dated security reference.** `security_master(as_of)` reads
+identity intervals and the optional price-series map. `issuer_of` retains
+published edges until parity, preserves share-class continuity across ticker
+changes, and reports unreadable SecurityMaster sources.
+
+**World Model: explicit extra edge fields (#113).** `get_graph(as_of, relations,
+columns=[...])` adds stored edge fields to the default projection (WM3 reads the
+counterparties' `resolution` this way). Without `columns` the projection is unchanged. A shard
+written before a field existed gives a null value; a field absent from every shard selected at
+the cutoff raises `ValueError`; `columns` must be a list of non-empty names (`TypeError`).
+
+**World Model v1: manifest-pinned graph reading (#110).** The reader opens only the files a
+table's `manifest.json` lists at the requested revision: the `current` generation of a graph
+snapshot, or every dated edition of `WorldModel-Edges-InputOutput` (BEA), to which
+`get_graph` applies its cutoff on publication time. A manifest that lists a missing or invalid
+shard raises `WorldModelNotAvailable`. The WM5 `text_change` relation is read by name.
 
 ## 0.2.2 (2026-12-04): `nominal_close` and the WM10 shock lists
 

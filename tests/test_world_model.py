@@ -615,4 +615,5 @@ class HubSourceOffline(unittest.TestCase):
         api.return_value.list_datasets.return_value = []
         with self.mock.patch("huggingface_hub.HfApi", api):
             with self.assertRaisesRegex(WorldModelNotAvailable, "no WorldModel-Edges-"):
-                WorldModel().get_graph("2020-01-02")
+                # Per-family repositories (the rollback path): none is listed.
+                WorldModel(revision={"WorldModel-Edges": None}).get_graph("2020-01-02")
