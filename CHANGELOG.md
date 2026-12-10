@@ -3,7 +3,37 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
-## Unreleased: a split belongs to the instrument, not to the ticker
+## 0.2.6 (unreleased): `decision_time`, a split belongs to the instrument
+
+Same requirements as 0.2.5. Two changes: an opt-in `decision_time` (without it, a run is the
+one 0.2.5 gives), and `nominal_factor` applies a split only to the instrument that made it,
+which changes `nominal_*` prices (`nominal=True`) for 378 symbols.
+
+### `decision_time`
+
+**`decision_time="HH:MM"` (opt-in, default `None`).** `run_strategy` can cut every daily bar
+at a time of day from `Stocks-1Min-Price` (open of the day, high/low/last of the minutes
+before the time) and fill the market orders sent on it at that cut, so a rule set by a close
+trades near that close without reading a price it could not have seen. The `execution`
+check passes those same-bar fills (and warns when the strategy loads prices itself, which
+the cut does not reach); `run_report["decision_time"]` counts the bars cut. A stale cut
+(`decision_max_staleness`, 30 min), a missing minute bar or a rejected adjustment factor
+leaves the day without a cut, and orders on it are refused. Early closes move the cut before
+13:00. US stocks and ETFs, from January 2010. Without the argument nothing changes.
+
+- The minute file is adjusted neither for splits nor to the consolidated volume: prices are
+  rescaled by `daily open / first regular minute` (snapped to a split ratio), and the
+  volume to the cut is put in the units of the daily `volume` (split-adjusted shares, the
+  0.2.4 feed) by the ratio of the days before. Checked on AAPL 2014 and 2020 and NVDA
+  2021 and 2024: no jump at the split, cut close within 1.2 % of the daily close.
+- A factor more than 2 % from the reference rejects the day, but a level the next day
+  confirms is accepted from that next day (an ex-dividend date above 2 %): before, the first
+  such dividend rejected every later day of the name (IBS of country ETFs 2010-2019: 35 413
+  of 67 100 bars, gross Sharpe 0.69; now 113 days rejected, gross 2.06).
+- With `load_period_years=N` the daily panel is read by period as in 0.2.5; the minute
+  file is read one month at a time, bounded, either way.
+
+### A split belongs to the instrument, not to the ticker
 
 **`nominal_factor(..., by_instrument=True)` (default).** `Stocks-Daily-Splits` is keyed by
 ticker, so 0.2.2 applied to a series every split recorded under its ticker, including those

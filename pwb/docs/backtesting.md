@@ -270,6 +270,54 @@ strategy does not read. The line is NaN for a name outside `Stocks-Daily-Price` 
 indices). On Tradewind it needs a release with feed lines
 (`pwb.backtesting.feeds.FEED_EXTRA_LINES`); without it `nominal=True` stops before loading.
 
+### Trading near the close: `decision_time`
+
+The harness fills a market order at the next bar's open. A rule set by a close (internal bar
+strength, a close reversal) therefore holds the next session and loses the night between that
+close and the next open, often all of its return; filling at the same close
+(`set_coc(True)`) reads the price it trades at, and the `execution` check fails it.
+`run_strategy(..., decision_time="15:50")` cuts every daily bar at 15:50 from
+`Stocks-1Min-Price`: open of the day, high and low of the regular-session minutes before
+15:50, close = the last trade before 15:50. A market order sent in `next()` fills at that
+close, and the NAV is marked there (a position held a day earns 15:50 to 15:50).
+
+```python
+strategy = run_strategy(..., symbols=["EWJ", "EWZ", "FXI"], start_date="2010-01-01",
+                        decision_time="15:50")
+strategy.run_report["decision_time"]
+# {"time": "15:50", "first_bar": "2010-01-04", "cut_bars": ..., "bars_without_cut": ..., ...}
+```
+
+Nothing on the bar is later than the cut, so the `execution` check passes these same-bar
+fills ("signal and fill at the 15:50 cut"). The fill is the last trade before the cut, not
+the closing auction, and pays the name's measured half-spread as any fill. US stocks and
+ETFs only (the names of `Stocks-Daily-Price` and `ETFs-Daily-Price`), from January 2010; the
+bars before the first cut are dropped. `volume` is the volume traded up to the cut, in the
+units of the daily `volume` (shares adjusted for every later split).
+
+- **Daily data the strategy loads itself is not cut.** Read `d.high[0]`, `d.low[0]`,
+  `d.close[0]`; the `execution` check says "strategy-loaded daily data are not cut", and
+  warns when the strategy's classes call `load_dataset` or `get_pricing`.
+- **No cut, no fill.** A last trade older than `decision_max_staleness` minutes (default
+  30), a day without minute bars, or a rejected adjustment factor leaves the day without a
+  cut: the feed repeats the previous cut and every order sent on that bar is refused.
+- **Half sessions.** A day on which no name trades at or after 13:00 closes at 13:00; the
+  cut moves as far before it (15:50 becomes 12:50).
+- **Adjustment.** The minute file is not split-adjusted: each day is rescaled by
+  `daily open / first regular minute`, kept within 2 % of the median of the last ten
+  (a dividend), snapped to a split ratio within 2 %, otherwise the day is rejected.
+  Its volume is not split-adjusted either, and misses part of the consolidated volume:
+  the minutes to the cut are converted by the median, over the ten days *before* the
+  day, of `factor x daily volume / the minutes' whole-day volume`, divided by the
+  day's factor. AAPL (2014 7-for-1, 2020 4-for-1) and NVDA (2021 4-for-1, 2024
+  10-for-1) cross their splits without a jump in price or volume.
+- **Period loading.** `load_period_years=N` reads the daily panel by period as without
+  `decision_time`; the minute file is read one month at a time either way.
+- **Time zone and cost.** Bars are stamped in New York time (checked on a real shard,
+  `PWB_HUB_TESTS=1`). The file is read one monthly shard at a time (~350 MB each,
+  downloaded once into the Hub cache) and reduced to one row per day and name before the
+  next one.
+
 ### Long-short by quantiles
 
 `CrossSectionalQuantileSignal` ranks the whole universe once per bar and gives each
