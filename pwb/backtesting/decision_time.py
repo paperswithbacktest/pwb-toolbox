@@ -15,7 +15,8 @@ market orders sent on it fill at that cut.
   before the cut (09:30 to 15:49, a bar stamped 15:49 closing at 15:50), never
   inside the open;
 * ``close`` -- the last trade stamped before the cut;
-* ``volume`` -- the shares traded in those minutes.
+* ``volume`` -- the shares traded in those minutes, in the units of the
+  daily ``volume`` (see *Volume* below).
 
 Nothing on the bar is later than the cut, so whatever the strategy computes
 from its feeds was known then, and an order sent in ``next()`` fills at that
@@ -46,6 +47,17 @@ Rules, each counted in ``run_report["decision_time"]``:
   kept; within the same tolerance of a split ratio (2, 3, 4... or their
   inverses) the reference moves to the snapped ratio; anything else rejects
   the day (no cut).
+* **Volume.** The minute file's volume is not split-adjusted either, and it
+  misses part of the consolidated volume (AAPL 2014-2020: 7 to 14 % below
+  ``Stocks-Daily-Price``), while the daily ``volume`` is in shares adjusted
+  for every later split (AAPL in 2014: 28 times the shares then traded). The
+  minutes to the cut are converted with ``factor x daily volume / minute
+  volume of the whole day``, the median of the last ``FACTOR_WINDOW`` days
+  *before* the day (never the day's own volume, which is after the cut),
+  divided by the day's factor: a split moves the factor, not that ratio. The
+  first day of a name, with no day before it, is divided by its factor only.
+  Without a daily ``volume`` in the panel the volume stays as the minutes give
+  it.
 * **Memory.** The minute dataset is one parquet shard per month (~350 MB for
   ``Stocks-1Min-Price``, downloaded once into the Hub cache); it is read one
   month at a time, filtered on the panel's names, and reduced to one row per
@@ -80,7 +92,8 @@ SPLIT_RATIOS = tuple(sorted(
 FACTOR_WINDOW = 10
 MINUTE_COLUMNS = ["adj_open", "adj_high", "adj_low", "adj_close", "volume"]
 _HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
-_SNAP_COLUMNS = ["m_open", "high", "low", "last", "last_stamp", "volume", "cut", "early_close", "stale"]
+_SNAP_COLUMNS = ["m_open", "high", "low", "last", "last_stamp", "volume", "day_volume", "cut", "early_close",
+                 "stale"]
 
 
 def parse_decision_time(value) -> str:
@@ -138,7 +151,8 @@ def snapshot_bars(minute: pd.DataFrame, at: str, max_staleness: int = MAX_STALEN
     ``adj_open``/``adj_high``/``adj_low``/``adj_close`` and optionally
     ``volume``. Returns ``m_open`` (first regular trade), ``high``, ``low``,
     ``last`` (last trade before the cut), ``last_stamp``, ``volume`` (summed
-    to the cut), ``cut`` (``"HH:MM"`` of the day), ``early_close`` and
+    to the cut), ``day_volume`` (the whole regular session's, read only for
+    the days after), ``cut`` (``"HH:MM"`` of the day), ``early_close`` and
     ``stale`` (the last trade older than ``max_staleness`` minutes), indexed
     by ``(date, symbol)``.
     """
@@ -156,6 +170,11 @@ def snapshot_bars(minute: pd.DataFrame, at: str, max_staleness: int = MAX_STALEN
     cut_late = cut_on_early_close(at)
     day_cut = pd.Series(np.where(early, cut_late, at), index=minute.index)
     keep = regular & (hhmm < day_cut)
+    # the whole session's volume: only the days after this one read it (``cut_panel``)
+    session = minute.loc[regular]
+    vol = session["volume"] if "volume" in session else pd.Series(np.nan, index=session.index)
+    day_volume = vol.groupby([day[regular], session["symbol"]]).sum(min_count=1)
+    day_volume.index = day_volume.index.set_names(["date", "symbol"])
     bars = minute.loc[keep].copy()
     bars["date"] = day[keep]
     bars["_t"] = stamp[keep]
@@ -171,6 +190,7 @@ def snapshot_bars(minute: pd.DataFrame, at: str, max_staleness: int = MAX_STALEN
         "last_stamp": grouped["_t"].last(),
         "volume": grouped["volume"].sum(min_count=1),
     })
+    out["day_volume"] = day_volume.reindex(out.index)
     dates = out.index.get_level_values("date")
     is_early = dates.isin(early_days)
     out["early_close"] = is_early
@@ -215,6 +235,27 @@ def adjustment_factors(opens: pd.Series, m_open: pd.Series, tolerance: float = F
             continue
         rejected.append(day)
     return factor, rejected
+
+
+def _cut_volume(s: pd.DataFrame, factor: pd.Series, daily_volume: pd.Series) -> pd.Series:
+    """The minutes' volume to the cut, in the units of the daily ``volume``.
+
+    ``factor x daily volume / day_volume`` is free of splits (the factor moves
+    by the split ratio, the share counts by its inverse); its median over the
+    last ``FACTOR_WINDOW`` days strictly before the day, divided by the day's
+    factor, converts the minutes to the cut. Nothing of the day after the cut
+    is read: the day's own daily volume and ``day_volume`` serve the days after.
+    """
+    minutes = pd.to_numeric(s["volume"], errors="coerce").astype(float)
+    if "day_volume" not in s:
+        return minutes
+    daily = pd.to_numeric(daily_volume, errors="coerce").astype(float)
+    if not daily.notna().any():
+        return minutes
+    whole = pd.to_numeric(s["day_volume"], errors="coerce").astype(float)
+    ratio = (factor * daily / whole).where(lambda r: np.isfinite(r) & (r > 0)).dropna()
+    reference = ratio.rolling(FACTOR_WINDOW, min_periods=1).median().reindex(daily.index).ffill().shift(1)
+    return minutes / factor * reference.fillna(1.0)
 
 
 def cut_panel(pivot_df: pd.DataFrame, snaps: pd.DataFrame,
@@ -272,7 +313,7 @@ def cut_panel(pivot_df: pd.DataFrame, snaps: pd.DataFrame,
             elif field == "close":
                 values = last
             elif field == "volume":
-                values = s["volume"].astype(float)
+                values = _cut_volume(s, factor, pivot_df[(symbol, "volume")])
             elif field.startswith("nominal_") and field[len("nominal_"):] in ("open", "high", "low", "close"):
                 # the split ratio of the date, a corporate action known before the cut
                 ratio = pivot_df[(symbol, "nominal_close")] / closes if (symbol, "nominal_close") in pivot_df else np.nan

@@ -83,11 +83,38 @@ class CutTest(unittest.TestCase):
     def test_volume_is_summed_to_the_cut_not_blanked(self):
         days = DAYS[:3]
         opens = np.array([10.0, 10.0, 10.0])
-        daily = panel({"A": opens + 1}, start=str(days[0].date()))
+        daily = panel({"A": opens + 1}, start=str(days[0].date()), opens={"A": opens})
         daily[("A", "volume")] = 1e6  # the whole day's volume, after the cut
         daily = daily.sort_index(axis=1)
         cut, info, uncut = dt.cut_panel(daily, dt.snapshot_bars(_minute("A", days, opens, opens + 0.1), "15:50"))
-        np.testing.assert_allclose(cut[("A", "volume")].to_numpy(), [300.0, 300.0, 300.0])
+        # 3 of the session's 4 bars are before the cut. The first day has no day
+        # before it to read the daily/minute ratio from: the minutes as they are.
+        # Then 3/4 of the day before's 1e6, never of the day's own (after the cut).
+        np.testing.assert_allclose(cut[("A", "volume")].to_numpy(), [300.0, 750000.0, 750000.0])
+
+    def test_volume_is_in_the_daily_units_across_an_unadjusted_split(self):
+        days = DAYS[:4]
+        opens = np.array([40.0, 41.0, 42.0, 43.0])
+        daily = panel({"A": opens + 0.5}, start=str(days[0].date()), opens={"A": opens})
+        daily[("A", "volume")] = 1000.0  # split-adjusted shares, every day
+        daily = daily.sort_index(axis=1)
+        # before a 1-for-4: the minute file prices four times higher and counts a
+        # quarter of the adjusted shares
+        before = _minute("A", days[:2], opens[:2], opens[:2] + 0.3, scale=0.25)
+        before["volume"] = 25
+        m = pd.concat([before, _minute("A", days[2:], opens[2:], opens[2:] + 0.3)])
+        cut, info, uncut = dt.cut_panel(daily, dt.snapshot_bars(m, "15:50"))
+        # 75 raw shares to the cut before, 300 after: no jump at the split
+        np.testing.assert_allclose(cut[("A", "volume")].to_numpy(), [300.0, 750.0, 750.0, 750.0])
+
+    def test_without_a_daily_volume_the_minutes_are_kept(self):
+        days = DAYS[:2]
+        opens = np.array([10.0, 10.0])
+        daily = panel({"A": opens + 1}, start=str(days[0].date()), opens={"A": opens})
+        daily[("A", "volume")] = np.nan
+        daily = daily.sort_index(axis=1)
+        cut, info, uncut = dt.cut_panel(daily, dt.snapshot_bars(_minute("A", days, opens, opens + 0.1), "15:50"))
+        np.testing.assert_allclose(cut[("A", "volume")].to_numpy(), [300.0, 300.0])
 
     def test_an_unadjusted_minute_file_is_rescaled_by_the_open(self):
         days = DAYS[:4]
@@ -276,6 +303,38 @@ class RunTest(unittest.TestCase):
         # with a 5-hour limit the 12:00 trade is the cut, and the order fills there
         self.assertAlmostEqual(relaxed.fills[0], relaxed.signal_close)
         self.assertNotAlmostEqual(relaxed.fills[0], lasts[3])
+
+    def test_with_the_panel_read_by_period(self):
+        # load_period_years cuts the daily read; the minute file stays read one
+        # month at a time, bounded, whatever the period: the same run.
+        daily, minute, opens, lasts, closes = _daily_and_minute()
+        whole, _ = _run(daily, minute, decision_time="15:50")
+        asked = []
+
+        def get_pricing(*args, **kwargs):
+            asked.append(kwargs.get("period_years"))
+            return daily.copy()
+
+        with mock.patch("pwb.datasets.get_pricing", get_pricing):
+            stamps = pd.to_datetime(minute["datetime"])
+            reads = []
+
+            def load(name, symbols, start, end, columns):
+                reads.append((start, end))
+                keep = (stamps >= pd.Timestamp(start)) & (stamps < pd.Timestamp(end) + pd.Timedelta(days=1))
+                return minute[keep]
+
+            with mock.patch("pwb.datasets.load_dataset", side_effect=load), \
+                    mock.patch.dict(os.environ, {"PWB_HARNESS_CHECKS": "1"}):
+                by_period = be.run_strategy(
+                    indicator_cls=None, indicator_kwargs={}, strategy_cls=_BuyOnce, strategy_kwargs={},
+                    symbols=["ETFX", "ETFY"], start_date="2015-01-01", cash=100_000.0,
+                    broker_kwargs={"commission": 0.0}, decision_time="15:50", load_period_years=1,
+                )
+        self.assertEqual(asked, [1])
+        self.assertEqual(reads, [("2015-01-05", "2015-01-31"), ("2015-02-01", "2015-02-13")])
+        self.assertEqual(by_period.fills, whole.fills)
+        self.assertEqual(by_period.run_report["decision_time"], whole.run_report["decision_time"])
 
     def test_without_it_nothing_changes(self):
         daily, minute, opens, lasts, closes = _daily_and_minute()

@@ -292,7 +292,8 @@ Nothing on the bar is later than the cut, so the `execution` check passes these 
 fills ("signal and fill at the 15:50 cut"). The fill is the last trade before the cut, not
 the closing auction, and pays the name's measured half-spread as any fill. US stocks and
 ETFs only (the names of `Stocks-Daily-Price` and `ETFs-Daily-Price`), from January 2010; the
-bars before the first cut are dropped. `volume` is the volume traded up to the cut.
+bars before the first cut are dropped. `volume` is the volume traded up to the cut, in the
+units of the daily `volume` (shares adjusted for every later split).
 
 - **Daily data the strategy loads itself is not cut.** Read `d.high[0]`, `d.low[0]`,
   `d.close[0]`; the `execution` check says "strategy-loaded daily data are not cut", and
@@ -305,6 +306,13 @@ bars before the first cut are dropped. `volume` is the volume traded up to the c
 - **Adjustment.** The minute file is not split-adjusted: each day is rescaled by
   `daily open / first regular minute`, kept within 2 % of the median of the last ten
   (a dividend), snapped to a split ratio within 2 %, otherwise the day is rejected.
+  Its volume is not split-adjusted either, and misses part of the consolidated volume:
+  the minutes to the cut are converted by the median, over the ten days *before* the
+  day, of `factor x daily volume / the minutes' whole-day volume`, divided by the
+  day's factor. AAPL (2014 7-for-1, 2020 4-for-1) and NVDA (2021 4-for-1, 2024
+  10-for-1) cross their splits without a jump in price or volume.
+- **Period loading.** `load_period_years=N` reads the daily panel by period as without
+  `decision_time`; the minute file is read one month at a time either way.
 - **Time zone and cost.** Bars are stamped in New York time (checked on a real shard,
   `PWB_HUB_TESTS=1`). The file is read one monthly shard at a time (~350 MB each,
   downloaded once into the Hub cache) and reduced to one row per day and name before the
