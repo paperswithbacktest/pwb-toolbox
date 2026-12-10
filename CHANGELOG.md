@@ -3,28 +3,33 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
-## 0.2.7 (unreleased): the free showcase key loads filtered rows
+## 0.2.7 (unreleased): a free account's key loads the showcase as filtered rows
 
-Same requirements as 0.2.6. One change, for the free showcase key; a subscriber's key
+Same requirements as 0.2.6. One change, for a free account's key; a subscriber's key
 (`PWB_API_KEY`) and the Hub token (`HF_ACCESS_TOKEN`) read exactly as before.
 
-- **A free account backtests the showcase strategy locally.** Its data key (scope
-  `datasets:showcase`, issued on the website or by the MCP tool `issue_data_key`) opens the
-  exact rows of the free showcase strategy and nothing else. The API refuses it every shard
+- **A free account backtests the showcase strategy locally.** The account's PWB key carries
+  the account's plan, decided by the API at every validation (data keys from the website or
+  the MCP tool `issue_data_key` are optional and carry the same rights). On a free account it
+  opens the exact rows of the free showcase strategy and nothing else. The API refuses it every shard
   (`403 showcase_only`: a shard holds every symbol of its month); `load_dataset` then reads
   `GET /v1/data/{dataset}/rows` for the rest of the process, with the symbols, columns and
   window it already has, and gets one Parquet file filtered on the server (2.5 MB for the
   showcase, against ~370 MB of shards). Answers are cached in `$PWB_CACHE_DIR/api/rows` and
   revalidated by ETag. `get_pricing`, `extend=True` and the cost tables need no change: the
   routing index and the cost tables come back reduced to the showcase symbols.
+- **The switch to rows lasts until the process restarts.** It is remembered per key for the
+  life of the Python process. After subscribing, restart the process (a new Python session,
+  a restarted notebook kernel) so that the same key reads every dataset again; the API
+  applies the new plan within a minute.
 - **Same NAV to the bit.** `tests/test_showcase_parity.py` (marker `network`) runs the
-  showcase through a showcase key and through the Hub, each in a fresh process, and compares
+  showcase through a free account's key and through the Hub, each in a fresh process, and compares
   the daily NAV, the final positions and the run report exactly. Measured on 10 Dec 2026
   against data-api #327 served locally: 9 425 NAV points identical, final value
   375 798.38009004534 both ways.
 - **`ShowcaseOnlyError`** (a `PermissionError`, in `pwb.datasets`): a symbol or dataset
   outside the showcase, with the API's explanation and the pricing link; never silently
-  dropped. Versions up to 0.2.6 get a plain `403` on the shards with a showcase key: the
+  dropped. Versions up to 0.2.6 get a plain `403` on the shards with a free account's key: the
   API's answer says to install `paperswithbacktest>=0.2.7`.
 - `PWB_API_URL` points the client at another API origin (a local or staging data-api).
 
