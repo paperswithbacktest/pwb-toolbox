@@ -26,3 +26,6 @@ _os.environ["PWB_API_HUB_INDEX"] = "0"
 # (``test_prepared_cache.py`` turns it on in a directory of its own): the other
 # tests replace the loaders, which leaves no dataset revision to key on.
 _os.environ["PWB_CACHE"] = "0"
+# The margin account's reference rate (``All-Daily-Rates``) is a Hub dataset: a constant
+# here, so a test whose panel reports stock routes runs offline under margin="auto".
+_os.environ.setdefault("PWB_MARGIN_BENCHMARK", "0.04")
