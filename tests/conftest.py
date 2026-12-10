@@ -29,3 +29,9 @@ _os.environ["PWB_CACHE"] = "0"
 # The margin account's reference rate (``All-Daily-Rates``) is a Hub dataset: a constant
 # here, so a test whose panel reports stock routes runs offline under margin="auto".
 _os.environ.setdefault("PWB_MARGIN_BENCHMARK", "0.04")
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "network: reaches the Hub and the PWB API; skipped unless its variables are set"
+    )

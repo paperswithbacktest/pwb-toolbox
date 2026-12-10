@@ -3,13 +3,47 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
-## 0.2.8 (unreleased): a Reg T margin account for US stocks and ETFs
+## 0.2.8 (unreleased): the showcase as filtered rows for a free key; a Reg T margin account
 
-Requires Tradewind 0.0.9 (`set_margin`). Comes after 0.2.7.
+Requires Tradewind 0.0.9 (`set_margin`). Two changes, from two pull requests (#131, #132);
+0.2.7 was never published, its change ships here.
+
+### A free account's key loads the showcase as filtered rows (#131)
+
+A subscriber's key (`PWB_API_KEY`) and the Hub token (`HF_ACCESS_TOKEN`) read exactly as before.
+
+- **A free account backtests the showcase strategy locally.** The account's PWB key carries
+  the account's plan, decided by the API at every validation (data keys from the website or
+  the MCP tool `issue_data_key` are optional and carry the same rights). On a free account it
+  opens the exact rows of the free showcase strategy and nothing else. The API refuses it every shard
+  (`403 showcase_only`: a shard holds every symbol of its month); `load_dataset` then reads
+  `GET /v1/data/{dataset}/rows` for the rest of the process, with the symbols, columns and
+  window it already has, and gets one Parquet file filtered on the server (2.5 MB for the
+  showcase, against ~370 MB of shards). Answers are cached in `$PWB_CACHE_DIR/api/rows` and
+  revalidated by ETag. `get_pricing`, `extend=True` and the cost tables need no change: the
+  routing index and the cost tables come back reduced to the showcase symbols.
+- **The switch to rows lasts until the process restarts.** It is remembered per key for the
+  life of the Python process. After subscribing, restart the process (a new Python session,
+  a restarted notebook kernel) so that the same key reads every dataset again; the API
+  applies the new plan within a minute.
+- **Same NAV to the bit.** `tests/test_showcase_parity.py` (marker `network`) runs the
+  showcase through a free account's key and through the Hub, each in a fresh process, and compares
+  the daily NAV, the final positions and the run report exactly. Measured on 10 Dec 2026
+  against data-api #327 served locally: 9 425 NAV points identical, final value
+  375 798.38009004534 both ways.
+- **`ShowcaseOnlyError`** (a `PermissionError`, in `pwb.datasets`): a symbol or dataset
+  outside the showcase, with the API's explanation and the pricing link; never silently
+  dropped. Versions up to 0.2.6 get a plain `403` on the shards with a free account's key: the
+  API's answer says to install `paperswithbacktest>=0.2.7` (0.2.8, the first release
+  with it).
+- `PWB_API_URL` points the client at another API origin (a local or staging data-api).
+
+### A Reg T margin account for US stocks and ETFs (#132)
 
 **`run_strategy(..., margin="auto")`** (default; `PWB_MARGIN` for a campaign). A panel of US
 stocks and ETFs only now trades in a **Reg T margin account**; any other panel (crypto, forex,
-commodities, indices, a mix) keeps the cash account. `margin="reg_t"` / `"cash"` force it;
+commodities, indices, a mix) keeps the cash account
+(Tradewind's `set_margin("cash")`). `margin="reg_t"` / `"cash"` force it;
 backtrader is always `"cash"`.
 
 - An order the cash cannot fund at the open -- a buy queued ahead of the sale that funds it,
@@ -32,8 +66,17 @@ backtrader is always `"cash"`.
   Sharpe 0.732 → 0.714, 34 167 USD of interest on a book of 10 M; 
   `a_financial_modeling_approach_to_industry_exchange_traded_funds_selection` 251 refusals and
   a re-run at 99 % → 0 refusals, one run, Sharpe 0.496 → 0.494.
+- **The cash account refuses only the order beyond the cash.** Tradewind's default account
+  (backtrader's) carries the cash of a refused purchase in the running cash of the open, so
+  one purchase beyond the cash refused every purchase behind it. The cash account
+  (`set_margin("cash")`, Tradewind 0.0.9) refuses that order alone, whole, as Interactive
+  Brokers does, and counts the same open's sales first, at the check and at the fill. A run
+  the cash never refused is the same run, bit for bit. Measured on
+  `the_diversification_benefits_of_cryptocurrency_factor_portfolios_are_they_there`: 321
+  refusals → 226 (the 95 gone were buys filled ahead of the sales of the same open; the 222
+  left are single SPY and IEF hedge orders beyond the cash), Sharpe 0.275 → 0.301.
 
-## 0.2.6 (unreleased): `decision_time`, a split belongs to the instrument
+## 0.2.6: `decision_time`, a split belongs to the instrument
 
 Same requirements as 0.2.5. Two changes: an opt-in `decision_time` (without it, a run is the
 one 0.2.5 gives), and `nominal_factor` applies a split only to the instrument that made it,

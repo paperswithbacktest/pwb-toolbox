@@ -27,6 +27,12 @@ instead login to the Huggingface Hub (where public PWB datasets are hosted) with
 huggingface-cli login
 ```
 
+Your PWB key carries your plan's rights (data keys are optional, with the same rights). On a free account it loads the
+exact rows of the free showcase strategy, so that one strategy can be backtested on your machine with the catalogue's
+figures, and nothing else: `load_dataset` reads filtered rows from the API (`/v1/data/{dataset}/rows`) instead of shards
+(0.2.8 and later), and any other symbol or dataset raises `pwb.datasets.ShowcaseOnlyError`. The switch to filtered rows
+lasts until the Python process restarts: after subscribing, restart it to read every dataset with the same key.
+
 What `get_pricing`, `load_dataset` and the cost schedules of the backtest harness return is also kept on disk between
 processes (`~/.cache/pwb_toolbox/prepared`, or `$PWB_CACHE_DIR/prepared`; capped at `PWB_PREPARED_CACHE_MAX_GB`, 10 GB by
 default; `PWB_CACHE=0` turns it off). An entry is keyed on the call, the version of the package and the exact revision
