@@ -10,6 +10,7 @@ SOURCE = "USPTO PatentsView"
 WINDOW_YEARS = 5
 MIN_PATENTS = 5
 TOP_K = 50
+COSINE_TIE_ATOL = 1e-12
 METHOD = "cpc_subclass_v1:at_issue_else_current:5y:min5:top50"
 PATENT_COLUMNS = (
     "record_id", "known_at", "vintage", "patent_type", "entity_id", "patent_id", "grant_date",
@@ -48,8 +49,30 @@ def patent_classes(cpc_at_issue: pd.DataFrame | None, cpc_current: pd.DataFrame)
     return both
 
 
+def _rank_peers(scores, entities, k):
+    """Return the ranked top k and, if split by k, the positive cutoff group."""
+    ordered = np.argsort(-scores, kind="stable")
+    weights = np.clip(scores, 0, 1).astype(np.float32)
+    start = 0
+    while start < k:
+        leader = ordered[start]
+        group_end = start + 1
+        while group_end < len(ordered):
+            peer = ordered[group_end]
+            if weights[peer] != weights[leader] or scores[leader] - scores[peer] > COSINE_TIE_ATOL:
+                break
+            group_end += 1
+        if group_end - start > 1:
+            equal = ordered[start:group_end]
+            ordered[start:group_end] = equal[np.argsort(entities[equal], kind="stable")]
+        if group_end > k and scores[leader] > 0:
+            return ordered[:k], ordered[start:group_end], float(scores[leader])
+        start = group_end
+    return ordered[:k], (), None
+
+
 def tech_peers(fp: pd.DataFrame, classes: pd.DataFrame, years: Iterable[int], *, top_k: int = TOP_K,
-               min_patents: int = MIN_PATENTS) -> pd.DataFrame:
+               min_patents: int = MIN_PATENTS, boundary=None) -> pd.DataFrame:
     """For each window ending in ``year``, each company's nearest companies by cosine of CPC vectors.
 
     ``name_known_at`` of a pair: the latest ``name_known_at`` among the window's patents of either company
@@ -81,21 +104,30 @@ def tech_peers(fp: pd.DataFrame, classes: pd.DataFrame, years: Iterable[int], *,
             raise ValueError(f"non-finite cosine in the window ending {year}")
         np.fill_diagonal(S, -1.0)
         k = min(top_k, len(firms) - 1)
-        idx = np.argpartition(-S, k - 1, axis=1)[:, :k]
-        vals = np.take_along_axis(S, idx, axis=1)
-        order = np.argsort(-vals, axis=1, kind="stable")
-        idx, vals = np.take_along_axis(idx, order, axis=1), np.take_along_axis(vals, order, axis=1)
-        qi = np.repeat(np.arange(len(firms)), k)
-        ok = vals.ravel() > 0
         conf = w.groupby("entity_id")["confidence"].min().reindex(firms)
         named = w.groupby("entity_id")["name_known_at"].max().reindex(firms).to_numpy()
         f = np.asarray(firms)
+        last_grant = w["patent_date"].max()
+        idx = np.empty((len(f), k), dtype=np.intp)
+        grant_known = date_only_known_at(pd.Series([last_grant])).iat[0] if boundary is not None else None
+        for origin, scores in enumerate(S):
+            selected, tied, anchor = _rank_peers(scores, f, k)
+            idx[origin] = selected
+            if boundary is not None and anchor is not None:
+                chosen = set(selected)
+                boundary(year, f[origin], {
+                    f[peer]: (float(scores[peer]), anchor, peer in chosen, max(grant_known, named[origin], named[peer]))
+                    for peer in tied
+                })
+        vals = np.take_along_axis(S, idx, axis=1)
+        qi = np.repeat(np.arange(len(firms)), k)
+        ok = vals.ravel() > 0
         q, p = qi[ok], idx.ravel()[ok]
         out.append(pd.DataFrame({
             "entity": f[q], "peer": f[p], "weight": vals.ravel()[ok].astype(np.float32),
             "rank": np.tile(np.arange(1, k + 1), len(firms))[ok], "year": year,
             # the ranking reads every company of the window: the window is known at its last grant
-            "last_grant": w["patent_date"].max(),
+            "last_grant": last_grant,
             # ... and a pair only once the names that tie its patents to both companies were public
             "name_known_at": np.maximum(named[q], named[p]),
             "confidence": np.minimum(conf.to_numpy()[q], conf.to_numpy()[p]),
@@ -129,7 +161,7 @@ def edge_frame(peers: pd.DataFrame, *, vintage: str, run_at: datetime) -> tuple[
     return frame[list(EDGE_COLUMNS)], {"tech_similar": len(frame), "future_known_at": future}
 
 
-def technology_frame(frame: pd.DataFrame, years, *, source_vintage, as_of, top_k=None, min_patents=None):
+def technology_frame(frame: pd.DataFrame, years, *, source_vintage, as_of, top_k=None, min_patents=None, boundary=None):
     """Rebuild WM6 edges from linked versions known at the cutoff.
 
     The annual window's half-open endpoints are fixed by the method. Its
@@ -153,8 +185,8 @@ def technology_frame(frame: pd.DataFrame, years, *, source_vintage, as_of, top_k
     firms = facts.rename(columns={"grant_date": "patent_date", "link_confidence": "confidence",
                                  "link_known_at": "name_known_at"}).copy()
     firms["patent_date"] = pd.to_datetime(firms["patent_date"])
-    peers = tech_peers(firms, classes, years,
-                       top_k=TOP_K if top_k is None else top_k, min_patents=MIN_PATENTS if min_patents is None else min_patents)
+    peers = tech_peers(firms, classes, years, top_k=TOP_K if top_k is None else top_k,
+                      min_patents=MIN_PATENTS if min_patents is None else min_patents, boundary=boundary)
     if peers.empty:
         return pd.DataFrame(columns=EDGE_COLUMNS), {"tech_similar": 0, "future_known_at": 0}
     return edge_frame(peers, vintage=source_vintage, run_at=cutoff)

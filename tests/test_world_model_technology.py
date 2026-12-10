@@ -90,4 +90,4 @@ def test_explicit_historical_edge_storage_skips_live_technology_catalogue(tmp_pa
 
 def test_technology_kernel_matches_producer_copy_seal():
     raw = Path(technology_kernel.__file__).read_bytes()
-    assert sha256(raw).hexdigest() == "2d4c757fb85bf52a24b00ba8c46c7f0f80faa46d3c6e0c491ebc104bbadef2bd"
+    assert sha256(raw).hexdigest() == "71143dfbbf6a54d982e432b607f042e42f3b3e612d62631285ba4d57363e9e1b"
