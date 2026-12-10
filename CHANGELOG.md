@@ -26,6 +26,10 @@ leaves the day without a cut, and orders on it are refused. Early closes move th
   volume to the cut is put in the units of the daily `volume` (split-adjusted shares, the
   0.2.4 feed) by the ratio of the days before. Checked on AAPL 2014 and 2020 and NVDA
   2021 and 2024: no jump at the split, cut close within 1.2 % of the daily close.
+- A factor more than 2 % from the reference rejects the day, but a level the next day
+  confirms is accepted from that next day (an ex-dividend date above 2 %): before, the first
+  such dividend rejected every later day of the name (IBS of country ETFs 2010-2019: 35 413
+  of 67 100 bars, gross Sharpe 0.69; now 113 days rejected, gross 2.06).
 - With `load_period_years=N` the daily panel is read by period as in 0.2.5; the minute
   file is read one month at a time, bounded, either way.
 
