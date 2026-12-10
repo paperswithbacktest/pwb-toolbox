@@ -11,14 +11,14 @@ jobs:
     # 0.1.56 Tradewind is the default engine and a requirement (tradewind>=0.0.5 since
     # 0.2.3). Until the v0.0.5 tag exists the pin is the commit of tradewind's release
     # pull request (#70); it becomes v0.0.5 once tradewind 0.0.5 is on PyPI. 0.2.8 needs
-    # tradewind 0.0.9 (set_margin): pinned to the commit of tradewind#77 until v0.0.9 exists.
+    # tradewind 0.0.9 (set_margin, the cash account).
     runs-on: ubuntu-latest
     strategy:
       matrix:
         python-version: ["3.10", "3.12"]
     env:
       TQDM_DISABLE: "1"
-      TRADEWIND_REF: d462ce4ee2747b698efe7a371ec66bbb0a2ab1c9
+      TRADEWIND_REF: v0.0.9
       PWB_BACKTRADER_REF: a08ae3aed921a634061a61d1da84afb9e01aa24b
     steps:
       - uses: actions/checkout@v4

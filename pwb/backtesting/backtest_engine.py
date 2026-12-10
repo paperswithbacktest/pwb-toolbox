@@ -1985,8 +1985,10 @@ def run_strategy(
     """Run a tactical asset allocation strategy with Backtrader (or Tradewind).
 
     **Margin.** ``margin`` (default ``MARGIN``, "auto"; ``PWB_MARGIN`` in the
-    environment) is the account: "reg_t" a Reg T margin account, "cash" the
-    cash account of every release up to 0.2.7. "auto" is "reg_t" when every
+    environment) is the account: "reg_t" a Reg T margin account, "cash" a cash
+    account (Tradewind's ``set_margin("cash")``: a purchase beyond the cash is
+    refused alone, whole, the same open's sales counted first; the releases up
+    to 0.2.6 also refused every purchase behind it). "auto" is "reg_t" when every
     column of the panel comes from the US stocks or ETF datasets, "cash"
     otherwise (crypto, forex, commodities, indices, a mixed panel), and always
     "cash" on backtrader. Under "reg_t" (Tradewind's ``set_margin``) an order
@@ -2583,6 +2585,13 @@ def run_strategy(
                 "reg_t", benchmarks=benchmarks, schedules=margin_schedules,
                 cash_adjustment=_not_money, benchmark_name=benchmark_name,
             )
+        elif hasattr(cerebro.broker, "set_margin"):
+            # Tradewind's cash account: a purchase beyond the cash is refused
+            # alone, whole (as at Interactive Brokers), the same open's sales
+            # counted first; the engine's default (backtrader's) also refuses
+            # every purchase behind it at that open. A run the cash never
+            # refuses is the same run, bit for bit.
+            cerebro.broker.set_margin("cash")
         # A bar's sales are checked before its purchases when the batch as
         # sent would see one refused; see ``_check_sells_first``.
         sells_first = _check_sells_first(cerebro.broker)

@@ -254,9 +254,11 @@ per-symbol schemes replace a strategy's scheme), so this is the only borrow cost
 
 US stocks and ETFs trade in a **Reg T margin account** by default (`margin="auto"`; a
 panel with any other dataset -- crypto, forex, commodities, indices -- keeps the cash
-account of the releases up to 0.2.7). The cash account refuses a purchase the cash does not
-cover at the open: a buy queued ahead of the sale that funds it, a fill whose price opened
-above the close it was sized on. A margin account funds it with a loan:
+account, Tradewind's `set_margin("cash")`). The cash account refuses a purchase the cash does
+not cover at the open -- a fill whose price opened above the close it was sized on, a book
+above 100 % long -- alone and whole, as Interactive Brokers does: the orders behind it are
+checked against the cash really left, and the same open's sales count first (up to 0.2.6 a
+refused purchase also refused every purchase behind it). A margin account funds it with a loan:
 
 - an order the cash refuses is financed while the account stays within Reg T
   (`equity − 50 % × long − 50 % × short ≥ 0` after it, the sales of the same open counted:
