@@ -19,8 +19,11 @@ the instrument's last bar in `Stocks-Daily-Price` (`after_last_bar_days=0`).
 - `load_last_bars` keeps the last bars it read for the life of the process
   (`_LAST_BAR_MEMO`, never invalidated): a long-running process does not see a new Hub
   revision of `Stocks-Daily-Price` until it is restarted or the memo is cleared.
-- 359 of the 20 724 symbols of `Stocks-Daily-Price` change (399 840 rows, 19 984
-  stock-months, 4 854 of which cross 5 dollars).
+- On `Stocks-Daily-Price` of 2026-12-08 (revision `1c26996`), 378 symbols change (461 617
+  rows, 22 943 stock-months, 6 430 month-ends that cross 5 dollars): 357 of the 359 measured
+  on 2026-12-05 (MODI has no price left, RCT no split after its last bar), and 21 listed
+  tickers whose split of 2026-11-23 to 2026-12-07 is dated after their last bar in the file
+  (SITM, LAB, INVZ, CBSH...). Those 21 drop out once the prices reach the ex-date.
 - The last bar comes from the frame when `load_dataset(..., nominal=True)` reads the whole
   history, otherwise from `load_last_bars(symbols)`, only for the symbols with a split after
   their last row.
