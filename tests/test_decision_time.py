@@ -155,6 +155,21 @@ class CutTest(unittest.TestCase):
         self.assertAlmostEqual(factor.iloc[3], 4.0, places=6)  # snapped: the reference (1) times 4
         self.assertAlmostEqual(factor.iloc[5], 4.0 / 1.01, places=6)  # then the day's own ratio again
 
+    def test_a_level_confirmed_the_next_day_is_a_dividend_not_a_bad_print(self):
+        idx = pd.bdate_range("2010-12-15", periods=8)
+        opens = pd.Series(20.0, index=idx)
+        # from day 3 the daily open is 5 % above the minute's: an ex-dividend date
+        # of 5 % (above the 2 % tolerance), the level holds afterwards
+        m_open = pd.Series([20.0, 20.0, 20.0] + [20.0 / 1.05] * 5, index=idx)
+        factor, rejected = dt.adjustment_factors(opens, m_open)
+        self.assertEqual(rejected, [idx[3]])  # the day itself: nothing confirms it yet
+        np.testing.assert_allclose(factor.iloc[4:].to_numpy(), 1.05)  # confirmed, then kept
+        # a single bad print is not confirmed by the day after
+        m_bad = pd.Series([20.0, 20.0, 20.0, 20.0 / 1.05, 20.0, 20.0, 20.0, 20.0], index=idx)
+        factor, rejected = dt.adjustment_factors(opens, m_bad)
+        self.assertEqual(rejected, [idx[3]])
+        np.testing.assert_allclose(factor.drop(idx[3]).to_numpy(), 1.0)
+
     def test_a_stale_cut_is_no_cut(self):
         days = DAYS[:3]
         opens = np.array([10.0, 10.0, 10.0])

@@ -46,7 +46,12 @@ Rules, each counted in ``run_report["decision_time"]``:
   the last accepted ones: within ``FACTOR_TOLERANCE`` (2 %, a dividend) it is
   kept; within the same tolerance of a split ratio (2, 3, 4... or their
   inverses) the reference moves to the snapped ratio; anything else rejects
-  the day (no cut).
+  the day (no cut). A rejected ratio that the next day's ratio confirms
+  (within the same tolerance) is a new level, not a bad print -- an
+  ex-dividend date above 2 % (EWA, EZA, EWS every June and December): the
+  next day is accepted and becomes the reference. Without that, the first
+  such dividend rejected every later day of the name (IBS of country ETFs
+  2010-2019: 35 413 of 67 100 bars, gross Sharpe 0.69 instead of 2.19).
 * **Volume.** The minute file's volume is not split-adjusted either, and it
   misses part of the consolidated volume (AAPL 2014-2020: 7 to 14 % below
   ``Stocks-Daily-Price``), while the daily ``volume`` is in shares adjusted
@@ -209,13 +214,18 @@ def adjustment_factors(opens: pd.Series, m_open: pd.Series, tolerance: float = F
     ``FACTOR_WINDOW`` accepted ratios) is kept as is -- a dividend moves it by
     that much. Within ``tolerance`` of the reference times a split ratio, the
     snapped value is used and becomes the new reference. Anything else is
-    rejected (NaN factor, the day listed). The first ratio of a name is taken
-    as it is: there is nothing to check it against.
+    rejected (NaN factor, the day listed), and kept as pending: a next day
+    within ``tolerance`` of it confirms a new level (a dividend above the
+    tolerance), is accepted and becomes the reference. The rejected day stays
+    rejected -- only the day after it reads the confirmation, so nothing is
+    known before it happens. The first ratio of a name is taken as it is:
+    there is nothing to check it against.
     """
     raw = (opens / m_open).where(lambda s: np.isfinite(s) & (s > 0))
     factor = pd.Series(np.nan, index=raw.index)
     rejected = []
     history: list[float] = []
+    pending = None
     log_ratios = np.log(np.asarray(SPLIT_RATIOS))
     for day, value in raw.dropna().items():
         if not history:
@@ -227,13 +237,22 @@ def adjustment_factors(opens: pd.Series, m_open: pd.Series, tolerance: float = F
         if abs(q - 1.0) <= tolerance:
             factor[day] = value
             history.append(value)
+            pending = None
             continue
         ratio = float(SPLIT_RATIOS[int(np.argmin(np.abs(log_ratios - np.log(q))))])
         if abs(q / ratio - 1.0) <= tolerance:
             factor[day] = ref * ratio
             history = [ref * ratio]
+            pending = None
+            continue
+        if pending is not None and abs(value / pending - 1.0) <= tolerance:
+            # the level of the day before, rejected then, holds: a new level
+            factor[day] = value
+            history = [value]
+            pending = None
             continue
         rejected.append(day)
+        pending = value
     return factor, rejected
 
 
