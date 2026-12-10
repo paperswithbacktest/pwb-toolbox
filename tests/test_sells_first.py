@@ -52,7 +52,15 @@ def _run(prices, strategy_cls, symbols, commission=0.0, **kwargs):
 
 
 def _as_sent(broker):
-    """0.1.52: the batch checked in the order the strategy sent it."""
+    """0.1.52: the batch checked in the order the strategy sent it, by the
+    engine's default account (backtrader's: a refused buy's cost carried)."""
+    if hasattr(broker, "set_margin"):
+        broker.set_margin("oracle")
+    return _as_sent_cash(broker)
+
+
+def _as_sent_cash(broker):
+    """The batch as sent, in the account the harness set (0.2.8: the cash account)."""
     return {"batches": 0, "orders": 0, "first": None, "last": None}
 
 
@@ -100,6 +108,18 @@ class SellsFirstTest(unittest.TestCase):
         self.assertEqual(strategy.run_report["attempts"], 1 + be.DELEVERAGE_MAX_STEPS)
         self.assertGreater(strategy.funding_audit["margin_check"], 0)
         self.assertTrue(strategy.run_report["underfunded"])
+
+    def test_the_cash_account_funds_the_rotation_as_sent(self):
+        # 0.2.8: Tradewind's cash account counts the same open's sales first,
+        # so the batch as sent is funded too, and no buy behind a refusal is lost
+        if be.bt.__name__ != "tradewind":
+            self.skipTest("the cash account is Tradewind's")
+        with mock.patch.object(be, "_check_sells_first", _as_sent_cash):
+            strategy = _run(_flat(), Rotation, ("A", "B"))
+        self.assertEqual(strategy.funding_audit["margin"], 0)
+        self.assertEqual(strategy.run_report["attempts"], 1)
+        sizes = [strategy.getposition(d).size for d in strategy.datas]
+        self.assertEqual(sorted(sizes), [0.0, 980.0])
 
     def test_a_batch_the_account_funds_is_left_as_sent(self):
         class Small(Rotation):

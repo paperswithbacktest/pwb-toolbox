@@ -21,6 +21,13 @@ directly from the PWB API. Without an API key, log in to the Hugging Face Hub
 huggingface-cli login
 ```
 
+Your PWB key carries your plan's rights (data keys are optional). On a free
+account it loads only the rows of the free showcase strategy: `load_dataset`
+reads them filtered on the server (`/v1/data/{dataset}/rows`, paperswithbacktest
+0.2.8 and later), and any other symbol or dataset raises
+`pwb.datasets.ShowcaseOnlyError`. The switch to filtered rows lasts until the
+Python process restarts: after subscribing, restart it.
+
 ## Quick start
 
 ```python

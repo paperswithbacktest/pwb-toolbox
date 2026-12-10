@@ -298,6 +298,20 @@ LEADING_FILL = "nan"
 PIT_EXITS = ("hold", "liquidate", "freeze")
 PIT_EXIT = "hold"
 
+# The account a run trades in; see ``run_strategy``. "auto" (default): a Reg T
+# margin account (Tradewind's ``set_margin("reg_t")``) when every column of the
+# panel comes from the US stocks or ETF datasets, the cash account otherwise.
+# ``PWB_MARGIN`` in the environment overrides the default for a whole campaign.
+MARGIN_ACCOUNTS = ("auto", "reg_t", "cash")
+MARGIN = "auto"
+# The reference rate of each account currency, read from ``All-Daily-Rates``:
+# Interactive Brokers' benchmark for a USD margin loan is the effective federal
+# funds rate, for EUR the euro short-term rate (EUR STR; the ECB's deposit
+# facility rate before EUR STR's first fixing, October 2019).
+MARGIN_RATES_DATASET = "All-Daily-Rates"
+MARGIN_BENCHMARK_COLUMNS = {"USD": "effective_fed_funds_rate", "EUR": "ea_estr"}
+_margin_benchmarks_cache = {}
+
 # Annual cost of borrowing the shares a book is short, in basis points of
 # their value; see ``run_strategy``. 0 charges nothing, as every release before
 # this one did. ``PWB_SHORT_BORROW_BPS`` in the environment overrides the
@@ -1045,14 +1059,21 @@ def _batch_refuses(broker, orders) -> bool:
             if cash < 0.0:
                 return True
         return False
-    from tradewind.models import BatchState  # Tradewind: ``acceptance``
+    from tradewind.models import BatchState, CompatCashBuyingPower  # Tradewind: ``acceptance``
 
     state = BatchState(broker.cash, {}, broker._now)
     for order in orders:
         security = order.data.security
-        check = security.models.buying_power.check_order(
-            security, order, broker._check_price(order, order.data), state
+        model = security.models.buying_power
+        # The cash account's check, also under a margin account: the batch is
+        # put sales first exactly when it was before, so a run the cash never
+        # refused is filled in the same order (a margin account would finance
+        # the buy queued ahead of its sale, at a loan's cost).
+        check_order = (
+            CompatCashBuyingPower.check_order.__get__(model)
+            if isinstance(model, CompatCashBuyingPower) else model.check_order
         )
+        check = check_order(security, order, broker._check_price(order, order.data), state)
         state.running_cash -= check.cash_consumed
         if not check.accepted:
             return True
@@ -1328,6 +1349,10 @@ def _with_exposure_cap(
             self._pwb_borrow_value = 0.0  # value of the shorts at that bar's close
             self._pwb_borrow_added = False  # a borrow charge was booked (FundingAudit)
             self._pwb_borrow_last = 0.0  # the latest charge (pending at the end of the run)
+            try:  # the margin interest reads the marks through the broker (``run_strategy``)
+                self.broker._pwb_strategy = self
+            except AttributeError:
+                pass
             self.borrow_cost = 0.0  # every charge booked, in cash
             self.borrow_bars = 0  # bars that paid a charge
             self._pwb_targeting = 0  # inside an order_target_* call
@@ -1872,6 +1897,59 @@ def _bar_schedule(records, max_leverage: float):
     return days, scales
 
 
+def margin_benchmarks(dataset: str = MARGIN_RATES_DATASET) -> dict:
+    """``{currency: tradewind.margin.RateSeries}`` -- the daily reference rate of a margin
+    loan, as Interactive Brokers sets it: USD the effective federal funds rate (since
+    1954-07-01), EUR the euro short-term rate (since 2019-10-01, the ECB deposit facility
+    rate before). A day before a series starts reads its first value. Loaded once.
+    ``PWB_MARGIN_BENCHMARK`` in the environment (an annual rate, ``0.04``) replaces the
+    series by that constant for every currency -- offline runs and tests.
+    """
+    fixed = os.getenv("PWB_MARGIN_BENCHMARK")
+    if fixed:
+        return {currency: float(fixed) for currency in MARGIN_BENCHMARK_COLUMNS}
+    if dataset in _margin_benchmarks_cache:
+        return _margin_benchmarks_cache[dataset]
+    from tradewind.margin import RateSeries
+
+    frame = pwb_ds.load_dataset(dataset)
+    frame = frame.assign(date=pd.to_datetime(frame["date"])).set_index("date").sort_index()
+    out = {}
+    for currency, column in MARGIN_BENCHMARK_COLUMNS.items():
+        if column not in frame:
+            continue
+        series = frame[column]
+        if currency == "EUR" and "ea_deposit_facility_rate" in frame:
+            first = series.first_valid_index()
+            before = frame["ea_deposit_facility_rate"]
+            if first is not None:
+                before = before[before.index < first]
+            series = pd.concat([before, series.loc[first:] if first is not None else series])
+        series = series.dropna()
+        if len(series):
+            out[currency] = RateSeries(series, percent=True, name=f"{dataset}:{column}")
+    _margin_benchmarks_cache[dataset] = out
+    return out
+
+
+def _margin_account(margin, routes) -> str:
+    """The account a run trades in: ``margin`` resolved ("auto" by the panel's datasets)."""
+    if margin is None:
+        margin = os.getenv("PWB_MARGIN", MARGIN) or MARGIN
+    if margin not in MARGIN_ACCOUNTS:
+        raise ValueError(f"margin must be one of {MARGIN_ACCOUNTS}, got {margin!r}")
+    if bt.__name__ == "backtrader":
+        if margin == "reg_t":
+            print("Margin: margin='reg_t' needs the Tradewind engine -- running on the cash account")
+        return "cash"
+    if margin != "auto":
+        return margin
+    repos = [str(repo) for repo in (routes or {}).values()]
+    if repos and all(("Stocks-" in repo or "ETFs-" in repo) for repo in repos):
+        return "reg_t"
+    return "cash"
+
+
 def run_strategy(
     indicator_cls,
     indicator_kwargs,
@@ -1900,8 +1978,38 @@ def run_strategy(
     decision_time=None,
     decision_max_staleness=None,
     load_period_years=None,
+    margin=None,
+    margin_schedules=None,
+    margin_benchmark=None,
 ):
     """Run a tactical asset allocation strategy with Backtrader (or Tradewind).
+
+    **Margin.** ``margin`` (default ``MARGIN``, "auto"; ``PWB_MARGIN`` in the
+    environment) is the account: "reg_t" a Reg T margin account, "cash" a cash
+    account (Tradewind's ``set_margin("cash")``: a purchase beyond the cash is
+    refused alone, whole, the same open's sales counted first; the releases up
+    to 0.2.6 also refused every purchase behind it). "auto" is "reg_t" when every
+    column of the panel comes from the US stocks or ETF datasets, "cash"
+    otherwise (crypto, forex, commodities, indices, a mixed panel), and always
+    "cash" on backtrader. Under "reg_t" (Tradewind's ``set_margin``) an order
+    the cash cannot fund -- a buy queued ahead of the sale that funds it at the
+    same open, a fill whose price opened above the close it was sized on, a
+    book above 100 % long -- is financed by a margin loan while the account
+    stays within Reg T (equity / 50 % of buying power, a short needing 150 %),
+    and refused beyond it (cause ``reg_t_limit``); a book under 25 % of its long
+    value plus 30 % of its short value is cut. A debit pays interest each
+    calendar day at the reference rate of the day (``margin_benchmark``,
+    default ``margin_benchmarks()``: the effective federal funds rate for USD)
+    plus the spread of ``margin_schedules`` (default
+    ``tradewind.margin.IBKR_PRO``: IBKR Pro, +1.5 % to 100 000 USD, +1 % to
+    1 000 000, +0.75 % to 50 000 000, +0.5 % above), ACT/360, floor 0.75 %.
+    A debit is then a loan, not an underfunded run: only the Reg T refusals
+    count against ``margin_tolerance``. A run the cash account never refuses
+    and never leaves in debit is the same run under "reg_t", bit for bit.
+    ``run_report["margin"]``: ``account``, ``max_debit``, ``interest``,
+    ``days_in_margin``, ``financed_orders``, ``refusals``
+    (``{"reg_t_limit": n}``), ``margin_calls``; printed on one ``Margin:``
+    line when the run borrowed or was refused.
 
     ``nominal`` -- give every feed a ``nominal`` line: ``data.nominal[0]`` is the
     price the stock traded at on the bar (``nominal_close`` of
@@ -2247,6 +2355,14 @@ def run_strategy(
     # Which feed each column came from (``get_pricing``), popped so pandas
     # does not carry it through every operation below.
     routes = dict(pivot_df.attrs.pop("pwb_routes", None) or {})
+    account = _margin_account(margin, routes)
+    if account == "reg_t":
+        benchmarks = margin_benchmark if margin_benchmark is not None else margin_benchmarks()
+        if not isinstance(benchmarks, dict):
+            benchmarks = {"USD": benchmarks}
+        benchmark_name = ", ".join(
+            f"{ccy}: {getattr(b, 'name', '') or type(b).__name__}" for ccy, b in benchmarks.items()
+        )
     decision_info = None
     decision_uncut = {}
     decision_refused = {}
@@ -2456,6 +2572,26 @@ def run_strategy(
         else:
             schemes = None
         _apply_broker_kwargs(cerebro.broker, run_broker_kwargs)
+        if account == "reg_t":
+            broker = cerebro.broker
+
+            def _not_money():
+                # the harness's marks of non-members (pit_exit="hold") sit in
+                # the cash but are value, not money: no interest on them
+                owner = getattr(broker, "_pwb_strategy", None)
+                return -float(getattr(owner, "_pwb_ms_marked", 0.0) or 0.0)
+
+            broker.set_margin(
+                "reg_t", benchmarks=benchmarks, schedules=margin_schedules,
+                cash_adjustment=_not_money, benchmark_name=benchmark_name,
+            )
+        elif hasattr(cerebro.broker, "set_margin"):
+            # Tradewind's cash account: a purchase beyond the cash is refused
+            # alone, whole (as at Interactive Brokers), the same open's sales
+            # counted first; the engine's default (backtrader's) also refuses
+            # every purchase behind it at that open. A run the cash never
+            # refuses is the same run, bit for bit.
+            cerebro.broker.set_margin("cash")
         # A bar's sales are checked before its purchases when the batch as
         # sent would see one refused; see ``_check_sells_first``.
         sells_first = _check_sells_first(cerebro.broker)
@@ -2482,6 +2618,9 @@ def run_strategy(
         # Run the strategy
         _release_free_memory()
         strategy = cerebro.run()[0]
+        strategy.margin_account = account
+        report_margin = getattr(cerebro.broker, "margin_report", None)
+        strategy.margin_ledger = report_margin() if callable(report_margin) else None
         strategy.commission_policy = commission_policy
         strategy.cost_schemes = schemes
         if checking:
@@ -2590,6 +2729,11 @@ def run_strategy(
             "short_names": len(short_names),
             "day_count": "ACT/365",
         }
+        ledger = getattr(strategy, "margin_ledger", None)
+        report["margin"] = (
+            {"account": "reg_t", **ledger} if ledger is not None
+            else {"account": getattr(strategy, "margin_account", "cash")}
+        )
         report["same_bar_orders"] = _same_bar_report(strategy._pwb_same_bar_rec)
         report["decision_time"] = None if decision_info is None else dict(
             decision_info,
@@ -2661,6 +2805,20 @@ def run_strategy(
                 "bars": borrow["bars"],
                 "short_names": borrow["short_names"],
             }))
+        margin_block = report["margin"]
+        if margin_block["account"] == "reg_t" and (
+            margin_block.get("max_debit") or margin_block.get("refusals", {}).get("reg_t_limit")
+            or margin_block.get("margin_calls")
+        ):
+            print("Margin: " + json.dumps({
+                "account": "reg_t",
+                "max_debit": round(margin_block["max_debit"], 2),
+                "interest": round(margin_block["interest"], 2),
+                "days_in_margin": margin_block["days_in_margin"],
+                "financed_orders": margin_block["financed_orders"],
+                "reg_t_refusals": margin_block["refusals"]["reg_t_limit"],
+                "margin_calls": margin_block["margin_calls"],
+            }))
         funding = strategy.funding_audit
         print("Exposure: " + json.dumps({
             "exposure_cap": round(report["exposure_cap"], 6),
@@ -2721,7 +2879,12 @@ def run_strategy(
         if as_published is None:
             as_published = strategy
         audit = strategy.funding_audit
-        underfunded = _underfunded(audit, margin_tolerance, debit_tolerance)
+        # Under a margin account a debit is a loan that pays interest, not a
+        # run that outgrew its account: only the Reg T refusals count.
+        underfunded = _underfunded(
+            audit, margin_tolerance,
+            debit_tolerance if account != "reg_t" else float("inf"),
+        )
         if not underfunded and deleverage and cushion == 1.0:
             # Fundable at the closes it was sized on, refused at the opens: a
             # book at 99 % misses each purchase whose price opens higher, and

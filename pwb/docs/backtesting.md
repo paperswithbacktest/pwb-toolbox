@@ -250,6 +250,39 @@ Short borrow: {"short_borrow_bps": 50.0, "total": 1843.12, "start_nav_share": 0.
 A `setcommission(interest=...)` of the strategy is not applied (the measured
 per-symbol schemes replace a strategy's scheme), so this is the only borrow cost.
 
+### Margin account
+
+US stocks and ETFs trade in a **Reg T margin account** by default (`margin="auto"`; a
+panel with any other dataset -- crypto, forex, commodities, indices -- keeps the cash
+account, Tradewind's `set_margin("cash")`). The cash account refuses a purchase the cash does
+not cover at the open -- a fill whose price opened above the close it was sized on, a book
+above 100 % long -- alone and whole, as Interactive Brokers does: the orders behind it are
+checked against the cash really left, and the same open's sales count first (up to 0.2.6 a
+refused purchase also refused every purchase behind it). A margin account funds it with a loan:
+
+- an order the cash refuses is financed while the account stays within Reg T
+  (`equity − 50 % × long − 50 % × short ≥ 0` after it, the sales of the same open counted:
+  buying power = equity / 50 %, a short needing 150 %); beyond, it is refused with the
+  cause `reg_t_limit`;
+- a book under 25 % of its long value plus 30 % of its short value is cut pro rata (margin
+  call);
+- a debit pays interest each calendar day at the day's reference rate plus Interactive
+  Brokers' IBKR Pro spread (+1.5 % to 100 000 USD, +1 % to 1 000 000, +0.75 % to
+  50 000 000, +0.5 % above; ACT/360; floor 0.75 %); the USD reference is the effective
+  federal funds rate of `All-Daily-Rates` (daily since 1954-07-01).
+
+`margin="reg_t"` or `"cash"` forces the account (`PWB_MARGIN` in the environment for a
+campaign); `margin_schedules={"USD": tradewind.margin.MarginSchedule(...)}` changes the
+tiers, `margin_benchmark=` the reference rate (a `tradewind.margin.RateSeries`, a callable
+or a constant). A debit is a loan, not an underfunded run: only the Reg T refusals count
+against `margin_tolerance`. A run the cash account never refused and never left in debit is
+the same run, bit for bit. The borrow fees of short positions (`short_borrow_bps`) are
+unchanged. `strategy.run_report["margin"]`, printed on one line when the run borrowed:
+
+```
+Margin: {"account": "reg_t", "max_debit": 2113.4, "interest": 18.27, "days_in_margin": 41, "financed_orders": 12, "reg_t_refusals": 0, "margin_calls": 0}
+```
+
 ### Price filters: `data.nominal`
 
 `data.close` is the close back-adjusted for every later split and dividend: AAPL on
