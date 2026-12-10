@@ -10,14 +10,15 @@ jobs:
     # Tradewind pinned to a release tag, so a bit-for-bit test cannot move under us. Since
     # 0.1.56 Tradewind is the default engine and a requirement (tradewind>=0.0.5 since
     # 0.2.3). Until the v0.0.5 tag exists the pin is the commit of tradewind's release
-    # pull request (#70); it becomes v0.0.5 once tradewind 0.0.5 is on PyPI.
+    # pull request (#70); it becomes v0.0.5 once tradewind 0.0.5 is on PyPI. 0.2.8 needs
+    # tradewind 0.0.9 (set_margin): pinned to the commit of tradewind#77 until v0.0.9 exists.
     runs-on: ubuntu-latest
     strategy:
       matrix:
         python-version: ["3.10", "3.12"]
     env:
       TQDM_DISABLE: "1"
-      TRADEWIND_REF: 732a07d404ef3712d0143a5907f27f01acc447fb
+      TRADEWIND_REF: ebfe0cd402c8cf9552088d01ec3d387ba43a437c
       PWB_BACKTRADER_REF: a08ae3aed921a634061a61d1da84afb9e01aa24b
     steps:
       - uses: actions/checkout@v4
