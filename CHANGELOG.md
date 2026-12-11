@@ -5,8 +5,18 @@ with 0.1.56.
 
 ## 0.2.8 (unreleased): the showcase as filtered rows for a free key; a Reg T margin account
 
-Requires Tradewind 0.0.9 (`set_margin`). Two changes, from two pull requests (#131, #132);
+Requires Tradewind 0.0.9 (`set_margin`). Includes the two engine/data changes from #131 and #132, plus additive research modules;
 0.2.7 was never published, its change ships here.
+
+### Financial ML research diagnostics (#134–#137)
+
+Add independent, Apache-2.0 numerical research modules: PSR/DSR, purged
+validation and CPCV, CSCV/PBO, triple-barrier and meta-labels, fractional
+differentiation, event uniqueness and sequential bootstrap, and long-only HRP.
+No new dependencies or change to the strategy execution defaults. See
+[research workflow](docs/research-workflow.md) for the offline Tradewind smoke
+test and links to the API documentation. The methods have explicit statistical
+assumptions and do not establish prospective profitability.
 
 ### A free account's key loads the showcase as filtered rows (#131)
 
