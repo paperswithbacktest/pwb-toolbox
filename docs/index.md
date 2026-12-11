@@ -49,6 +49,21 @@ backtesting
 execution
 ```
 
+## Quantitative research
+
+```{toctree}
+:maxdepth: 1
+
+research-workflow
+research-statistics
+research-validation
+research-overfitting
+research-methods
+research-event-data
+research-importance-microstructure
+research-breaks
+```
+
 ## Links
 
 - [Source code](https://github.com/paperswithbacktest/pwb-toolbox)
