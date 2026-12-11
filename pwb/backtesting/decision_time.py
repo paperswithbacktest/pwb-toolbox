@@ -22,8 +22,11 @@ Nothing on the bar is later than the cut, so whatever the strategy computes
 from its feeds was known then, and an order sent in ``next()`` fills at that
 ``close`` (cheat-on-close on the cut bar). The NAV is marked at the cut. What
 the cut cannot reach is daily data the strategy loads itself
-(``load_dataset``, ``get_pricing``): those still hold the full day, and the
-``execution`` check says so.
+(``load_dataset``, ``get_pricing``): those still hold the full-day close, and
+a decision at the cut that reads them looks ahead unless the strategy shifts
+them by one day or cuts them itself. The ``execution`` check warns only when
+the call is in the source of the strategy's own classes, not elsewhere in
+its module.
 
 Rules, each counted in ``run_report["decision_time"]``:
 
