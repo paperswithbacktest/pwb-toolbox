@@ -17,6 +17,7 @@ pilot of 30 strategies on 11 Dec. 2026.
   dated frame moves to the next business day; intraday frames are left as they are and
   reported. The harness's own reads (panel, minute bars, cost tables) are not lagged.
   `pwb.datasets.lagged_daily_data()` lags a whole script, for a runner that executes it.
+  This replaces the warning documented by #147 (merged after 0.2.9 was published).
 - **The `execution` check sees it.** It reads the whole script, not only the strategy's
   classes, ignoring comments and docstrings; it warns when the strategy loads data, and
   fails a run whose script read daily data before the engine loop (at import, or before
