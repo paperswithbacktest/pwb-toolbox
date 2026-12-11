@@ -50,7 +50,8 @@ def triple_barrier(close, events, *, profit_multiple=1., stop_multiple=1.):
     exit_pos, labels, realized = [], [], []
     for a, b, t, s in zip(begin, end, target, side):
         with np.errstate(over="ignore", invalid="ignore"):
-            path = s * (prices[a + 1:b + 1] / prices[a] - 1)
+            # Subtract prices before division to preserve inclusive touches.
+            path = s * ((prices[a + 1:b + 1] - prices[a]) / prices[a])
         if not np.isfinite(path).all():
             raise ValueError("nonfinite event returns")
         up = (path >= profit_multiple * t) if profit_multiple else np.zeros(len(path), bool)
