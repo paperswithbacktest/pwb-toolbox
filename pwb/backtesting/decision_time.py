@@ -22,8 +22,11 @@ Nothing on the bar is later than the cut, so whatever the strategy computes
 from its feeds was known then, and an order sent in ``next()`` fills at that
 ``close`` (cheat-on-close on the cut bar). The NAV is marked at the cut. What
 the cut cannot reach is daily data the strategy loads itself
-(``load_dataset``, ``get_pricing``): those still hold the full day, and the
-``execution`` check says so.
+(``load_dataset``, ``get_pricing``): it holds the day's close. During the run
+those two functions hand it to the strategy's code one session earlier
+(:mod:`pwb.datasets.session_lag`), and the ``execution`` check fails a run
+whose script read daily data before the engine loop, where the lag does not
+reach (:func:`pwb.datasets.lagged_daily_data` lags a whole script).
 
 Rules, each counted in ``run_report["decision_time"]``:
 
@@ -64,9 +67,12 @@ Rules, each counted in ``run_report["decision_time"]``:
   Without a daily ``volume`` in the panel the volume stays as the minutes give
   it.
 * **Memory.** The minute dataset is one parquet shard per month (~350 MB for
-  ``Stocks-1Min-Price``, downloaded once into the Hub cache); it is read one
-  month at a time, filtered on the panel's names, and reduced to one row per
-  day and name before the next month is read.
+  ``Stocks-1Min-Price``, downloaded once into the Hub cache), sorted by day.
+  It is read ``READ_DAYS`` (7) days at a time -- only those days' row groups,
+  filtered on the panel's names, outside the reader's memo -- and reduced to
+  one row per day and name in whole minutes and integer keys before the next
+  window is read. A month of 1 500 names cost 3.6 GB at once (1.6 GB read,
+  2 GB of ``strftime`` and ``groupby``) until 0.2.9.
 """
 
 from __future__ import annotations
@@ -96,6 +102,8 @@ SPLIT_RATIOS = tuple(sorted(
 #: Accepted factors the reference is the median of.
 FACTOR_WINDOW = 10
 MINUTE_COLUMNS = ["adj_open", "adj_high", "adj_low", "adj_close", "volume"]
+#: Calendar days of minute bars read and reduced at a time (``load_snapshots``).
+READ_DAYS = 7
 _HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 _SNAP_COLUMNS = ["m_open", "high", "low", "last", "last_stamp", "volume", "day_volume", "cut", "early_close",
                  "stale"]
@@ -149,6 +157,66 @@ def check_routes(symbols, routes: dict) -> None:
         )
 
 
+_MINUTE_NS = 60 * 10**9
+_DAY_NS = 86_400 * 10**9
+
+
+def _stamps_ns(values) -> tuple[np.ndarray, np.ndarray]:
+    """``(nanoseconds, valid)`` of naive timestamps, as ``int64``.
+
+    ``Stocks-1Min-Price`` stores its stamps as strings, which pyarrow hands
+    over deduplicated: a month of 1 500 names is 6 million rows but some ten
+    thousand distinct stamps. Each distinct stamp is parsed once and the rows
+    take theirs by position, instead of a ``Timestamp`` per row.
+    """
+    values = pd.Series(values) if not isinstance(values, pd.Series) else values
+    if pd.api.types.is_datetime64_any_dtype(values.dtype):
+        stamps = pd.DatetimeIndex(values)
+        if stamps.tz is not None:
+            stamps = stamps.tz_localize(None)
+        ns = stamps.as_unit("ns").asi8.copy()
+        valid = ~stamps.isna()
+        return ns, np.asarray(valid)
+    codes, uniques = pd.factorize(values)
+    parsed = pd.to_datetime(pd.Index(uniques)).as_unit("ns")
+    table = np.append(parsed.asi8, np.iinfo(np.int64).min)
+    valid = codes >= 0
+    if len(parsed):
+        valid &= ~np.asarray(parsed.isna())[np.where(codes >= 0, codes, 0)]
+    ns = table[np.where(codes >= 0, codes, len(parsed))]
+    return ns, valid
+
+
+def _first_valid(values: np.ndarray, starts: np.ndarray, ends: np.ndarray, last: bool = False) -> np.ndarray:
+    """The first (or last) non-NaN value of each group ``[starts[i], ends[i])``, as ``groupby().first()``."""
+    out = np.full(len(starts), np.nan)
+    if not len(starts):
+        return out
+    position = np.arange(len(values))
+    valid = ~np.isnan(values)
+    if last:
+        best = np.maximum.reduceat(np.where(valid, position, -1), starts)
+        ok = best >= starts
+    else:
+        best = np.minimum.reduceat(np.where(valid, position, len(values)), starts)
+        ok = best < ends
+    out[ok] = values[best[ok]]
+    return out
+
+
+def _group_sum(values: np.ndarray, starts: np.ndarray) -> np.ndarray:
+    """``groupby().sum(min_count=1)`` over sorted groups: NaN where a group has no value."""
+    if not len(starts):
+        return np.array([], dtype=values.dtype if values.dtype.kind in "iu" else float)
+    if values.dtype.kind in "iu":
+        return np.add.reduceat(values, starts)
+    values = values.astype(float, copy=False)
+    present = ~np.isnan(values)
+    total = np.add.reduceat(np.where(present, values, 0.0), starts)
+    count = np.add.reduceat(present.astype(np.int64), starts)
+    return np.where(count > 0, total, np.nan)
+
+
 def snapshot_bars(minute: pd.DataFrame, at: str, max_staleness: int = MAX_STALENESS) -> pd.DataFrame:
     """One row per (day, symbol): the regular-session bars stamped before the day's cut.
 
@@ -160,49 +228,103 @@ def snapshot_bars(minute: pd.DataFrame, at: str, max_staleness: int = MAX_STALEN
     the days after), ``cut`` (``"HH:MM"`` of the day), ``early_close`` and
     ``stale`` (the last trade older than ``max_staleness`` minutes), indexed
     by ``(date, symbol)``.
+
+    The times are compared as whole minutes since midnight and the rows are
+    reduced with sorted integer keys: no string per row (``strftime``) and no
+    pandas ``groupby`` on the minute rows, which held 2 GB for a month of
+    1 500 names. A day is an early close when no name *of this frame* trades
+    at or after 13:00: ``load_snapshots`` reads whole days, never part of a
+    day's names, so the frame always holds every name of its days.
     """
+    empty = pd.DataFrame(columns=_SNAP_COLUMNS,
+                         index=pd.MultiIndex.from_tuples([], names=["date", "symbol"]))
     if minute is None or minute.empty:
-        return pd.DataFrame(columns=_SNAP_COLUMNS,
-                            index=pd.MultiIndex.from_tuples([], names=["date", "symbol"]))
-    stamp = pd.to_datetime(minute["datetime"])
-    hhmm = stamp.dt.strftime("%H:%M")
-    regular = (hhmm >= SESSION_OPEN) & (hhmm < SESSION_CLOSE)
-    day = stamp.dt.normalize()
+        return empty
+    ns, valid = _stamps_ns(minute["datetime"])
+    day_ns = (ns // _DAY_NS) * _DAY_NS
+    of_day = (ns - day_ns) // _MINUTE_NS
+    regular = valid & (of_day >= _minutes(SESSION_OPEN)) & (of_day < _minutes(SESSION_CLOSE))
+    del valid
+    reg = np.flatnonzero(regular)
+    del regular
+    # a row without a symbol belongs to no group (``groupby`` drops it too)
+    sym_code, symbols = pd.factorize(minute["symbol"].to_numpy()[reg], sort=True)
+    if (sym_code < 0).any():
+        reg, sym_code = reg[sym_code >= 0], sym_code[sym_code >= 0]
+    if not len(reg):
+        return empty
+    reg_day = day_ns[reg]
+    reg_minute = of_day[reg]
+    del day_ns, of_day
+    days, day_code = np.unique(reg_day, return_inverse=True)
     # an early close: no name of the panel trades at or after 13:00 that day
-    last_regular = hhmm[regular].groupby(day[regular]).max()
-    early_days = last_regular[last_regular < EARLY_CLOSE].index
-    early = day.isin(early_days)
+    last_minute = np.full(len(days), -1, dtype=np.int64)
+    np.maximum.at(last_minute, day_code, reg_minute)
+    early_day = last_minute < _minutes(EARLY_CLOSE)
     cut_late = cut_on_early_close(at)
-    day_cut = pd.Series(np.where(early, cut_late, at), index=minute.index)
-    keep = regular & (hhmm < day_cut)
+    cut_minute = np.where(early_day, _minutes(cut_late), _minutes(at))
+    n_sym = max(len(symbols), 1)
+    key = day_code.astype(np.int64) * n_sym + sym_code
+    del sym_code
     # the whole session's volume: only the days after this one read it (``cut_panel``)
-    session = minute.loc[regular]
-    vol = session["volume"] if "volume" in session else pd.Series(np.nan, index=session.index)
-    day_volume = vol.groupby([day[regular], session["symbol"]]).sum(min_count=1)
-    day_volume.index = day_volume.index.set_names(["date", "symbol"])
-    bars = minute.loc[keep].copy()
-    bars["date"] = day[keep]
-    bars["_t"] = stamp[keep]
-    if "volume" not in bars:
-        bars["volume"] = np.nan
-    bars = bars.sort_values(["symbol", "_t"], kind="mergesort")
-    grouped = bars.groupby(["date", "symbol"], sort=True)
+    if "volume" in minute:
+        reg_volume = minute["volume"].to_numpy()[reg]
+        if reg_volume.dtype.kind not in "iuf":
+            reg_volume = pd.to_numeric(pd.Series(reg_volume), errors="coerce").to_numpy(dtype=float)
+    else:
+        reg_volume = np.full(len(reg), np.nan)
+    by_key = np.argsort(key, kind="stable")
+    sorted_keys = key[by_key]
+    bounds = np.flatnonzero(np.r_[True, sorted_keys[1:] != sorted_keys[:-1]])
+    session_keys = sorted_keys[bounds]
+    session_volume = _group_sum(reg_volume[by_key], bounds)
+    del by_key, sorted_keys, bounds
+    # the bars before the cut, in (date, symbol, time) order
+    keep = np.flatnonzero(reg_minute < cut_minute[day_code])
+    del reg_minute
+    if not len(keep):
+        return empty
+    order = keep[np.lexsort((ns[reg[keep]], key[keep]))]
+    del keep
+    keys = key[order]
+    rows = reg[order]
+    starts = np.flatnonzero(np.r_[True, keys[1:] != keys[:-1]])
+    ends = np.r_[starts[1:], len(keys)]
+    group_keys = keys[starts]
+    del keys
+
+    def column(name):
+        return minute[name].to_numpy(dtype=float)[rows]
+
+    m_open = _first_valid(column("adj_open"), starts, ends)
+    high = np.fmax.reduceat(column("adj_high"), starts)
+    low = np.fmin.reduceat(column("adj_low"), starts)
+    last = _first_valid(column("adj_close"), starts, ends, last=True)
+    last_ns = ns[rows[ends - 1]]
+    volume = _group_sum(reg_volume[order], starts)
+    del rows, order, reg_volume, ns, reg
+    group_day = group_keys // n_sym
+    dates = pd.DatetimeIndex(days[group_day].astype("datetime64[ns]"))
+    index = pd.MultiIndex.from_arrays(
+        [dates, pd.Index(np.asarray(symbols, dtype=object)[group_keys % n_sym])],
+        names=["date", "symbol"],
+    )
     out = pd.DataFrame({
-        "m_open": grouped["adj_open"].first(),
-        "high": grouped["adj_high"].max(),
-        "low": grouped["adj_low"].min(),
-        "last": grouped["adj_close"].last(),
-        "last_stamp": grouped["_t"].last(),
-        "volume": grouped["volume"].sum(min_count=1),
-    })
-    out["day_volume"] = day_volume.reindex(out.index)
-    dates = out.index.get_level_values("date")
-    is_early = dates.isin(early_days)
+        "m_open": m_open,
+        "high": high,
+        "low": low,
+        "last": last,
+        "last_stamp": pd.DatetimeIndex(last_ns.astype("datetime64[ns]")),
+        "volume": volume,
+    }, index=index)
+    # every group before the cut has its session total (its bars are session bars)
+    out["day_volume"] = session_volume[np.searchsorted(session_keys, group_keys)]
+    is_early = early_day[group_day]
     out["early_close"] = is_early
     out["cut"] = np.where(is_early, cut_late, at)
     # a bar stamped hh:mm closes at hh:mm + 1: its age at the cut is cut - (stamp + 1 min)
-    cut_ts = dates + pd.to_timedelta([_minutes(c) for c in out["cut"]], unit="m")
-    age = (cut_ts - (out["last_stamp"].to_numpy() + pd.Timedelta(minutes=1))) / pd.Timedelta(minutes=1)
+    cut_ns = days[group_day] + cut_minute[group_day] * _MINUTE_NS
+    age = (cut_ns - (last_ns + _MINUTE_NS)) / _MINUTE_NS
     out["stale"] = np.asarray(age) > max_staleness
     return out
 
@@ -367,30 +489,59 @@ def _months(start, end):
 
 
 def load_minute(symbols, start, end, loader=None) -> pd.DataFrame:
-    """The minute bars of ``symbols`` over ``[start, end]``, only the columns the cut reads."""
-    if loader is None:
-        from .. import datasets as pwb_ds
+    """The minute bars of ``symbols`` over ``[start, end]``, only the columns the cut reads.
 
-        loader = pwb_ds.load_dataset
-    return loader(
-        MINUTE_DATASET,
+    With the default loader the read skips the dataset reader's memo: each
+    window is read once, and the memo would keep up to ``PWB_READ_MEMO_MB``
+    (2 GB) of minute bars alive, plus a copy of each read it hands back.
+    """
+    kwargs = dict(
         symbols=list(symbols),
         start=str(pd.Timestamp(start).date()),
         end=str(pd.Timestamp(end).date()),
         columns=list(MINUTE_COLUMNS),
     )
+    if loader is not None:
+        return loader(MINUTE_DATASET, **kwargs)
+    from .. import datasets as pwb_ds
+
+    token = pwb_ds._UNMEMOISED_DATASET.set(MINUTE_DATASET)
+    try:
+        return pwb_ds.load_dataset(MINUTE_DATASET, **kwargs)
+    finally:
+        pwb_ds._UNMEMOISED_DATASET.reset(token)
+
+
+def _read_windows(start, end, days: int = READ_DAYS):
+    """``[(a, b), ...]``: the month shards cut into windows of at most ``days`` calendar days."""
+    lo, hi = pd.Timestamp(start).normalize(), pd.Timestamp(end).normalize()
+    out = []
+    for month in _months(lo, hi):
+        a = max(lo, month.start_time.normalize())
+        last = min(hi, month.end_time.normalize())
+        while a <= last:
+            b = min(last, a + pd.Timedelta(days=days - 1))
+            out.append((a, b))
+            a = b + pd.Timedelta(days=1)
+    return out
 
 
 def load_snapshots(symbols, start, end, at, max_staleness=MAX_STALENESS, loader=None) -> pd.DataFrame:
-    """``snapshot_bars`` month by month: one shard read, reduced, then the next."""
+    """``snapshot_bars`` over ``[start, end]``, read and reduced a few days at a time.
+
+    The minute shards are monthly and sorted by day, then name: a window of
+    ``READ_DAYS`` days reads only the row groups of its days, so the month is
+    still read once, but no more than a week of bars is ever in memory (about
+    0.4 GB for 1 500 names, against 1.6 GB for the month). A window holds whole
+    days with every name of the panel, which the early-close rule needs.
+    """
     parts = []
-    lo, hi = pd.Timestamp(start), pd.Timestamp(end)
-    for month in _months(lo, hi):
-        a = max(lo, month.start_time.normalize())
-        b = min(hi, month.end_time.normalize())
+    for a, b in _read_windows(start, end):
         minute = load_minute(symbols, a, b, loader=loader)
         if minute is not None and not minute.empty:
-            parts.append(snapshot_bars(minute, at, max_staleness))
+            part = snapshot_bars(minute, at, max_staleness)
+            if len(part):
+                parts.append(part)
         del minute
     if not parts:
         return snapshot_bars(None, at, max_staleness)

@@ -21,6 +21,7 @@ import requests
 from tqdm import tqdm
 
 from . import prepared_cache as _prepared
+from . import session_lag as _session_lag
 from .nominal import (  # noqa: F401  (re-exported)
     DISTRIBUTION_ROWS,
     NOMINAL_COLUMNS,
@@ -2149,7 +2150,9 @@ def _warn_unbounded_minute(name: str, symbols) -> None:
         f"the months you need are downloaded, e.g. load_dataset({name!r}, symbols=['SPY'], "
         f"start='2024-01-01', end='2024-03-31', columns=[{price!r}, 'volume']).",
         UnboundedMinuteLoadWarning,
-        stacklevel=4,
+        # load_dataset, the prepared-data cache and the session lag (``session_lag``)
+        # stand between this function and the caller
+        stacklevel=5,
     )
 
 
@@ -3669,6 +3672,15 @@ def get_pricing(
     # ticker's class (stock, ETF, index...) is decided here and nowhere else.
     prices.attrs["pwb_routes"] = routes
     return prices
+
+
+# Under ``decision_time`` the daily data the strategy's code loads itself is
+# handed over one session earlier (``session_lag``); the harness's own reads
+# are not. Outermost, around the prepared-data cache: what the cache keeps is
+# the frame as read, never a lagged one.
+load_dataset = _session_lag.lag_strategy_reads("load_dataset")(load_dataset)
+get_pricing = _session_lag.lag_strategy_reads("get_pricing")(get_pricing)
+lagged_daily_data = _session_lag.lagged_daily_data
 
 
 from .options import OPTIONS_DAILY_DATASET, load_option_chain  # noqa: E402  (needs _hub_snapshot above)

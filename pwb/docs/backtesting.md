@@ -328,9 +328,20 @@ ETFs only (the names of `Stocks-Daily-Price` and `ETFs-Daily-Price`), from Janua
 bars before the first cut are dropped. `volume` is the volume traded up to the cut, in the
 units of the daily `volume` (shares adjusted for every later split).
 
-- **Daily data the strategy loads itself is not cut.** Read `d.high[0]`, `d.low[0]`,
-  `d.close[0]`; the `execution` check says "strategy-loaded daily data are not cut", and
-  warns when the strategy's classes call `load_dataset` or `get_pricing`.
+- **Daily data the strategy loads itself comes one session earlier.** The cut reaches
+  the engine's feeds only; a series the strategy loads itself (`load_dataset`,
+  `get_pricing`, e.g. the VIX or the S&P 500 close) holds the day's close, after the
+  decision. During the run of a `decision_time` backtest, what those two functions hand to
+  the strategy's code is lagged one session (`pwb.datasets.session_lag`): a daily series
+  reads, on date *t*, the name's row of the session before; any other dated frame
+  (quarterly figures, events) moves to the next business day; intraday frames are left
+  as they are. The harness's own reads are not lagged. Daily data the script read before
+  the engine loop (at import, or before `run_strategy` and passed in `strategy_kwargs`)
+  never saw the lag: the `execution` check fails such a run, and a runner can execute the
+  whole script inside `pwb.datasets.lagged_daily_data()` to lag those reads too. A
+  strategy whose code (the whole script, not only its classes) calls `load_dataset` or
+  `get_pricing` warns; `run_report["decision_time"]["strategy_reads"]` counts the reads.
+  Read the traded names from `d.high[0]`, `d.low[0]`, `d.close[0]`.
 - **No cut, no fill.** A last trade older than `decision_max_staleness` minutes (default
   30), a day without minute bars, or a rejected adjustment factor leaves the day without a
   cut: the feed repeats the previous cut and every order sent on that bar is refused.
@@ -345,11 +356,13 @@ units of the daily `volume` (shares adjusted for every later split).
   day's factor. AAPL (2014 7-for-1, 2020 4-for-1) and NVDA (2021 4-for-1, 2024
   10-for-1) cross their splits without a jump in price or volume.
 - **Period loading.** `load_period_years=N` reads the daily panel by period as without
-  `decision_time`; the minute file is read one month at a time either way.
+  `decision_time`; the minute file is read a week at a time either way.
 - **Time zone and cost.** Bars are stamped in New York time (checked on a real shard,
-  `PWB_HUB_TESTS=1`). The file is read one monthly shard at a time (~350 MB each,
-  downloaded once into the Hub cache) and reduced to one row per day and name before the
-  next one.
+  `PWB_HUB_TESTS=1`). The file is one monthly shard (~350 MB each, downloaded once into
+  the Hub cache), sorted by day: it is read seven days at a time, only the row groups of
+  those days, and reduced to one row per day and name (in whole minutes, without a string
+  per bar) before the next week. A 15:50 run on the S&P 500 point-in-time universe
+  2010-2026 stays under 4 GB.
 
 ### Long-short by quantiles
 
