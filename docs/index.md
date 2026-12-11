@@ -62,6 +62,7 @@ research-methods
 research-event-data
 research-importance-microstructure
 research-breaks
+research-adaptive-model-selection
 ```
 
 ## Links
