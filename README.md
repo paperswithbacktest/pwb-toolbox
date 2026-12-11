@@ -53,6 +53,10 @@ contracts to a Tradewind engine for a `tradewind.futures.Roller`. See [docs/data
 
 The `paperswithbacktest` package offers a range of functionalities for systematic trading analysis. Here are some examples of how to utilize the package:
 
+### Financial ML research
+
+The additive research modules cover PSR/DSR, purged CV/CPCV, CSCV/PBO, event labels, fractional differentiation, sequential bootstrap and HRP. See [research workflow](docs/research-workflow.md) for an offline Tradewind example and module documentation. Check installed version before importing the new APIs.
+
 ### Datasets
 
 The `pwb.datasets` module offers to load datasets for different asset classes, such as bonds, commodities, cryptocurrencies, ETFs, forex, indices, and stocks, using the `get_pricing` or the `load_dataset` functions:
