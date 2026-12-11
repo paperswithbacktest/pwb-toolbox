@@ -3010,6 +3010,24 @@ class _Routes(dict):
         return self
 
 
+def _routes_in_panel(routes: dict, symbols) -> "_Routes":
+    """``routes`` cut to the columns the final panel holds.
+
+    The routing before the load names every candidate a bare ticker was read
+    under: a reused ticker's dated names (``HYG_20040511`` routed to
+    ``StructuredProducts-Daily-Price``) and the losers of an ETF/stock
+    collision. Their rows are dropped or renamed to the bare ticker, so no
+    column carries them; left in the routes, they made ``margin="auto"`` read
+    a 100 % ETF panel as mixed and run it on the cash account (0.2.8, mamf).
+    """
+    keep = set(symbols)
+    out = _Routes()
+    for name, repo_id in routes.items():
+        if name in keep:
+            out[name] = repo_id
+    return out
+
+
 def _loaded_routes(grouped: dict, loaded: dict, resolved: set) -> dict:
     """``{symbol: repository}`` -- where each column of ``get_pricing`` was read from.
 
@@ -3312,6 +3330,7 @@ def _pricing_by_period_reads(grouped, by_period, periods, *, contested, reused, 
     )
     prices = pd.DataFrame(values.T, index=index, columns=columns_index, copy=False)
     del values
+    routes = _routes_in_panel(routes, {sym for sym, _ in labels})
     if keep_single_level:
         if isinstance(prices.columns, pd.MultiIndex):
             prices.columns = [
@@ -3658,6 +3677,13 @@ def get_pricing(
         df[field] = np.nan
     prices = df.pivot_table(values=fields, index=df.index, columns="symbol")
     prices = prices.swaplevel(axis=1).sort_index(axis=1)
+    # Only the columns the panel holds: a candidate whose rows were dropped
+    # (a reused ticker's losing dated name) has no column and no route.
+    routes = _routes_in_panel(
+        routes,
+        prices.columns.get_level_values(0) if isinstance(prices.columns, pd.MultiIndex)
+        else prices.columns,
+    )
 
     if keep_single_level:
         if isinstance(prices.columns, pd.MultiIndex):

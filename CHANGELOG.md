@@ -3,6 +3,54 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
+## 0.2.11 (unreleased): futures margins, `add_cash` flows, the reinvested same-book gross
+
+Four defects of the engine found by the Sharpe lot 5b (sharpefix5b, 11 Dec. 2026), and
+one argument. 0.2.10 is the `decision_time` release (#148).
+
+- **Futures post a margin by default.** Up to 0.2.10 a root `futures_options["margins"]`
+  did not name posted none: no order could be refused, no margin call could happen, and
+  a card asking for 20x its equity in gold held 16.9x its NAV. Each contract's initial
+  margin is now 10 % of its notional at its first settlement in the loaded window
+  (`margin_rate`, `pwb.backtesting.futures_run.DEFAULT_MARGIN_RATE`; 40 % for the
+  bitcoin, ether and VIX roots, `DEFAULT_MARGIN_RATES`; read before the contract can
+  trade; posted from cash only), its maintenance margin 90 % of that (`maintenance_ratio`).
+  `margins` (per contract, or `{root: number}`) overrides it per root; `margins=0`
+  restores the unmargined book; `margin_rate=None` without `margins` refuses to run.
+  `futures_specs` warns when a root posts no margin. The futures path's `run_report`
+  gains `funding` (the `FundingAudit`), `margin` (`account: "futures"`, the rule per
+  root, the largest initial margin posted and its share of the NAV, refusals, margin
+  calls, the largest gross notional over the NAV) and `borrow` (`total: 0`), so the
+  same-book control runs there too. A book under about 10x its NAV in notional, and
+  never in a margin call, has the same NAV as before.
+- **`add_cash` flows are counted.** A strategy that books its P&L with
+  `broker.add_cash` submits no order, and the funding and margin blocks said "0
+  refusals" without having seen anything. `run_report["cash_flows"]` counts the
+  strategy's own flows (number, total, by sign, pending at the end); `funding.status`
+  and `margin.status` are `"not_checked"` when no order was submitted and flows exist
+  (`"checked"`, `"no_orders"` otherwise), with a warning. `add_cash(x, kind="cost")`
+  marks a flow as a cost (optional: every existing call runs unchanged). A flow booked
+  in `next` reaches the NAV on the next bar. The harness's own transfers (borrow,
+  point-in-time marks) are not flows of the strategy.
+- **Routes of reused tickers.** `get_pricing` left the routes of rejected candidates in
+  `attrs["pwb_routes"]` (`HYG_20040511` to StructuredProducts), and `margin="auto"` ran a
+  100 % ETF panel on the cash account. The routes are now those of the panel's columns.
+  A panel that changes account (cash to Reg T) has the same NAV unless the cash account
+  had refused an order or the run borrows.
+- **Same-book gross, reinvested.** The engine now marks, on every NAV point, the costs
+  that have reached it (commissions, short borrow, `kind="cost"` flows) and gives two
+  gross NAVs: `strategy.nav_gross_samebook` (net + cumulative costs, the papers harness's
+  definition up to now, kept to reproduce the archives) and
+  `strategy.nav_gross_samebook_reinvested`, **the reference**: each day's costs added to
+  that day's return and compounded, `r_gross = r_net + (C_t - C_{t-1}) / NAV_{t-1}`.
+  The first sits below the net on a long run that compounds a lot and inflates a gross
+  Sharpe on another. `run_report["same_book"]` has the totals;
+  `pwb.backtesting.samebook_reinvested(net, gross)` converts an archived pair.
+- **`run_strategy(extend=False)`**: observed prices only, as `get_pricing(extend=False)`,
+  for the panel, the cost schedule's Roll fallback and the futures path's other symbols;
+  no proxy series before an ETF's listing. Default `True`, unchanged. Replaces the cards
+  that patched `pwb.datasets.get_pricing` for it. `run_report["extend"]` records it.
+
 ## 0.2.9 (unreleased): reproducible quantitative research
 
 - Sharpe diagnostics (PSR and DSR), purged validation and CPCV, and CSCV/PBO
