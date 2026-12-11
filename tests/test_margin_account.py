@@ -85,7 +85,8 @@ class MarginAccountTest(unittest.TestCase):
         # the cash account refuses the second buy at the open and re-runs at a cushion
         self.assertGreater(cash.run_report["funding_as_published"]["margin_fill"], 0)
         self.assertEqual(cash.run_report["attempts"], 2)
-        self.assertEqual(cash.run_report["margin"], {"account": "cash"})
+        # since 0.2.11 the block says whether orders reached the broker (``cash_flows``)
+        self.assertEqual(cash.run_report["margin"], {"account": "cash", "status": "checked"})
         regt = _run(prices, margin="reg_t", margin_benchmark=0.05)
         margin = regt.run_report["margin"]
         self.assertEqual(regt.funding_audit["margin"], 0)
