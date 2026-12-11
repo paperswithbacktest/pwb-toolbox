@@ -3,6 +3,31 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
+## 0.2.10 (unreleased): `decision_time` without look-ahead from loaded data, and under 4 GB
+
+Two defects of `run_strategy(..., decision_time=...)` (#116, since 0.2.6), found by a
+pilot of 30 strategies on 11 Dec. 2026.
+
+- **Daily data the strategy loads itself is lagged one session.** Only the engine's feeds
+  were cut: a strategy reading the day's VIX or S&P 500 close through `load_dataset` or
+  `get_pricing` knew it at 15:50, and beat its own 16:00 control. During the engine loop
+  of a `decision_time` run, what those two functions hand to the strategy's code is now
+  the frame one session earlier (`pwb.datasets.session_lag`): a daily series reads on
+  date *t* the name's row of the session before (its first row is dropped); any other
+  dated frame moves to the next business day; intraday frames are left as they are and
+  reported. The harness's own reads (panel, minute bars, cost tables) are not lagged.
+  `pwb.datasets.lagged_daily_data()` lags a whole script, for a runner that executes it.
+  This replaces the warning documented by #147 (merged after 0.2.9 was published).
+- **The `execution` check sees it.** It reads the whole script, not only the strategy's
+  classes, ignoring comments and docstrings; it warns when the strategy loads data, and
+  fails a run whose script read daily data before the engine loop (at import, or before
+  `run_strategy` and passed in `strategy_kwargs`), which the lag cannot reach.
+  `run_report["decision_time"]["strategy_reads"]` counts the reads.
+- **Memory.** The minute file is read seven days at a time (the shards are sorted by
+  day, so only those days' row groups), outside the reader's memo, and reduced in whole
+  minutes with integer keys: no `strftime` and no `groupby` on the minute rows. Same
+  snapshots, bit for bit.
+
 ## 0.2.9 (unreleased): reproducible quantitative research
 
 - Sharpe diagnostics (PSR and DSR), purged validation and CPCV, and CSCV/PBO
@@ -17,9 +42,6 @@ with 0.1.56.
   a move from 100 to 80. The matching price ends the event before expiry.
 - Research guides are available in the Sphinx navigation (#142). See the
   [offline research workflow](docs/research-workflow.md).
-- `decision_time` documentation: daily data a strategy loads itself (`load_dataset`,
-  `get_pricing`) is not cut and can look ahead; the `execution` check sees the call only
-  in the strategy's classes. No change of behaviour.
 
 ### World model (#133)
 

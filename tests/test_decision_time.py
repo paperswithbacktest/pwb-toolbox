@@ -5,18 +5,23 @@ from a frame built here, given to the harness in place of ``Stocks-1Min-Price``.
 One test reads a real shard of the Hub; it runs only with ``PWB_HUB_TESTS=1``.
 """
 
+import contextlib
 import os
+import sys
 import unittest
 from unittest import mock
 
 import numpy as np
 import pandas as pd
 
-from pwb.backtesting import BaseStrategy
 from pwb.backtesting import backtest_engine as be
 from pwb.backtesting import checks
 from pwb.backtesting import decision_time as dt
+import pwb.datasets as pwb_ds
+from pwb.datasets import session_lag
 
+from _decision_time_strategies import _BuyOnce
+from _peek_strategy import _PeekAtTheClose, _index_closes
 from _synthetic import offline, panel
 
 DAYS = pd.bdate_range("2015-01-05", periods=30)
@@ -228,28 +233,41 @@ class CutTest(unittest.TestCase):
         self.assertEqual(calls, [("2015-01-26", "2015-01-31"), ("2015-02-01", "2015-02-06")])
         self.assertEqual(len(snaps), len(days))
 
+    def test_a_month_is_read_a_week_at_a_time_with_the_same_result(self):
+        # November 2015 holds Black Friday (an early close): a window holds whole
+        # days, so the rule sees every name of the day either way
+        days = pd.bdate_range("2015-11-02", "2015-11-30")
+        opens = np.linspace(10.0, 12.0, len(days))
+        frames = []
+        for symbol, scale in (("A", 1.0), ("B", 2.0)):
+            for day, o in zip(days, opens):
+                friday = day == pd.Timestamp("2015-11-27")
+                frames.append(_minute(symbol, [day], [o * scale], [o * scale + 0.1],
+                                      last_at="12:49" if friday else "15:49",
+                                      close_at="12:59" if friday else "16:00"))
+        full = pd.concat(frames, ignore_index=True)
+        stamps = pd.to_datetime(full["datetime"])
+        calls = []
 
-class _BuyOnce(BaseStrategy):
-    params = (("indicator_cls", None), ("indicator_kwargs", {}), ("on", 5))
+        def loader(name, symbols, start, end, columns):
+            calls.append((start, end))
+            keep = (stamps >= pd.Timestamp(start)) & (stamps < pd.Timestamp(end) + pd.Timedelta(days=1))
+            return full[keep]
 
-    def __init__(self):
-        super().__init__()
-        self.pbar.disable = True
-        self.signal_close = None
-        self.fills = []
-        self.rejected = 0
+        snaps = dt.load_snapshots(["A", "B"], days[0], days[-1], "15:50", loader=loader)
+        self.assertEqual(calls, [("2015-11-02", "2015-11-08"), ("2015-11-09", "2015-11-15"),
+                                 ("2015-11-16", "2015-11-22"), ("2015-11-23", "2015-11-29"),
+                                 ("2015-11-30", "2015-11-30")])
+        whole = dt.snapshot_bars(full, "15:50")
+        pd.testing.assert_frame_equal(snaps, whole)
+        self.assertEqual(snaps.loc[(pd.Timestamp("2015-11-27"), "B"), "cut"], "12:50")
+        self.assertEqual(int(snaps["early_close"].sum()), 2)
 
-    def notify_order(self, order):
-        if order.status == order.Completed:
-            self.fills.append(order.executed.price)
-        elif order.status == order.Rejected:
-            self.rejected += 1
-
-    def next(self):
-        super().next()
-        if len(self) == self.p.on:
-            self.signal_close = float(self.datas[0].close[0])
-            self.order_target_percent(self.datas[0], target=0.5)
+    def test_string_and_datetime_stamps_give_the_same_cut(self):
+        days = DAYS[:3]
+        m = _minute("A", days, [10.0, 11.0, 12.0], [10.5, 10.8, 12.4], late=[99.0, 99.0, 99.0])
+        typed = m.assign(datetime=pd.to_datetime(m["datetime"]))
+        pd.testing.assert_frame_equal(dt.snapshot_bars(m, "15:50"), dt.snapshot_bars(typed, "15:50"))
 
 
 def _daily_and_minute(n=30, stale_day=None):
@@ -304,7 +322,7 @@ class RunTest(unittest.TestCase):
         execution = {c["id"]: c for c in strategy.run_report["checks"]["items"]}["execution"]
         self.assertEqual(execution["status"], "pass")
         self.assertIn("15:50", execution["summary"])
-        self.assertIn("strategy-loaded daily data are not cut", execution["summary"])
+        self.assertIn("strategy-loaded daily data are lagged one session", execution["summary"])
 
     def test_an_order_on_a_bar_without_a_cut_is_refused(self):
         daily, minute, opens, lasts, closes = _daily_and_minute(stale_day=4)
@@ -347,7 +365,9 @@ class RunTest(unittest.TestCase):
                     broker_kwargs={"commission": 0.0}, decision_time="15:50", load_period_years=1,
                 )
         self.assertEqual(asked, [1])
-        self.assertEqual(reads, [("2015-01-05", "2015-01-31"), ("2015-02-01", "2015-02-13")])
+        self.assertEqual(reads, [("2015-01-05", "2015-01-11"), ("2015-01-12", "2015-01-18"),
+                                 ("2015-01-19", "2015-01-25"), ("2015-01-26", "2015-01-31"),
+                                 ("2015-02-01", "2015-02-07"), ("2015-02-08", "2015-02-13")])
         self.assertEqual(by_period.fills, whole.fills)
         self.assertEqual(by_period.run_report["decision_time"], whole.run_report["decision_time"])
 
@@ -371,15 +391,164 @@ class CheckTest(unittest.TestCase):
         flags["decision_time"] = "15:50"
         item = checks.check_execution(self.JOURNAL, flags)
         self.assertEqual(item["status"], "pass")
-        self.assertIn("strategy-loaded daily data are not cut", item["summary"])
+        self.assertIn("strategy-loaded daily data are lagged one session", item["summary"])
 
     def test_a_strategy_that_loads_prices_itself_warns(self):
         flags = {"coc": True, "coo": False, "decision_time": "15:50", "loads_daily_data": True}
         item = checks.check_execution(self.JOURNAL, flags)
         self.assertEqual(item["status"], "warn")
-        self.assertIn("loads prices itself", item["summary"])
+        self.assertIn("loads data itself", item["summary"])
         self.assertTrue(be._loads_daily_data([("s.py", "df = pwb_ds.load_dataset('ETFs-Daily-Price')")]))
         self.assertFalse(be._loads_daily_data([("s.py", "x = d.close[0]")]))
+
+
+def _peek_market(n=40):
+    """A stock whose last ten minutes (cut to close) carry on overnight, and an index on its close.
+
+    The cut (15:49 bar) trades at the open, the close is ``e`` away from it
+    (signs alternating), and the next day opens at that close.
+    """
+    rng = np.random.default_rng(11)
+    days = pd.bdate_range("2015-01-05", periods=n)
+    e = (0.01 + 0.02 * rng.random(n)) * np.where(np.arange(n) % 2 == 0, 1.0, -1.0)
+    opens, closes = np.empty(n), np.empty(n)
+    price = 50.0
+    for i in range(n):
+        opens[i] = price
+        closes[i] = price * (1.0 + e[i])
+        price = closes[i]
+    lasts = opens.copy()
+    daily = panel({"ETFX": closes}, start=str(days[0].date()), opens={"ETFX": opens})
+    daily.attrs["pwb_routes"] = {"ETFX": "ETFs-Daily-Price"}
+    minute = _minute("ETFX", days, opens, lasts, late=closes)
+    index = pd.DataFrame({"symbol": "IDX", "date": days.date, "open": opens, "high": np.fmax(opens, closes),
+                          "low": np.fmin(opens, closes), "close": closes})
+    return daily, minute, index
+
+
+def _run_peek(at, lag=True, strategy_kwargs=None, before=None):
+    daily, minute, index = _peek_market()
+    stamps = pd.to_datetime(minute["datetime"])
+
+    def load_minute(symbols, start, end, loader=None):
+        keep = (stamps >= pd.Timestamp(start)) & (stamps < pd.Timestamp(end) + pd.Timedelta(days=1))
+        return minute[keep]
+
+    def read(name, split, hf_token, symbols=None, **kwargs):
+        assert name == "Indices-Daily-Price", name
+        return index.copy()
+
+    environ = {"PWB_HARNESS_CHECKS": "1", "HF_ACCESS_TOKEN": "offline"}
+    patches = [offline(daily), mock.patch.object(dt, "load_minute", load_minute),
+               mock.patch.object(pwb_ds, "_load_dataset_from_hf", read),
+               mock.patch.dict(os.environ, environ)]
+    if not lag:
+        # the releases before 0.2.10: the strategy's reads were not lagged
+        patches.append(mock.patch.object(session_lag, "lag_value", lambda value: (value, "none")))
+    with contextlib.ExitStack() as stack:
+        for p in patches:
+            stack.enter_context(p)
+        os.environ.pop("PWB_API_KEY", None)
+        kwargs = dict(strategy_kwargs or {})
+        if before is not None:
+            kwargs["index_close"] = before()
+        strategy = be.run_strategy(
+            indicator_cls=None, indicator_kwargs={}, strategy_cls=_PeekAtTheClose, strategy_kwargs=kwargs,
+            symbols=["ETFX"], start_date="2015-01-01", cash=100_000.0,
+            broker_kwargs={"commission": 0.0}, decision_time=at,
+        )
+    execution = {c["id"]: c for c in strategy.run_report["checks"]["items"]}["execution"]
+    return strategy.broker.getvalue(), execution, strategy
+
+
+class StrategyLoadedDailyDataTest(unittest.TestCase):
+    """The pilot of 11 Dec. 2026: a strategy reading the day's VIX or SPX close beat its 16:00 control."""
+
+    def test_without_the_lag_the_toy_reads_the_close_and_wins(self):
+        at_1550, execution, _ = _run_peek("15:50", lag=False)
+        at_1600, _, _ = _run_peek("16:00", lag=False)
+        self.assertGreater(at_1550, 100_000.0 * 1.3)  # every day's last ten minutes
+        self.assertGreater(at_1550, at_1600)  # the look-ahead the control exposes
+        self.assertEqual(execution["status"], "fail")  # read, and not lagged
+
+    def test_lagged_one_session_it_cannot_beat_its_16_00_control(self):
+        at_1550, execution, strategy = _run_peek("15:50")
+        at_1600, _, _ = _run_peek("16:00")
+        self.assertGreaterEqual(at_1600, at_1550)
+        # the day before tells nothing: it holds its 5 % floor and gains next to nothing
+        self.assertLess(at_1550, 100_000.0 * 1.01)
+        self.assertEqual(execution["status"], "warn")
+        self.assertIn("1 daily read(s) by the strategy lagged (Indices-Daily-Price)", execution["summary"])
+        reads = strategy.run_report["decision_time"]["strategy_reads"]
+        self.assertEqual((reads["lagged"], reads["not_lagged"]), (1, 0))
+        # what the strategy held: the close of the session before, row by row
+        days = pd.bdate_range("2015-01-05", periods=40)
+        _, _, index = _peek_market()
+        np.testing.assert_allclose(strategy.index_close.to_numpy(), index["close"].to_numpy()[:-1])
+        self.assertTrue((strategy.index_close.index == days[1:]).all())
+
+    def test_a_series_loaded_before_the_run_fails_the_check(self):
+        # the pilot's n° 5: the regime from a function outside the class,
+        # computed before run_strategy and passed in
+        _, execution, _ = _run_peek("15:50", before=_index_closes)
+        self.assertEqual(execution["status"], "fail")
+        self.assertIn("before the run are not (Indices-Daily-Price)", execution["summary"])
+        self.assertIn("lagged_daily_data", execution["summary"])
+
+    def test_the_whole_script_inside_the_lag_passes_it_lagged(self):
+        with session_lag.lagged_daily_data("15:50"):
+            at_1550, execution, _ = _run_peek("15:50", before=_index_closes)
+        self.assertLess(at_1550, 100_000.0 * 1.01)
+        self.assertEqual(execution["status"], "warn")
+
+    def test_the_check_reads_the_whole_script_not_only_the_class(self):
+        source = "def load_regime():\n    return pwb_ds.load_dataset('Indices-Daily-Price')\n"
+        self.assertTrue(be._loads_daily_data([("strategy.py", source)]))
+        self.assertTrue(be._loads_daily_data([("strategy.py", "px = get_pricing (['SPY'])")]))
+        self.assertFalse(be._loads_daily_data([("strategy.py", "# no load_dataset here, x = d.close[0]")]))
+        # a docstring that names the loader is not a call (the pilot's n° 30)
+        doc = '"""The harness builds its feeds with ``pwb_ds.get_pricing(...)``."""\nx = 1\n'
+        self.assertFalse(be._loads_daily_data([("strategy.py", doc)]))
+
+
+class SessionLagTest(unittest.TestCase):
+    def test_a_daily_frame_reads_the_row_before_name_by_name(self):
+        days = pd.bdate_range("2020-01-06", periods=4)
+        frame = pd.DataFrame({
+            "symbol": ["B", "A", "A", "B", "A", "B", "A"],
+            "date": [days[0], days[0], days[1], days[2], days[2], days[3], days[3]],
+            "close": [20.0, 10.0, 11.0, 22.0, 12.0, 23.0, 13.0],
+        })
+        frame["date"] = frame["date"].dt.date
+        out, how = session_lag.lag_frame(frame)
+        self.assertEqual(how, "row")
+        # each name's first row is gone; the others carry the row before, in the caller's order
+        self.assertEqual(list(out["symbol"]), ["A", "B", "A", "B", "A"])
+        self.assertEqual(list(out["close"]), [10.0, 20.0, 11.0, 22.0, 12.0])
+        self.assertEqual(list(out["date"]), [days[1].date(), days[2].date(), days[2].date(), days[3].date(),
+                                             days[3].date()])
+        self.assertEqual(len(frame), 7)  # the caller's frame is untouched
+
+    def test_a_quarterly_frame_moves_one_business_day(self):
+        frame = pd.DataFrame({"symbol": ["A", "A"], "date": [pd.Timestamp("2020-03-31").date(),
+                                                             pd.Timestamp("2020-07-03").date()],
+                              "eps": [1.0, 2.0]})
+        out, how = session_lag.lag_frame(frame)
+        self.assertEqual(how, "business_day")
+        self.assertEqual(list(out["date"]), [pd.Timestamp("2020-04-01").date(), pd.Timestamp("2020-07-06").date()])
+        self.assertEqual(list(out["eps"]), [1.0, 2.0])
+
+    def test_a_panel_lags_column_by_column_and_keeps_its_holes(self):
+        idx = pd.bdate_range("2020-01-06", periods=4)
+        panel_ = pd.DataFrame({"A": [1.0, 2.0, np.nan, 4.0], "B": [np.nan, 5.0, 6.0, 7.0]}, index=idx)
+        out = session_lag.lag_panel(panel_)
+        np.testing.assert_array_equal(out["A"].to_numpy(), [np.nan, 1.0, np.nan, 2.0])
+        np.testing.assert_array_equal(out["B"].to_numpy(), [np.nan, np.nan, 5.0, 6.0])
+
+    def test_the_harness_reads_are_never_lagged(self):
+        # a read whose caller is run_strategy itself, or the engine, is the harness's
+        self.assertFalse(session_lag.strategy_read(None))
+        self.assertTrue(session_lag.strategy_read(sys._getframe(0)))
 
 
 @unittest.skipUnless(os.getenv("PWB_HUB_TESTS") == "1", "reads a real shard of the Hub (PWB_HUB_TESTS=1)")
