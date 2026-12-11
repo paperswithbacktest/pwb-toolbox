@@ -1,6 +1,7 @@
 """Event uniqueness and sequential bootstrap (AFML, chapter 4)."""
 from numbers import Integral
 import numpy as np
+import pandas as pd
 
 
 def _indicator(matrix):
@@ -44,3 +45,48 @@ def sequential_bootstrap(indicator, *, sample_length=None, seed=None):
         draws[k] = chosen
         concurrency += a[:, chosen]
     return draws
+
+
+def event_indicator(bars, starts, ends, *, max_cells=10_000_000):
+    """Dense binary matrix of realized return endpoints in (start, end].
+
+    All timestamps must be exact observed bars on the same unique calendar.
+    Inputs describe one asset and one training fold. The return ending at
+    start predates the event, so it is excluded. No implicit date snapping.
+    Bound allocation with max_cells.
+    """
+    if not all(isinstance(x, pd.DatetimeIndex) for x in (bars, starts, ends)):
+        raise ValueError("use explicit DatetimeIndex inputs")
+    if (bars.hasnans or not bars.is_unique or not bars.is_monotonic_increasing
+            or starts.hasnans or ends.hasnans or not len(starts)
+            or len(starts) != len(ends) or starts.tz != bars.tz or ends.tz != bars.tz):
+        raise ValueError("invalid event/calendar timestamps")
+    if (isinstance(max_cells, bool) or not isinstance(max_cells, Integral)
+            or max_cells < 1 or len(bars) * len(starts) > max_cells):
+        raise ValueError("indicator exceeds max_cells or invalid limit")
+    a, b = bars.get_indexer(starts), bars.get_indexer(ends)
+    if np.any(a < 0) or np.any(b <= a):
+        raise ValueError("need fully observed nonempty event intervals")
+    row = np.arange(len(bars))[:, None]
+    return (row > a) & (row <= b)
+
+
+def return_attribution_weights(indicator, log_returns):
+    """Absolute concurrency-adjusted event log-return sums, mean normalized.
+
+    Input rows are return endpoints, columns are events from a training fold.
+    An uncovered bar contributes zero; never mix different assets' returns.
+    Zero total attribution is undefined and raises rather than fabricating
+    equal weights.
+    """
+    a, _ = _indicator(indicator)
+    r = np.asarray(log_returns, dtype=float)
+    if r.shape != (a.shape[0],) or not np.isfinite(r).all():
+        raise ValueError("log returns must be finite and align with rows")
+    c = a.sum(axis=1)
+    per_event = np.divide(r, c, out=np.zeros_like(r), where=c > 0)
+    weights = np.abs(per_event @ a)
+    total = weights.sum()
+    if not np.isfinite(total) or total <= 0:
+        raise ValueError("zero or invalid total return attribution")
+    return weights / total * len(weights)
