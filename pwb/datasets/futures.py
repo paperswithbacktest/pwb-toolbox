@@ -277,18 +277,23 @@ def _per_root(value, root, name):
     raise TypeError(f"{name} is a number or a mapping root -> number")
 
 
-def futures_specs(table: pd.DataFrame, margins=None, maintenance_margins=None, commission=0.0) -> dict:
+def futures_specs(table: pd.DataFrame, margins=None, maintenance_margins=None, commission=0.0,
+                  warn_unmargined: bool = True) -> dict:
     """``{root: tradewind.futures.FutureSpec}`` from the terms of ``table`` (``daily`` or ``contracts``).
 
     The dataset carries no margins: ``margins`` (initial, per contract, in the contract's
     currency) and ``maintenance_margins`` are a number for every root or a mapping by root;
-    a root without one posts no margin. ``commission`` is per contract and side, likewise.
+    a root without one posts no margin -- it can then hold any notional, nothing refuses it
+    -- and a warning says so (``warn_unmargined``). ``run_strategy(futures=...)`` margins
+    such a root at 10 % of each contract's notional instead (``futures_run``).
+    ``commission`` is per contract and side, likewise.
     A root whose contracts disagree on the multiplier, tick or currency takes the most
     common value, with a warning: one spec serves every contract of a root.
     """
     tw = _tradewind_futures()
     terms = table.drop_duplicates("symbol") if "date" in table.columns else table
     specs = {}
+    unmargined = []
     for root, g in terms.groupby("root", sort=True):
         values = {}
         for col in ("multiplier", "tick_size", "currency"):
@@ -300,13 +305,19 @@ def futures_specs(table: pd.DataFrame, margins=None, maintenance_margins=None, c
         if values["multiplier"] is None:
             raise ValueError(f"{root}: the dataset has no multiplier for this root (its contract size is "
                              "unknown); it cannot be traded")
-        initial = _per_root(margins, root, "margins") or 0.0
+        initial = _per_root(margins, root, "margins")
+        if initial is None:
+            unmargined.append(str(root))
+        initial = initial or 0.0
         maintenance = _per_root(maintenance_margins, root, "maintenance_margins")
         specs[str(root)] = tw.FutureSpec(
             multiplier=float(values["multiplier"]), tick_size=float(values["tick_size"] or 0.0),
             initial_margin=float(initial), maintenance_margin=None if maintenance is None else float(maintenance),
             commission=float(_per_root(commission, root, "commission") or 0.0),
             currency=str(values["currency"] or "USD"))
+    if unmargined and warn_unmargined:
+        warnings.warn(f"{len(unmargined)} roots post no margin and can hold any notional: "
+                      f"{unmargined[:10]}; pass margins (0 to confirm none)", stacklevel=2)
     return specs
 
 

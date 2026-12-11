@@ -283,6 +283,33 @@ unchanged. `strategy.run_report["margin"]`, printed on one line when the run bor
 Margin: {"account": "reg_t", "max_debit": 2113.4, "interest": 18.27, "days_in_margin": 41, "financed_orders": 12, "reg_t_refusals": 0, "margin_calls": 0}
 ```
 
+### Cash a strategy books itself: `add_cash`, and the same-book gross
+
+A strategy may book P&L or a cost as cash, `self.broker.add_cash(x)`, without an order
+(an intraday rule settled at the close, a switching cost). `run_report["cash_flows"]`
+counts those flows (number, total, by sign, `pending_at_end`); they reach the NAV on the
+next bar. When no order was submitted and flows exist, `run_report["funding"]["status"]`
+and `run_report["margin"]["status"]` are `"not_checked"`: no check saw the book, whatever
+its leverage. Mark a cost so the gross adds it back:
+
+```python
+self.broker.add_cash(pnl)                    # P&L, as before
+self.broker.add_cash(-fee, kind="cost")      # a cost
+```
+
+Every NAV point carries the costs that have reached it -- commissions, short borrow,
+`kind="cost"` flows -- and the run gives two gross NAVs of the same orders:
+`strategy.nav_gross_samebook_reinvested`, the reference (each day's costs added to that
+day's return, `r_gross = r_net + (C_t - C_{t-1}) / NAV_{t-1}`, compounded), and
+`strategy.nav_gross_samebook` (net NAV + cumulative costs, not reinvested: kept to
+reproduce archived figures; biased once the costs are large against the NAV).
+`run_report["same_book"]` has the totals; `pwb.backtesting.samebook_reinvested(net,
+gross)` converts an archived pair of series.
+
+`run_strategy(..., extend=False)` reads observed prices only (`get_pricing(...,
+extend=False)`): no proxy series before an ETF's listing, in the panel, the cost
+schedule and the futures path. The default, `True`, is unchanged.
+
 ### Price filters: `data.nominal`
 
 `data.close` is the close back-adjusted for every later split and dividend: AAPL on
@@ -521,9 +548,20 @@ The contracts are those the rolled series hold at ranks 1 and 2 (`add_futures(..
 ranks=(1, 2))`), hidden from `self.datas`; other `symbols` trade as usual from the first
 futures session (April 2017). `futures_options` sets `roll` (`"volume"`, `"date"` or a
 rule), `days_before`, `cycle`, `ranks`, `adjust`, `at_expiry` (`"raise"`: a contract
-held past its last trading date stops the run), `margins`, `end`. This path does not run
-the funding re-runs nor the point-in-time guards. The strategy returned carries
-`rollers`, `futures_fees`, `roll_fees`, `forced_closes` and `run_report["futures"]`.
+held past its last trading date stops the run), `margins`, `margin_rate`,
+`maintenance_ratio`, `end`. This path does not run the funding re-runs nor the
+point-in-time guards. The strategy returned carries `rollers`, `futures_fees`,
+`roll_fees`, `forced_closes` and `run_report["futures"]`.
+
+Every contract posts a margin from cash (since 0.2.11): an initial margin of 10 % of its
+notional at its first settlement (`margin_rate`; 40 % for the bitcoin, ether and VIX
+roots), a maintenance margin of 90 % of that
+(`maintenance_ratio`). An opening order the cash cannot margin is refused; an equity
+under the book's maintenance margin is a margin call that cuts the positions pro rata.
+`margins` (per contract, or `{root: number}`) replaces the rate for the roots it names,
+`margins=0` posts none (the behaviour up to 0.2.10: any notional, nothing refused).
+`run_report` carries `funding`, `margin` (`account: "futures"`, `max_initial_margin_to_nav`,
+`max_gross_notional_to_nav`, `refusals`, `margin_calls`) and `borrow` (`total: 0`).
 
 A root named `{"root": "CL", "ranks": (1, 2)}` is held in each rank at once: feed `"CL"`
 for the first month, `"CL_2"` for the second (the same roll rule at rank 2,
