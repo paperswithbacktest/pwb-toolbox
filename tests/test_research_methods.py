@@ -32,6 +32,17 @@ class ResearchMethodsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             triple_barrier(close, events)
 
+    def test_exact_decimal_return_touches_barrier_before_expiry(self):
+        dates = pd.date_range("2020-01-01", periods=3)
+        close = pd.Series([100., 80., 100.], index=dates)
+        events = pd.DataFrame({"end": [dates[2]], "target": [.2]}, index=dates[:1])
+        for side in (1, -1):
+            with self.subTest(side=side):
+                result = triple_barrier(close, events.assign(side=side)).iloc[0]
+                self.assertEqual(result.exit, dates[1])
+                self.assertEqual(result.label, -side)
+                self.assertEqual(result.signed_return, -.2 * side)
+
     def test_meta_labels_costs(self):
         np.testing.assert_array_equal(meta_labels([.01, -.01, .02], [.01, 0, .01]),
                                       [0, 0, 1])

@@ -3,20 +3,29 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
-## 0.2.8 (unreleased): the showcase as filtered rows for a free key; a Reg T margin account
+## 0.2.9 (unreleased): reproducible quantitative research
 
-Requires Tradewind 0.0.9 (`set_margin`). Includes the two engine/data changes from #131 and #132, plus additive research modules;
-0.2.7 was never published, its change ships here.
+- Sharpe diagnostics (PSR and DSR), purged validation and CPCV, and CSCV/PBO
+  (#134–#136).
+- Triple-barrier and meta-labels, fractional differentiation, event uniqueness,
+  sequential bootstrap, and long-only HRP (#137).
+- Offline Tradewind integration with synthetic bars and next-open execution (#138).
+- Standard activity bars, CUSUM events, return attribution and probability bet
+  sizing (#139). Purged feature importance, microstructure and entropy (#140).
+- Chow and BSADF structural-break diagnostics and uniqueness-based decay (#141).
+- Triple-barrier labels preserve inclusive touches for returns such as -20% on
+  a move from 100 to 80. The matching price ends the event before expiry.
+- Research guides are available in the Sphinx navigation (#142). See the
+  [offline research workflow](docs/research-workflow.md).
 
-### Financial ML research diagnostics (#134–#137)
+### World model (#133)
 
-Add independent, Apache-2.0 numerical research modules: PSR/DSR, purged
-validation and CPCV, CSCV/PBO, triple-barrier and meta-labels, fractional
-differentiation, event uniqueness and sequential bootstrap, and long-only HRP.
-No new dependencies or change to the strategy execution defaults. See
-[research workflow](docs/research-workflow.md) for the offline Tradewind smoke
-test and links to the API documentation. The methods have explicit statistical
-assumptions and do not establish prospective profitability.
+Uses the C127 technology kernel and resolves ties at rank 50 by entity ID.
+
+## 0.2.8: the showcase as filtered rows for a free key; a Reg T margin account
+
+Requires Tradewind 0.0.9 (`set_margin`). Includes the engine and data changes
+from #131 and #132. Version 0.2.7 was never published.
 
 ### A free account's key loads the showcase as filtered rows (#131)
 
