@@ -90,3 +90,24 @@ def return_attribution_weights(indicator, log_returns):
     if not np.isfinite(total) or total <= 0:
         raise ValueError("zero or invalid total return attribution")
     return weights / total * len(weights)
+
+
+def time_decay_factors(uniqueness, *, decay=1.):
+    """Linear decay along cumulative event uniqueness, oldest first.
+
+    At cumulative zero (before the first event), nonnegative decay is
+    the extrapolated initial factor; at the final event it is 1.
+    A negative decay in (-1, 0) removes the initial -decay fraction of
+    cumulative uniqueness. Return factors, not normalized sample weights.
+    Input must contain positive finite training-only uniqueness values.
+    """
+    u = np.asarray(uniqueness, dtype=float)
+    if (u.ndim != 1 or not len(u) or not np.isfinite(u).all()
+            or np.any((u <= 0) | (u > 1)) or not np.isfinite(decay)
+            or not -1 < decay <= 1):
+        raise ValueError("need uniqueness in (0,1] and decay in (-1,1]")
+    cumulative = np.cumsum(u / np.max(u))
+    x = cumulative / cumulative[-1]
+    if decay >= 0:
+        return decay + (1 - decay) * x
+    return np.maximum(0., (x + decay) / (1 + decay))
