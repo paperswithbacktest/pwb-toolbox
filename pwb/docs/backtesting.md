@@ -328,9 +328,14 @@ ETFs only (the names of `Stocks-Daily-Price` and `ETFs-Daily-Price`), from Janua
 bars before the first cut are dropped. `volume` is the volume traded up to the cut, in the
 units of the daily `volume` (shares adjusted for every later split).
 
-- **Daily data the strategy loads itself is not cut.** Read `d.high[0]`, `d.low[0]`,
-  `d.close[0]`; the `execution` check says "strategy-loaded daily data are not cut", and
-  warns when the strategy's classes call `load_dataset` or `get_pricing`.
+- **Daily data the strategy loads itself is not cut: the backtest can look ahead.** Only
+  the engine's feeds are cut. A series the strategy loads itself (`load_dataset`,
+  `get_pricing` called by the strategy, e.g. the day's VIX or SPX close) still holds the
+  full-day close, so a 15:50 decision can read that day's close. Shift such a series by one
+  day or cut it yourself; read prices of traded names from `d.high[0]`, `d.low[0]`,
+  `d.close[0]`. The `execution` check says "strategy-loaded daily data are not cut", and
+  warns only when the call is in the source of the strategy's classes: a loader elsewhere
+  in the module whose result is passed in through `strategy_kwargs` still passes.
 - **No cut, no fill.** A last trade older than `decision_max_staleness` minutes (default
   30), a day without minute bars, or a rejected adjustment factor leaves the day without a
   cut: the feed repeats the previous cut and every order sent on that bar is refused.

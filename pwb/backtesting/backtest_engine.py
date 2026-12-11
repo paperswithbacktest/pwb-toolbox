@@ -2260,10 +2260,17 @@ def run_strategy(
     factor is rejected has no cut: the feed repeats the previous cut and every
     order sent on that bar is refused, never filled at a stale price. Early
     closes (no trade at or after 13:00) move the cut as far before 13:00 as it
-    is before 16:00. ``run_report["decision_time"]`` counts all of it. Daily
-    data the strategy loads itself is not cut: the ``execution`` check warns
-    when the strategy's code loads prices. ``None`` (default): the daily bar
-    and the next open, as before.
+    is before 16:00. ``run_report["decision_time"]`` counts all of it.
+    ``None`` (default): the daily bar and the next open, as before.
+
+    Warning: only the engine's feeds are cut at ``decision_time``. Daily data
+    the strategy loads itself (``load_dataset``, ``get_pricing`` called by the
+    strategy, e.g. the day's VIX or SPX close) still holds the full-day close,
+    so a 15:50 decision can read that day's close: shift it by one day or cut it
+    yourself, otherwise the backtest looks ahead. The ``execution`` check warns
+    only when the call is in the source of the strategy's own classes; a
+    loader elsewhere in the module whose result reaches the strategy through
+    ``strategy_kwargs`` is not detected.
     """
     _check_engine(engine)
     if decision_time is not None:

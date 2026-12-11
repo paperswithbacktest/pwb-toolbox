@@ -17,6 +17,9 @@ with 0.1.56.
   a move from 100 to 80. The matching price ends the event before expiry.
 - Research guides are available in the Sphinx navigation (#142). See the
   [offline research workflow](docs/research-workflow.md).
+- `decision_time` documentation: daily data a strategy loads itself (`load_dataset`,
+  `get_pricing`) is not cut and can look ahead; the `execution` check sees the call only
+  in the strategy's classes. No change of behaviour.
 
 ### World model (#133)
 
