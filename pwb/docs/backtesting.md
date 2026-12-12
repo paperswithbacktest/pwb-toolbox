@@ -554,7 +554,7 @@ point-in-time guards. The strategy returned carries `rollers`, `futures_fees`,
 `roll_fees`, `forced_closes` and `run_report["futures"]`.
 
 Every contract posts a margin from cash (since 0.2.11): an initial margin of 10 % of its
-notional at its first settlement (`margin_rate`; 40 % for the bitcoin, ether and VIX
+notional on the day it enters the ranks the run trades (`margin_rate`; 40 % for the bitcoin, ether and VIX
 roots), a maintenance margin of 90 % of that
 (`maintenance_ratio`). An opening order the cash cannot margin is refused; an equity
 under the book's maintenance margin is a margin call that cuts the positions pro rata.

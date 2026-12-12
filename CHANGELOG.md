@@ -11,7 +11,8 @@ one argument. 0.2.10 is the `decision_time` release (#148).
 - **Futures post a margin by default.** Up to 0.2.10 a root `futures_options["margins"]`
   did not name posted none: no order could be refused, no margin call could happen, and
   a card asking for 20x its equity in gold held 16.9x its NAV. Each contract's initial
-  margin is now 10 % of its notional at its first settlement in the loaded window
+  margin is now 10 % of its notional on the day it enters the ranks the run trades (its
+  first settlement in the loaded window when the run names no ranks)
   (`margin_rate`, `pwb.backtesting.futures_run.DEFAULT_MARGIN_RATE`; 40 % for the
   bitcoin, ether and VIX roots, `DEFAULT_MARGIN_RATES`; read before the contract can
   trade; posted from cash only), its maintenance margin 90 % of that (`maintenance_ratio`).

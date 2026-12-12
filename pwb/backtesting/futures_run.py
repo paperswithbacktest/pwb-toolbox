@@ -38,9 +38,11 @@ cannot margin is refused (status ``Margin``), and an equity below the maintenanc
 of the book is a margin call that cuts the positions pro rata (``on_margin_call``). The
 dataset carries no exchange margins, so by default each contract's initial margin is
 ``margin_rate`` (``DEFAULT_MARGIN_RATE``, 10 %; 40 % for the bitcoin, ether and VIX
-roots, ``DEFAULT_MARGIN_RATES``) of its notional at its first settlement in the loaded
-window -- ``price x multiplier``, read before the contract can be traded,
-so it looks at nothing ahead -- and its maintenance margin ``maintenance_ratio``
+roots, ``DEFAULT_MARGIN_RATES``) of its notional on the day it enters the ranks the run
+trades (its first settlement in the loaded window when no ranks are named) --
+``price x multiplier``, read before the contract can be traded, so it looks at nothing
+ahead; a contract is listed a year or more before it is the nearby, and its first
+settlement can be 3x the price it trades at -- and its maintenance margin ``maintenance_ratio``
 (``DEFAULT_MAINTENANCE_RATIO``, 90 %) of that. 10 % sits in the upper half of the CME's
 initial margins for outright speculative positions (equity index minis 5-7 %, gold and
 crude 7-12 %, Treasury futures 2-5 %, grains and softs 5-10 %): it caps a book near 10x
@@ -78,7 +80,7 @@ import pandas as pd
 from . import cash_flows as _cash_flows
 from .commission import FALLBACK_HALF_SPREAD, _front_month_vintages
 
-#: Initial margin of a contract, as a share of its notional at its first settlement.
+#: Initial margin of a contract, as a share of its notional the day it enters the traded ranks.
 DEFAULT_MARGIN_RATE = 0.10
 #: Roots whose exchange margin is far above 10 % of the notional (CME, 2024-2026: the
 #: bitcoin and ether futures ask 35-50 %, the VIX futures 40-50 % of a contract worth about
@@ -450,9 +452,12 @@ def _futures_daily(roots, start, options, held=None):
     held = held or {}
     if options["ranks"] is not None or held:
         keep = set()
+        entries = {}
         plain = [r for r in roots if r not in held]
         if plain and options["ranks"] is not None:
-            keep |= fds.contract_symbols(plain, options["ranks"], **window)
+            found = fds.contract_entries(plain, options["ranks"], **window)
+            keep |= set(found)
+            entries.update(found)
         elif plain:
             keep |= set(daily.loc[daily["root"].isin(plain), "symbol"].astype(str))
         for root, ranks in held.items():
@@ -463,8 +468,12 @@ def _futures_daily(roots, start, options, held=None):
                 keep |= set(daily.loc[daily["root"] == root, "symbol"].astype(str))
                 continue
             load = set(options["ranks"] or ()) | set(range(1, max(ranks) + 2))
-            keep |= fds.contract_symbols([root], sorted(load), **window)
+            found = fds.contract_entries([root], sorted(load), **window)
+            keep |= set(found)
+            entries.update(found)
         daily = daily[daily["symbol"].isin(keep)]
+        # the day each contract first enters the ranks the run trades: its margin is priced then
+        daily.attrs["pwb_entry_dates"] = entries
     missing = sorted(set(roots) - set(daily["root"].unique()))
     if missing:
         dataset = options["dataset"] or fds.FUTURES_DAILY_DATASET
@@ -531,7 +540,8 @@ def _add_futures_legs(engine, roots, daily, table, sessions, options, held=None)
         if explicit[root] is None:
             rate = _root_rate(rates, root)
             margin_rules[root] = _margin_by_rate(chains[root], table, specs[root].multiplier,
-                                                 float(rate), float(options["maintenance_ratio"]))
+                                                 float(rate), float(options["maintenance_ratio"]),
+                                                 daily.attrs.get("pwb_entry_dates"))
         else:
             margin_rules[root] = {"rule": "fixed" if explicit[root] else "none",
                                   "initial": float(explicit[root] or 0.0)}
@@ -582,17 +592,28 @@ def _root_rate(rates, root) -> float:
     return float(rates)
 
 
-def _margin_by_rate(chain, table, multiplier: float, rate: float, maintenance_ratio: float) -> dict:
-    """Give each contract of ``chain`` an initial margin of ``rate`` x its notional at its
-    first settlement in ``table`` (``price x multiplier``), and a maintenance margin of
-    ``maintenance_ratio`` x that. The first settlement precedes any trade in the contract,
-    so the margin reads nothing ahead. Tradewind fixes a contract's margins at its
+def _margin_by_rate(chain, table, multiplier: float, rate: float, maintenance_ratio: float,
+                    entries=None) -> dict:
+    """Give each contract of ``chain`` an initial margin of ``rate`` x its notional
+    (``price x multiplier``) at the settlement of the day it enters the ranks the run
+    trades (``entries``: ``{symbol: date}``, from the ``continuous`` table), or at its
+    first settlement in ``table`` when the run has no such date (every listed contract of
+    a root), and a maintenance margin of ``maintenance_ratio`` x that. A contract is
+    listed a year or more before it is the nearby: its first settlement can be 3x the price
+    it trades at, and a margin fixed there refuses orders no exchange would. The entry
+    precedes any trade in the contract, so the margin reads nothing ahead. Tradewind fixes a contract's margins at its
     creation (``FutureContract``, frozen); they are set here, before the run."""
     if not 0 <= rate or not 0 < maintenance_ratio <= 1:
         raise ValueError(f"margin_rate {rate!r} >= 0 and maintenance_ratio {maintenance_ratio!r} in (0, 1]")
     rows = table[table["symbol"].isin([c.symbol for c in chain.contracts])]
-    rows = rows.sort_values("date")
-    first = rows.dropna(subset=["close"]).groupby("symbol", sort=False)["close"].first()
+    rows = rows.sort_values("date").dropna(subset=["close"])
+    if entries:
+        day = pd.to_datetime(rows["symbol"].map(lambda sym: entries.get(sym)))
+        # from the entry day on; a contract with no entry date (or priced only before it) keeps
+        # its first settlement
+        late = rows[day.notna() & (rows["date"] >= day)]
+        rows = pd.concat([late, rows[~rows["symbol"].isin(late["symbol"])]]).sort_values("date", kind="stable")
+    first = rows.groupby("symbol", sort=False)["close"].first()
     unpriced, low, high = [], math.inf, 0.0
     for contract in chain.contracts:
         price = first.get(contract.symbol)

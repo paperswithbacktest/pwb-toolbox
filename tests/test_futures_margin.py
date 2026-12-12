@@ -184,3 +184,28 @@ def test_a_partial_rate_mapping_keeps_the_other_defaults():
     assert futures_run._root_rate({"GC": 0.05}, "BTC") == 0.40
     assert futures_run._root_rate({"GC": 0.05}, "CL") == 0.10
     assert futures_run._root_rate(0.2, "BTC") == 0.2
+
+
+def test_a_contract_is_margined_at_the_day_it_enters_the_traded_ranks():
+    import types
+
+    import pandas as pd
+
+    from pwb.backtesting import futures_run
+
+    table = pd.DataFrame({
+        "symbol": ["XA"] * 3 + ["XB"] * 3,
+        "date": list(pd.to_datetime(["2020-01-02", "2020-06-01", "2020-12-01"])) * 2,
+        "close": [300.0, 100.0, 100.0, 90.0, 95.0, 100.0],
+    })
+    contracts = [types.SimpleNamespace(symbol="XA"), types.SimpleNamespace(symbol="XB")]
+    chain = types.SimpleNamespace(contracts=contracts)
+    # no entry dates: the first settlement (a contract listed long before it trades)
+    futures_run._margin_by_rate(chain, table, 10.0, 0.1, 0.9)
+    assert contracts[0].initial_margin == pytest.approx(0.1 * 300.0 * 10.0)
+    # with the day the contract enters the traded ranks: the price of that day
+    futures_run._margin_by_rate(chain, table, 10.0, 0.1, 0.9, {"XA": pd.Timestamp("2020-06-01")})
+    assert contracts[0].initial_margin == pytest.approx(0.1 * 100.0 * 10.0)
+    assert contracts[0].maintenance_margin == pytest.approx(0.9 * 0.1 * 100.0 * 10.0)
+    # XB has no entry date: its first settlement
+    assert contracts[1].initial_margin == pytest.approx(0.1 * 90.0 * 10.0)

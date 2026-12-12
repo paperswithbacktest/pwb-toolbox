@@ -335,15 +335,25 @@ def engine_table(daily: pd.DataFrame) -> pd.DataFrame:
 MAX_CONTINUOUS_RANK = 6
 
 
+def contract_entries(roots: Roots, ranks: Iterable[int] = (1, 2), start=None, end=None,
+                     use_hf: bool = False, *, dataset: str = FUTURES_DAILY_DATASET) -> dict:
+    """``{symbol: first date}`` of the contracts the rolled series of ``roots`` hold at
+    ``ranks`` (the ``continuous`` table, rolled on volume) over the window: the date each
+    one first enters those ranks, so the first session a strategy rolling the first
+    nearby can trade it."""
+    ranks = [int(r) for r in ranks]
+    source = {"dataset": dataset} if dataset != FUTURES_DAILY_DATASET else {}
+    cont = load_futures(roots, kind="continuous", rank=ranks, start=start, end=end, use_hf=use_hf, **source)
+    first = cont.groupby(cont["symbol"].astype(str))["date"].min()
+    return {sym: pd.Timestamp(day) for sym, day in first.items()}
+
+
 def contract_symbols(roots: Roots, ranks: Iterable[int] = (1, 2), start=None, end=None,
                      use_hf: bool = False, *, dataset: str = FUTURES_DAILY_DATASET) -> set:
     """The contracts the rolled series of ``roots`` hold at ``ranks`` (the ``continuous``
     table, rolled on volume) over the window: the contracts a strategy rolling the first
     nearby can hold, without the far months it never trades."""
-    ranks = [int(r) for r in ranks]
-    source = {"dataset": dataset} if dataset != FUTURES_DAILY_DATASET else {}
-    cont = load_futures(roots, kind="continuous", rank=ranks, start=start, end=end, use_hf=use_hf, **source)
-    return set(cont["symbol"].astype(str))
+    return set(contract_entries(roots, ranks, start=start, end=end, use_hf=use_hf, dataset=dataset))
 
 
 def add_futures(engine, roots: Roots, start=None, end=None, margins=None, maintenance_margins=None,
