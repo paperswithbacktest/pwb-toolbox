@@ -121,12 +121,32 @@ def strategy_read(frame) -> bool:
     return False
 
 
+def _caller_file(frame) -> str:
+    """The file of the first frame outside ``pwb``, walking out from ``frame``."""
+    while frame is not None:
+        try:
+            path = os.path.abspath(frame.f_code.co_filename)
+        except (TypeError, ValueError):
+            path = ""
+        if not _inside(path, _PWB_DIR):
+            return frame.f_code.co_filename
+        frame = frame.f_back
+    return ""
+
+
 def _record(entry: dict) -> None:
     _JOURNAL.append(entry)
     if len(_JOURNAL) > JOURNAL_LIMIT:
         drop = len(_JOURNAL) - JOURNAL_LIMIT
         del _JOURNAL[:drop]
         _JOURNAL_DROPPED[0] += drop
+
+
+def clear_journal() -> None:
+    """Forget every read journaled so far (a notebook that read data of its own before a run)."""
+    _JOURNAL.clear()
+    _JOURNAL_DROPPED[0] = 0
+    _RUN_MARK[0] = 0
 
 
 def journal_mark() -> int:
@@ -140,16 +160,47 @@ def journal_since(mark: int) -> list:
     return [dict(e) for e in _JOURNAL[start:]]
 
 
+#: Engine loops running (``engine_loop``): a read made inside one is that run's own.
+_IN_RUN = [0]
+
+
+@contextmanager
+def engine_loop():
+    """Mark the reads made inside the block as a run's own (``run_strategy`` wraps ``cerebro.run``)."""
+    _IN_RUN[0] += 1
+    try:
+        yield
+    finally:
+        _IN_RUN[0] -= 1
+
+
 _RUN_MARK = [0]
 
 
 def run_mark() -> int:
-    """Where the reads made since the last engine loop of a run start."""
+    """Where the reads made since the last ``run_strategy`` call start."""
     return _RUN_MARK[0]
 
 
 def set_run_mark(mark: int) -> None:
     _RUN_MARK[0] = mark
+
+
+def reads_before_the_loop(files=()) -> list:
+    """The strategy's reads made outside any engine loop that reach the run being started.
+
+    Those since the last ``run_strategy`` call, and the older ones made by a
+    file of the run (``files``: the script that calls ``run_strategy``, the
+    files of the strategy's classes): a series a script loads at import and
+    keeps -- a module constant, a ``strategy_kwargs`` value -- reaches every
+    run of the script, not only the first. The reads a previous run made
+    inside its own loop belong to that run.
+    """
+    everything = journal_since(0)
+    recent = len(everything) - max(journal_mark() - max(run_mark(), _JOURNAL_DROPPED[0]), 0)
+    files = set(files)
+    return [e for i, e in enumerate(everything)
+            if not e.get("in_run") and (i >= recent or e.get("file") in files)]
 
 
 def summarize(entries) -> dict:
@@ -186,9 +237,12 @@ def _dataset_name(function, args, kwargs) -> str:
 def _midnights(stamps) -> bool:
     """Whether every stamp is a midnight: a ``datetime`` column that holds dates."""
     try:
-        parsed = pd.to_datetime(stamps, errors="coerce").dropna()
-        if parsed.empty:
+        # the head first: a frame of bars or news has a time of day in its first
+        # rows, and a month of minute bars is not normalised for nothing
+        head = pd.to_datetime(stamps.head(2000), errors="coerce").dropna()
+        if head.empty or not (head == head.dt.normalize()).all():
             return False
+        parsed = pd.to_datetime(stamps, errors="coerce").dropna()
         return bool((parsed == parsed.dt.normalize()).all())
     except Exception:  # noqa: BLE001 - an unreadable column is not a date
         return False
@@ -324,6 +378,8 @@ def lag_strategy_reads(function_name: str):
                     "kind": kind,
                     "lag": how,
                     "decision_time": lag,
+                    "in_run": _IN_RUN[0] > 0,
+                    "file": _caller_file(caller),
                 })
             except Exception:  # noqa: BLE001 - the journal never stops a read
                 pass

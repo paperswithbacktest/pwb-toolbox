@@ -2342,13 +2342,12 @@ def run_strategy(
     # ``exec`` -- are still on the stack. Nothing here may stop the run.
     checking = _checks.enabled()
     check_context = {}
-    # The daily data the strategy's code has loaded since the last run's
-    # engine loop (a module-level series, one computed before this call): it
-    # was read without the decision_time lag, which the ``execution`` check
+    # The daily data the strategy's code has loaded outside any engine loop
+    # (a module-level series, one computed before this call; for every run of
+    # the script that made the read, see ``reads_before_the_loop``): it was
+    # read without the decision_time lag, which the ``execution`` check
     # reports. ``reads_mark``: where this run's own reads start.
-    reads_before = _session_lag.journal_since(_session_lag.run_mark())
     reads_mark = _session_lag.journal_mark()
-    _session_lag.set_run_mark(reads_mark)
     check_seconds = 0.0
     if checking:
         started = time.perf_counter()
@@ -2359,6 +2358,10 @@ def run_strategy(
         except Exception as exc:  # noqa: BLE001
             check_context["sources_error"] = f"{type(exc).__name__}: {exc}"
         check_seconds += time.perf_counter() - started
+    reads_before = _session_lag.reads_before_the_loop(
+        {origin for origin, _ in check_context.get("sources") or ()}
+    )
+    _session_lag.set_run_mark(reads_mark)
     # The default observers (Broker, BuySell, Trades) exist for plotting and
     # cost about a tenth of the engine loop; nothing in the harness or in the
     # published strategies reads them, and the dozen strategies that build
@@ -2666,13 +2669,12 @@ def run_strategy(
         _release_free_memory()
         # Under decision_time the daily data the strategy loads itself during
         # the run comes one session earlier (``pwb.datasets.session_lag``).
-        with pwb_ds.lagged_daily_data(decision_time):
+        with pwb_ds.lagged_daily_data(decision_time), _session_lag.engine_loop():
             strategy = cerebro.run()[0]
         strategy_reads = (
             _session_lag.summarize(reads_before + _session_lag.journal_since(reads_mark))
             if decision_time is not None else None
         )
-        _session_lag.set_run_mark(_session_lag.journal_mark())
         strategy._pwb_strategy_reads = strategy_reads
         strategy.margin_account = account
         report_margin = getattr(cerebro.broker, "margin_report", None)

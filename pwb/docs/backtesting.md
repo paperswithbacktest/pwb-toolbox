@@ -337,9 +337,12 @@ units of the daily `volume` (shares adjusted for every later split).
   (quarterly figures, events) moves to the next business day; a `datetime` column of
   midnights counts as dates (the daily files stamped `datetime`); frames with a time of
   day (intraday bars, news) are left as they are and reported. The harness's own reads
-  are not lagged. Daily data the script read before the engine loop (at import, or before `run_strategy` and passed in `strategy_kwargs`)
-  never saw the lag: the `execution` check fails such a run, and a runner can execute the
-  whole script inside `pwb.datasets.lagged_daily_data()` to lag those reads too. A
+  are not lagged. Daily data the script read before the engine loop (at import, or before
+  `run_strategy` and passed in `strategy_kwargs`) never saw the lag: the `execution` check
+  fails that run and every later `decision_time` run of the same script (the reads of the
+  script that calls `run_strategy` and of the files of its strategy classes), and a runner
+  can execute the whole script inside `pwb.datasets.lagged_daily_data()` to lag those
+  reads too. A
   strategy whose code (the whole script, not only its classes) calls `load_dataset` or
   `get_pricing` warns; `run_report["decision_time"]["strategy_reads"]` counts the reads.
   Read the traded names from `d.high[0]`, `d.low[0]`, `d.close[0]`.

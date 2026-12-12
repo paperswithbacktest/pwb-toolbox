@@ -512,6 +512,34 @@ def _run_peek(at, lag=True, strategy_kwargs=None, before=None):
 class StrategyLoadedDailyDataTest(unittest.TestCase):
     """The pilot of 11 Dec. 2026: a strategy reading the day's VIX or SPX close beat its 16:00 control."""
 
+    def setUp(self):
+        session_lag.clear_journal()  # the reads of the tests before are not this test's
+
+    def tearDown(self):
+        session_lag.clear_journal()  # nor this test's reads the next test's
+
+    def test_a_series_loaded_once_still_fails_the_check_of_every_later_run(self):
+        kept = {}
+
+        def before():
+            kept.setdefault("series", _index_closes())
+            return kept["series"]
+
+        statuses = [_run_peek(at, before=before)[1]["status"] for at in ("15:50", "15:50", "16:00")]
+        self.assertEqual(statuses, ["fail", "fail", "fail"])
+        session_lag.clear_journal()
+        self.assertEqual(_run_peek("15:50")[1]["status"], "warn")  # a run that loads its data itself
+
+    def test_a_read_of_another_file_counts_against_the_next_run_only(self):
+        # a read made by some other code (a notebook cell, a helper) before a run is reported once
+        loader = session_lag.lag_strategy_reads("load_dataset")(
+            lambda *a, **k: pd.DataFrame({"symbol": "IDX", "date": [pd.Timestamp("2015-01-05").date()],
+                                          "close": [1.0]}))
+        exec(compile("loader('Indices-Daily-Price')", "/elsewhere/cell_3.py", "exec"), {"loader": loader})
+        first = _run_peek("15:50")[1]["status"]
+        second = _run_peek("15:50")[1]["status"]
+        self.assertEqual((first, second), ("fail", "warn"))
+
     def test_without_the_lag_the_toy_reads_the_close_and_wins(self):
         at_1550, execution, _ = _run_peek("15:50", lag=False)
         at_1600, _, _ = _run_peek("16:00", lag=False)
