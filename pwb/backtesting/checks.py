@@ -19,7 +19,10 @@ Four checks, each a rule with its thresholds declared below:
 * ``execution`` -- from the run's own order journal: an order filled on the
   bar whose data produced it (cheat-on-close, cheat-on-open) fails, unless the
   run cut its bars at a ``decision_time``: the bar then holds nothing later
-  than the price it fills at, and such fills pass. An
+  than the price it fills at, and such fills pass. Daily data the strategy's
+  code loads itself is lagged one session during the run
+  (``pwb.datasets.session_lag``): it warns; daily data it read before the
+  engine loop, which the lag never saw, fails. An
   ``order_target_*`` sent on a name that already had an open order on the
   same bar (``run_report["same_bar_orders"]``) turns a ``pass`` into a
   ``warn``: it was sized on the position before the first order fills, and
@@ -499,12 +502,32 @@ def _check_execution_timing(journal: dict, flags: dict) -> dict:
         # on the signal bar is the intended one, not a look at the future.
         summary = (f"signal and fill at the {cut} cut of the bar (decision_time); "
                    f"{same} of {fills} fills on their signal bar; "
-                   "strategy-loaded daily data are not cut")
-        if flags.get("loads_daily_data"):
-            # load_dataset/get_pricing in the strategy: full-day prices the cut
-            # does not reach, read on the bar the order fills on.
+                   "strategy-loaded daily data are lagged one session")
+        reads = flags.get("strategy_reads") or {}
+        detail["strategyReads"] = reads or None
+        if reads.get("not_lagged"):
+            # Daily data the strategy's code read before the engine loop (at
+            # import, or before run_strategy and passed in): full-day closes
+            # the cut does not reach and the lag never saw.
+            listed = ", ".join(reads.get("not_lagged_datasets") or [])
+            return _item("execution", "fail",
+                         summary + f"; but {reads['not_lagged']} daily read(s) by the strategy "
+                         f"before the run are not ({listed}): load them inside the strategy, "
+                         "or run the script inside pwb.datasets.lagged_daily_data()", detail)
+        notes = []
+        if reads.get("lagged"):
+            notes.append(f"{reads['lagged']} daily read(s) by the strategy lagged "
+                         f"({', '.join(reads.get('lagged_datasets') or [])})")
+        if reads.get("intraday"):
+            notes.append(f"intraday data read by the strategy is not cut "
+                         f"({', '.join(reads.get('intraday_datasets') or [])})")
+        if flags.get("loads_daily_data") or notes:
+            # load_dataset/get_pricing in the strategy's code: lagged when read
+            # during the run, but what it computes from them is not checked.
+            if not notes:
+                notes.append("its code calls load_dataset/get_pricing")
             return _item("execution", "warn",
-                         summary + " and this strategy loads prices itself", detail)
+                         summary + "; this strategy loads data itself: " + "; ".join(notes), detail)
         return _item("execution", "pass", summary, detail)
     if same > EXECUTION_SAME_BAR_TOLERANCE:
         why = []

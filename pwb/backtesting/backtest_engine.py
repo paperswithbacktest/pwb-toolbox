@@ -2,6 +2,7 @@ import bisect
 import copy
 import json
 import os
+import re
 import itertools
 import sys
 import time
@@ -11,6 +12,7 @@ import numpy as np
 import pwb.backtesting as pwb_bt
 import pwb.datasets as pwb_ds
 
+from ..datasets import session_lag as _session_lag
 from ..engine import check as _check_engine
 from ..engine import load as _load_engine
 
@@ -1167,12 +1169,39 @@ def _strategy_class_sources(strategy_cls) -> list:
     return out
 
 
+_LOADER_CALL = re.compile(r"\b(?:load_dataset|get_pricing)\s*\(")
+
+
 def _loads_daily_data(sources) -> bool:
-    """Whether the strategy's code loads prices itself, which ``decision_time`` does not cut."""
+    """Whether the strategy's code calls ``load_dataset`` or ``get_pricing`` itself.
+
+    ``sources`` is every piece of the strategy's code the harness could read:
+    the whole script that called ``run_strategy`` (module level, functions
+    and classes, ``lookahead.strategy_source``) and the files of its classes,
+    so that a loader outside the strategy's class -- a module-level series,
+    a function whose result reaches the strategy through ``strategy_kwargs``
+    -- is seen too.
+    """
     for _, code in sources or ():
-        if any(call in str(code) for call in ("load_dataset(", "get_pricing(")):
+        if _LOADER_CALL.search(_code_only(str(code))):
             return True
     return False
+
+
+def _code_only(source: str) -> str:
+    """``source`` without its comments and string literals (docstrings that name a loader)."""
+    import io
+    import tokenize
+
+    try:
+        tokens = [
+            tok.string for tok in tokenize.generate_tokens(io.StringIO(source).readline)
+            if tok.type not in (tokenize.COMMENT, tokenize.STRING)
+            and not tok.type == getattr(tokenize, "FSTRING_MIDDLE", -1)
+        ]
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return source
+    return " ".join(tokens)
 
 
 def _cheat_on_close(broker) -> bool:
@@ -2283,17 +2312,15 @@ def run_strategy(
     factor is rejected has no cut: the feed repeats the previous cut and every
     order sent on that bar is refused, never filled at a stale price. Early
     closes (no trade at or after 13:00) move the cut as far before 13:00 as it
-    is before 16:00. ``run_report["decision_time"]`` counts all of it.
-    ``None`` (default): the daily bar and the next open, as before.
-
-    Warning: only the engine's feeds are cut at ``decision_time``. Daily data
-    the strategy loads itself (``load_dataset``, ``get_pricing`` called by the
-    strategy, e.g. the day's VIX or SPX close) still holds the full-day close,
-    so a 15:50 decision can read that day's close: shift it by one day or cut it
-    yourself, otherwise the backtest looks ahead. The ``execution`` check warns
-    only when the call is in the source of the strategy's own classes; a
-    loader elsewhere in the module whose result reaches the strategy through
-    ``strategy_kwargs`` is not detected.
+    is before 16:00. ``run_report["decision_time"]`` counts all of it. Daily
+    data the strategy loads itself (``load_dataset``, ``get_pricing``) is not
+    cut: during the run it is handed to the strategy one session earlier
+    (``pwb.datasets.session_lag``; ``run_report["decision_time"]
+    ["strategy_reads"]`` counts the reads), the ``execution`` check warns when
+    the strategy's code loads data and fails when the script read daily data
+    before the run, where the lag does not reach (run the script inside
+    ``pwb.datasets.lagged_daily_data()``). ``None`` (default): the daily bar
+    and the next open, as before.
     """
     _check_engine(engine)
     if decision_time is not None:
@@ -2338,6 +2365,12 @@ def run_strategy(
     # ``exec`` -- are still on the stack. Nothing here may stop the run.
     checking = _checks.enabled()
     check_context = {}
+    # The daily data the strategy's code has loaded outside any engine loop
+    # (a module-level series, one computed before this call; for every run of
+    # the script that made the read, see ``reads_before_the_loop``): it was
+    # read without the decision_time lag, which the ``execution`` check
+    # reports. ``reads_mark``: where this run's own reads start.
+    reads_mark = _session_lag.journal_mark()
     check_seconds = 0.0
     if checking:
         started = time.perf_counter()
@@ -2348,6 +2381,10 @@ def run_strategy(
         except Exception as exc:  # noqa: BLE001
             check_context["sources_error"] = f"{type(exc).__name__}: {exc}"
         check_seconds += time.perf_counter() - started
+    reads_before = _session_lag.reads_before_the_loop(
+        {origin for origin, _ in check_context.get("sources") or ()}
+    )
+    _session_lag.set_run_mark(reads_mark)
     # The default observers (Broker, BuySell, Trades) exist for plotting and
     # cost about a tenth of the engine loop; nothing in the harness or in the
     # published strategies reads them, and the dozen strategies that build
@@ -2411,6 +2448,12 @@ def run_strategy(
             f"{decision_info['no_minute_bar']} without a minute bar, "
             f"{decision_info['factor_rejected']} with a rejected factor; orders there are refused)"
         )
+        if decision_info.get("names_without_cut"):
+            names = decision_info["names_without_cut"]
+            print(
+                f"Decision time: {len(names)} name(s) without a single cut left the panel "
+                f"(no minute bar): {', '.join(names[:10])}{'...' if len(names) > 10 else ''}"
+            )
     # Which years each symbol actually has a bar in, read before the fill
     # below erases the holes. The cost schedule charges the floor in a year
     # without a bar instead of bridging a vintage across it, and ``FillAudit``
@@ -2650,7 +2693,15 @@ def run_strategy(
             _value_held_positions_only(cerebro.broker)
         # Run the strategy
         _release_free_memory()
-        strategy = cerebro.run()[0]
+        # Under decision_time the daily data the strategy loads itself during
+        # the run comes one session earlier (``pwb.datasets.session_lag``).
+        with pwb_ds.lagged_daily_data(decision_time), _session_lag.engine_loop():
+            strategy = cerebro.run()[0]
+        strategy_reads = (
+            _session_lag.summarize(reads_before + _session_lag.journal_since(reads_mark))
+            if decision_time is not None else None
+        )
+        strategy._pwb_strategy_reads = strategy_reads
         strategy.margin_account = account
         report_margin = getattr(cerebro.broker, "margin_report", None)
         strategy.margin_ledger = report_margin() if callable(report_margin) else None
@@ -2662,8 +2713,9 @@ def run_strategy(
                 strategy.broker_flags = _checks.broker_flags(cerebro.broker)
                 strategy.broker_flags["decision_time"] = decision_time
                 strategy.broker_flags["loads_daily_data"] = _loads_daily_data(
-                    _strategy_class_sources(strategy_cls)
+                    list(check_context.get("sources") or []) + _strategy_class_sources(strategy_cls)
                 )
+                strategy.broker_flags["strategy_reads"] = strategy_reads
             except Exception as exc:  # noqa: BLE001
                 strategy.order_journal = None
                 strategy.order_journal_error = f"{type(exc).__name__}: {exc}"
@@ -2780,6 +2832,7 @@ def run_strategy(
         report["same_bar_orders"] = _same_bar_report(strategy._pwb_same_bar_rec)
         report["decision_time"] = None if decision_info is None else dict(
             decision_info,
+            strategy_reads=getattr(strategy, "_pwb_strategy_reads", None),
             refused_orders={
                 k: {**v, "first": str(v["first"]), "last": str(v["last"])}
                 for k, v in decision_refused.items()
