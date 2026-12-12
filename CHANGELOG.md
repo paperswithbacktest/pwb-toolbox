@@ -27,6 +27,12 @@ and returns what it did.
   the disk caches and gated datasets (the loader's token) follow the pinned commit; through
   the subscriber API the file list is asked at the commit and checked. A pin no load used
   (a mistyped name) is reported in `run_report["dataset_pins"]` and warned.
+- **Tables read once per process.** The point-in-time universe, the cost and lambda tables,
+  the catalogue index, the options cost model and the margin rate series are memoised for
+  the process: a memo is now dropped when the pins change (a second run of a pool process
+  with another pin read the first run's table) and every memo hit is journalled again (the
+  second run's `input_revisions` lacked those tables), and the prepared-data cache no longer
+  resolves a cost table with the revision read before the pin.
 - Documented in `python -m pwb.docs backtesting` ("Replaying a run: dataset revisions").
   Version 0.2.12 follows the open #148 (0.2.10) and #149 (0.2.11).
 

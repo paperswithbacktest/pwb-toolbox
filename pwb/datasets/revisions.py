@@ -36,6 +36,9 @@ _HEX = re.compile(r"^[0-9a-f]+$")
 _LOCK = threading.RLock()
 #: ``{dataset: sha or None}`` read since the log was last cleared.
 _LOG: dict = {}
+#: The last commit each dataset was read at since the process started (never
+#: cleared with the log): what a memoised read reports again when it answers.
+_LAST: dict = {}
 #: Names (casefolded) of the pins a read has used.
 _USED: set = set()
 #: The pins of the run in progress (``run_strategy(dataset_revisions=...)``).
@@ -161,6 +164,25 @@ def record(name, sha) -> None:
         if sha is None and _LOG.get(name):
             return
         _LOG[name] = sha
+        if sha is not None:
+            _LAST[name] = sha
+
+
+def touch(name) -> None:
+    """Note again the revision a memoised read of ``name`` answers with.
+
+    A table read once per process (the cost tables, the point-in-time
+    universe...) is not read again by the next run of the process, so its
+    load would not reach the journal and ``input_revisions`` of the second run
+    would lack it; the memo calls this on every answer instead. A pin on the
+    dataset counts as used. Nothing is noted for a dataset never read.
+    """
+    name = short_name(name)
+    requested(name)
+    with _LOCK:
+        sha = _LAST.get(name)
+    if sha is not None:
+        record(name, sha)
 
 
 def read_log() -> dict:

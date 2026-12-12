@@ -1909,7 +1909,12 @@ def margin_benchmarks(dataset: str = MARGIN_RATES_DATASET) -> dict:
     fixed = os.getenv("PWB_MARGIN_BENCHMARK")
     if fixed:
         return {currency: float(fixed) for currency in MARGIN_BENCHMARK_COLUMNS}
+    generation = _revisions.generation()
+    if generation != _margin_benchmarks_cache.get("__generation__"):  # the pins changed
+        _margin_benchmarks_cache.clear()
+        _margin_benchmarks_cache["__generation__"] = generation
     if dataset in _margin_benchmarks_cache:
+        _revisions.touch(dataset)
         return _margin_benchmarks_cache[dataset]
     from tradewind.margin import RateSeries
 

@@ -117,6 +117,9 @@ _TABLE_LOADERS: dict = {}
 _LOCK = threading.RLock()
 #: The pins' generation the Hub and API revisions above were noted under.
 _SEEN_GENERATION = 0
+#: The pins' generation each revision was noted under: a table read before the
+#: pins changed is not the table read after (the cost tables load lazily).
+_RESOLVED_GENERATION: dict = {}
 
 _DEPTH: ContextVar = ContextVar("pwb_prepared_cache_depth", default=0)
 
@@ -127,8 +130,10 @@ stats = {"hits": 0, "misses": 0, "stored": 0, "bypassed": 0, "errors": 0,
 
 def note_revision(kind: str, name: str, sha) -> None:
     """Record that this process read ``name`` at revision ``sha`` (``None``: unknown)."""
+    generation = _revisions.generation()
     with _LOCK:
         _RESOLVED[(kind, name)] = None if sha is None else str(sha)
+        _RESOLVED_GENERATION[(kind, name)] = generation
     _revisions.record(name, sha)  # the run report's ``input_revisions``
 
 
@@ -153,6 +158,7 @@ def reset_process_state() -> None:
     """Forget the revisions and the degraded flag (tests)."""
     with _LOCK:
         _RESOLVED.clear()
+        _RESOLVED_GENERATION.clear()
         _DEGRADED.clear()
     for key in stats:
         stats[key] = 0.0 if isinstance(stats[key], float) else 0
@@ -280,7 +286,9 @@ def _resolve(kind: str, name: str):
             _SEEN_GENERATION = generation
             for stale in [k for k in _RESOLVED if k[0] in ("hub", "api")]:
                 del _RESOLVED[stale]
-        if (kind, name) in _RESOLVED:
+        if (kind, name) in _RESOLVED and (
+            kind != "table" or _RESOLVED_GENERATION.get((kind, name)) == generation
+        ):
             _revisions.record(name, _RESOLVED[(kind, name)])
             return _RESOLVED[(kind, name)]
     try:

@@ -393,6 +393,65 @@ class CostTableTest(_Case):
                 self.spread()
 
 
+class MemoisedReadsTest(CostTableTest):
+    """A table read once per process still answers the next run, and its journal."""
+
+    def test_a_memoised_cost_table_is_journalled_again_by_the_next_run(self):
+        self.spread()
+        rv.clear_log()  # the first run ended
+        with contextlib.redirect_stdout(io.StringIO()):
+            commission.load_cost_params(ORG + "Costs")  # answered from the process memo
+        self.assertEqual(rv.read_log(), {"Costs": NEW})
+
+    def test_a_memo_hit_counts_as_a_use_of_its_pin(self):
+        with rv.pinned({"Costs": "6feec987"}):
+            self.spread()
+            rv.clear_log()
+            self.spread()
+            self.assertEqual(rv.pin_report()["unused"], [])
+            self.assertEqual(rv.read_log(), {"Costs": OLD})
+
+    def test_the_prepared_cache_does_not_resolve_a_table_read_before_the_pin(self):
+        repo = ORG + "Costs"
+        saved = dict(pc._TABLE_LOADERS)
+        pc.register_table(repo, lambda: commission.load_cost_params(repo))
+        try:
+            self.spread()
+            self.assertEqual(pc._resolve("table", repo), NEW)
+            with rv.pinned({"Costs": "6feec987"}):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(pc._resolve("table", repo), OLD)
+        finally:
+            pc._TABLE_LOADERS.clear()
+            pc._TABLE_LOADERS.update(saved)
+
+    def test_the_point_in_time_universe_follows_the_pins(self):
+        from pwb.datasets import pit_universe
+
+        frame = lambda v: pd.DataFrame({"date": ["2020-01-15"], "symbol": ["AAA"], "rank": [v]})
+        self.hub.repos[pit_universe.DATASET] = [(OLD, {"data/train-00000-of-00001.parquet": frame(1)}),
+                                                (NEW, {"data/train-00000-of-00001.parquet": frame(2)})]
+        for sha, files in self.hub.repos[pit_universe.DATASET]:
+            for fname, fr in files.items():
+                path = os.path.join(self.tmp, pit_universe.DATASET, "snapshots", sha, fname)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                fr.to_parquet(path)
+        saved = dict(pit_universe._cache)
+        pit_universe._cache.clear()
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(int(pit_universe.load_pit_universe()["rank"].iloc[0]), 2)
+                rv.clear_log()
+                self.assertEqual(int(pit_universe.load_pit_universe()["rank"].iloc[0]), 2)
+                self.assertEqual(rv.read_log(), {pit_universe.DATASET: NEW})  # memo hit, journalled
+                with rv.pinned({pit_universe.DATASET: "6feec987"}):
+                    self.assertEqual(int(pit_universe.load_pit_universe()["rank"].iloc[0]), 1)
+                self.assertEqual(int(pit_universe.load_pit_universe()["rank"].iloc[0]), 2)
+        finally:
+            pit_universe._cache.clear()
+            pit_universe._cache.update(saved)
+
+
 class ApiPathTest(_Case):
     """A subscriber key: the file list is asked at the pinned commit, and must come back at it."""
 

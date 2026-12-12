@@ -34,6 +34,8 @@ import os
 
 import pandas as pd
 
+from . import revisions as _revisions
+
 DATASET = "Stocks-Daily-LiquidUniverse"
 
 # A session's membership also covers the days that follow it until the next
@@ -50,6 +52,7 @@ _ASOF_TOLERANCE = pd.Timedelta(days=7)
 _LOCAL_DIR_ENV = "PWB_PIT_UNIVERSE_DIR"
 
 _cache = {}
+_cache_generation = _revisions.generation()
 
 
 def load_pit_universe(top_n: int = 500, min_months: int = 0) -> pd.DataFrame:
@@ -70,8 +73,16 @@ def load_pit_universe(top_n: int = 500, min_months: int = 0) -> pd.DataFrame:
     Cached per ``(top_n, min_months)``: a campaign runs thousands of backtests
     in one process and the table is the same for all of them.
     """
+    global _cache_generation
+    # A table memoised before the dataset pins changed is not the one this call
+    # asks for: forget it (the key stays ``(top_n, min_months)``).
+    generation = _revisions.generation()
+    if generation != _cache_generation:
+        _cache_generation = generation
+        _cache.clear()
     key = (top_n, min_months)
     if key in _cache:
+        _revisions.touch(DATASET)
         return _cache[key]
 
     local = os.getenv(_LOCAL_DIR_ENV)

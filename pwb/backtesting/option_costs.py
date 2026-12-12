@@ -190,6 +190,7 @@ class OptionsCostModel:
 
 
 _MODEL_CACHE: dict = {}
+_MODEL_GENERATION = [None]
 
 
 def load_options_cost_model(repo_id: str = OPTIONS_PARAMS_REPO) -> OptionsCostModel:
@@ -199,8 +200,15 @@ def load_options_cost_model(repo_id: str = OPTIONS_PARAMS_REPO) -> OptionsCostMo
     backtest that cannot read its costs would trade for free, so this raises.
     The download itself is cached on disk by ``huggingface_hub``.
     """
+    from ..datasets import revisions as _revisions
+
+    generation = _revisions.generation()
+    if generation != _MODEL_GENERATION[0]:  # the dataset pins changed: read the table again
+        _MODEL_GENERATION[0] = generation
+        _MODEL_CACHE.clear()
     model = _MODEL_CACHE.get(repo_id)
     if model is not None:
+        _revisions.touch(repo_id)
         return model
     try:
         table = _read_cost_table(repo_id)

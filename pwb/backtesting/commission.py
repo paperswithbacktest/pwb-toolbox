@@ -359,6 +359,7 @@ def load_cost_params(repo_id: str = COST_PARAMS_REPO) -> dict:
     global _PARAMS_CACHE
     _forget_if_pins_changed()
     if _PARAMS_CACHE is not None:
+        _revisions.touch(repo_id)
         return _PARAMS_CACHE
     try:
         frame = _read_cost_table(repo_id)
@@ -511,6 +512,7 @@ def _universe_repos() -> dict:
     global _UNIVERSE_CACHE
     _forget_if_pins_changed()
     if _UNIVERSE_CACHE is not None:
+        _revisions.touch("Universe-Daily-Price")
         return _UNIVERSE_CACHE
     try:
         from ..datasets import load_dataset
@@ -658,6 +660,8 @@ def _currency_vintages() -> dict:
     global _CURRENCY_CACHE
     _forget_if_pins_changed()
     if _CURRENCY_CACHE is not None:
+        for params_repo in CURRENCY_REPOS.values():
+            _revisions.touch(params_repo)
         return _CURRENCY_CACHE
     out: dict[str, dict] = {}
     for price_repo, params_repo in CURRENCY_REPOS.items():
@@ -724,6 +728,7 @@ def _front_month_vintages() -> dict:
     global _FUTURES_CACHE
     _forget_if_pins_changed()
     if _FUTURES_CACHE is not None:
+        _revisions.touch(FUTURES_PARAMS_REPO)
         return _FUTURES_CACHE
     try:
         frame = _read_cost_table(FUTURES_PARAMS_REPO)
@@ -1028,6 +1033,7 @@ def load_lambda_params(repo_id: str = COST_PARAMS_REPO) -> dict:
     global _LAMBDA_CACHE
     _forget_if_pins_changed()
     if _LAMBDA_CACHE is not None:
+        _revisions.touch(repo_id)
         return _LAMBDA_CACHE
     try:
         frame = _read_cost_table(repo_id)

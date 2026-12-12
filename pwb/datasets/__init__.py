@@ -1242,7 +1242,8 @@ def _load_rows_from_pwb(dataset_name: str, split: str, pwb_api_key: str, symbols
         )
     # The commit the rows were read at, where provenance and the prepared-data
     # cache look for it.
-    _API_INDEXES[dataset_name] = (revision, {}) if revision else None
+    if pin is None:  # a pinned read must not stand for the dataset's latest commit
+        _API_INDEXES[dataset_name] = (revision, {}) if revision else None
     _prepared.note_revision("api", dataset_name, revision)
     return _read_parquet_files([source], desc=f"Load {dataset_name}", symbols=symbols,
                                columns=columns, window=_row_window(window),
