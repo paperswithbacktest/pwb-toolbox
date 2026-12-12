@@ -1196,6 +1196,17 @@ def _load_dataset_from_pwb(dataset_name: str, split: str, pwb_api_key: str, symb
 
 def _load_shards_from_pwb(dataset_name: str, split: str, pwb_api_key: str, symbols=None,
                           columns=None, window=None) -> pd.DataFrame:
+    window = _loader_window(window)
+    sources = _pwb_shard_sources(dataset_name, split, pwb_api_key, window)
+    if not sources:
+        return _empty_frame(columns)
+    return _read_parquet_files(sources, desc=f"Load {dataset_name}", symbols=symbols,
+                               columns=columns, window=_row_window(window),
+                               memo=_UNMEMOISED_DATASET.get() != dataset_name)
+
+
+def _pwb_shard_sources(dataset_name: str, split: str, pwb_api_key: str, window) -> list:
+    """The local copies of the API's shards that ``window`` needs (all without one), fetched if missing."""
     root = _api_cache_root()
     index = _api_file_index(dataset_name) if root is not None else None
     files = None
@@ -1212,14 +1223,10 @@ def _load_shards_from_pwb(dataset_name: str, split: str, pwb_api_key: str, symbo
     if not files:
         raise ValueError(f"No files available for dataset '{dataset_name}' and split '{split}'")
 
-    window = _loader_window(window)
     files = _shards_in_window(files, window, dataset_name)
     if not files:
-        return _empty_frame(columns)
-    sources = _api_fetch_all(dataset_name, files, index, root)
-    return _read_parquet_files(sources, desc=f"Load {dataset_name}", symbols=symbols,
-                               columns=columns, window=_row_window(window),
-                               memo=_UNMEMOISED_DATASET.get() != dataset_name)
+        return []
+    return _api_fetch_all(dataset_name, files, index, root)
 
 
 def _list_hf_split_parquet_files(repo_files: list[str], split: str) -> list[str]:
@@ -1311,6 +1318,17 @@ def _hub_snapshot(repo_id: str, hf_token: str):
 
 def _load_dataset_from_hf(dataset_name: str, split: str, hf_token: str, symbols=None,
                           columns=None, window=None) -> pd.DataFrame:
+    window = _loader_window(window)
+    local_files = _hf_shard_sources(dataset_name, split, hf_token, window)
+    if not local_files:
+        return _empty_frame(columns)
+    return _read_parquet_files(local_files, desc=f"Load {dataset_name}", symbols=symbols,
+                               columns=columns, window=_row_window(window),
+                               memo=_UNMEMOISED_DATASET.get() != dataset_name)
+
+
+def _hf_shard_sources(dataset_name: str, split: str, hf_token: str, window) -> list:
+    """The Hub cache's copies of the shards ``window`` needs (all without one), downloaded if missing."""
     repo_id = f"paperswithbacktest/{dataset_name}"
     sha, repo_files = _hub_snapshot(repo_id, hf_token)
     parquet_files = _list_hf_split_parquet_files(repo_files, split)
@@ -1318,10 +1336,9 @@ def _load_dataset_from_hf(dataset_name: str, split: str, hf_token: str, symbols=
         raise ValueError(f"No parquet files found for split '{split}' in dataset '{repo_id}'.")
     # Only the shards of the window are downloaded: a month of 1-minute stock
     # bars is ~350 MB, the whole table ~75 GB.
-    window = _loader_window(window)
     parquet_files = _shards_in_window(parquet_files, window, dataset_name)
     if not parquet_files:
-        return _empty_frame(columns)
+        return []
 
     iterator = tqdm(parquet_files, desc=f"HF {dataset_name}", unit="file") if len(parquet_files) > 1 else parquet_files
     local_files = [
@@ -1334,9 +1351,34 @@ def _load_dataset_from_hf(dataset_name: str, split: str, hf_token: str, symbols=
         )
         for file_name in iterator
     ]
-    return _read_parquet_files(local_files, desc=f"Load {dataset_name}", symbols=symbols,
-                               columns=columns, window=_row_window(window),
-                               memo=_UNMEMOISED_DATASET.get() != dataset_name)
+    return local_files
+
+
+def shard_sources(path, start=None, end=None, *, split="train", use_hf=False):
+    """Local copies of the shards of ``path`` that hold ``[start, end]``, downloaded if missing.
+
+    The files ``load_dataset`` would read, through the same route (the PWB
+    API with ``PWB_API_KEY``, the Hub otherwise), for a caller that reads them
+    piece by piece with :func:`_read_one_parquet` -- the minute bars of
+    ``decision_time``, a day at a time. ``None`` when the key only opens
+    filtered rows (a free account's showcase key): the caller then goes
+    through ``load_dataset``.
+    """
+    name = str(path).strip().removeprefix("paperswithbacktest/")
+    window = _Window(start, end) if start is not None or end is not None else None
+    pwb_api_key = _get_pwb_api_key()
+    if pwb_api_key and not use_hf:
+        if _API_ACCESS.get(_key_id(pwb_api_key)) == "showcase":
+            return None
+        try:
+            return _pwb_shard_sources(name, split, pwb_api_key, window)
+        except ShowcaseOnlyError:
+            _API_ACCESS[_key_id(pwb_api_key)] = "showcase"
+            return None
+    hf_token = os.getenv("HF_ACCESS_TOKEN")
+    if not hf_token:
+        raise ValueError("Set PWB_API_KEY or HF_ACCESS_TOKEN to load datasets.")
+    return _hf_shard_sources(name, split, hf_token, window)
 
 STOCKS_DAILY_DATASET = "Stocks-Daily-Price"
 

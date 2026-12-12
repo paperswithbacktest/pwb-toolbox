@@ -7,6 +7,7 @@ One test reads a real shard of the Hub; it runs only with ``PWB_HUB_TESTS=1``.
 
 import contextlib
 import os
+import tempfile
 import sys
 import unittest
 from unittest import mock
@@ -25,6 +26,22 @@ from _peek_strategy import _PeekAtTheClose, _index_closes
 from _synthetic import offline, panel
 
 DAYS = pd.bdate_range("2015-01-05", periods=30)
+
+
+def _rows(stamps, start, end):
+    """``load_dataset``'s window: a bare date covers its day, a bound with a time is taken as written."""
+    hi = pd.Timestamp(end)
+    upper = stamps < hi + pd.Timedelta(days=1) if len(str(end)) == 10 else stamps <= hi
+    return (stamps >= pd.Timestamp(start)) & upper
+
+
+def _rows_only():
+    """No shard to read locally (a showcase key): the minute bars go through ``load_dataset``."""
+    return mock.patch.object(pwb_ds, "shard_sources", lambda *a, **k: None)
+
+
+def _sessions(days):
+    return [(f"{d.date()} 09:30:00", f"{d.date()} 15:59:59") for d in days]
 
 
 def _minute(symbol, days, opens, lasts, scale=1.0, late=None, last_at="15:49", close_at="16:00"):
@@ -205,15 +222,18 @@ class CutTest(unittest.TestCase):
         self.assertFalse(snaps.loc[(days[0], "A"), "early_close"])
         self.assertEqual(dt.cut_on_early_close("16:00"), "13:00")
 
-    def test_a_name_without_any_minute_bar_is_all_holes_not_an_error(self):
+    def test_a_name_without_any_minute_bar_leaves_the_panel_instead_of_an_error(self):
         # an S&P 500 member gone before 2010: in the daily panel, never in the minute file
         days = DAYS[:3]
         opens = np.array([10.0, 10.0, 10.0])
         daily = panel({"A": opens + 1, "GONE": opens + 2}, start=str(days[0].date()))
         cut, info, uncut = dt.cut_panel(daily, dt.snapshot_bars(_minute("A", days, opens, opens + 0.1), "15:50"))
-        self.assertTrue(cut[("GONE", "close")].isna().all())
-        self.assertEqual(uncut["GONE"], set(days))
+        # no feed of holes (the engine refuses one) and no full-day daily bars: it leaves the panel
+        self.assertEqual(list(cut.columns.levels[0]), ["A"])
+        self.assertEqual(info["names_without_cut"], ["GONE"])
+        self.assertNotIn("GONE", uncut)
         self.assertEqual(info["no_minute_bar"], 3)
+        self.assertTrue(cut[("A", "close")].notna().all())
 
     def test_a_day_without_a_cut_is_a_hole_and_the_head_is_dropped(self):
         days = DAYS[:5]
@@ -228,7 +248,7 @@ class CutTest(unittest.TestCase):
         self.assertTrue(np.isnan(cut.loc[days[4], ("B", "close")]))
         self.assertEqual(uncut, {"B": {days[1], days[4]}})
 
-    def test_the_minute_file_is_read_one_month_at_a_time(self):
+    def test_the_minute_file_is_read_one_session_at_a_time(self):
         days = pd.bdate_range("2015-01-26", "2015-02-06")
         full = _minute("A", days, np.full(len(days), 10.0), np.full(len(days), 10.1))
         stamps = pd.to_datetime(full["datetime"])
@@ -236,14 +256,14 @@ class CutTest(unittest.TestCase):
 
         def loader(name, symbols, start, end, columns):
             calls.append((start, end))
-            keep = (stamps >= pd.Timestamp(start)) & (stamps < pd.Timestamp(end) + pd.Timedelta(days=1))
+            keep = _rows(stamps, start, end)
             return full[keep]
 
         snaps = dt.load_snapshots(["A"], days[0], days[-1], "15:50", loader=loader)
-        self.assertEqual(calls, [("2015-01-26", "2015-01-31"), ("2015-02-01", "2015-02-06")])
+        self.assertEqual(calls, _sessions(days))  # one regular session a read, weekdays only
         self.assertEqual(len(snaps), len(days))
 
-    def test_a_month_is_read_a_week_at_a_time_with_the_same_result(self):
+    def test_a_month_read_a_session_at_a_time_gives_the_same_result(self):
         # November 2015 holds Black Friday (an early close): a window holds whole
         # days, so the rule sees every name of the day either way
         days = pd.bdate_range("2015-11-02", "2015-11-30")
@@ -261,17 +281,29 @@ class CutTest(unittest.TestCase):
 
         def loader(name, symbols, start, end, columns):
             calls.append((start, end))
-            keep = (stamps >= pd.Timestamp(start)) & (stamps < pd.Timestamp(end) + pd.Timedelta(days=1))
+            keep = _rows(stamps, start, end)
             return full[keep]
 
         snaps = dt.load_snapshots(["A", "B"], days[0], days[-1], "15:50", loader=loader)
-        self.assertEqual(calls, [("2015-11-02", "2015-11-08"), ("2015-11-09", "2015-11-15"),
-                                 ("2015-11-16", "2015-11-22"), ("2015-11-23", "2015-11-29"),
-                                 ("2015-11-30", "2015-11-30")])
+        self.assertEqual(calls, _sessions(days))
         whole = dt.snapshot_bars(full, "15:50")
         pd.testing.assert_frame_equal(snaps, whole)
         self.assertEqual(snaps.loc[(pd.Timestamp("2015-11-27"), "B"), "cut"], "12:50")
         self.assertEqual(int(snaps["early_close"].sum()), 2)
+        # the default route: the month's shard fetched once, read a session at a time
+        with tempfile.TemporaryDirectory() as tmp:
+            shard = os.path.join(tmp, "train-2015-11.parquet")
+            full.to_parquet(shard, index=False)
+            asked = []
+
+            def sources(path, start, end, **kwargs):
+                asked.append((path, start, end))
+                return [shard]
+
+            with mock.patch.object(pwb_ds, "shard_sources", sources):
+                from_shard = dt.load_snapshots(["A", "B"], days[0], days[-1], "15:50")
+        self.assertEqual(asked, [("Stocks-1Min-Price", "2015-11-02", "2015-11-30")])
+        pd.testing.assert_frame_equal(from_shard, whole)
 
     def test_string_and_datetime_stamps_give_the_same_cut(self):
         days = DAYS[:3]
@@ -302,11 +334,11 @@ def _run(daily, minute, strategy_kwargs=None, **kwargs):
     stamps = pd.to_datetime(minute["datetime"])
 
     def load(name, symbols, start, end, columns):
-        keep = (stamps >= pd.Timestamp(start)) & (stamps < pd.Timestamp(end) + pd.Timedelta(days=1))
+        keep = _rows(stamps, start, end)
         return minute[keep]
 
     loader = mock.Mock(side_effect=load)
-    with offline(daily), mock.patch("pwb.datasets.load_dataset", loader), \
+    with offline(daily), mock.patch("pwb.datasets.load_dataset", loader), _rows_only(), \
             mock.patch.dict(os.environ, {"PWB_HARNESS_CHECKS": "1"}):
         strategy = be.run_strategy(
             indicator_cls=None, indicator_kwargs={}, strategy_cls=_BuyOnce,
@@ -364,10 +396,10 @@ class RunTest(unittest.TestCase):
 
             def load(name, symbols, start, end, columns):
                 reads.append((start, end))
-                keep = (stamps >= pd.Timestamp(start)) & (stamps < pd.Timestamp(end) + pd.Timedelta(days=1))
+                keep = _rows(stamps, start, end)
                 return minute[keep]
 
-            with mock.patch("pwb.datasets.load_dataset", side_effect=load), \
+            with mock.patch("pwb.datasets.load_dataset", side_effect=load), _rows_only(), \
                     mock.patch.dict(os.environ, {"PWB_HARNESS_CHECKS": "1"}):
                 by_period = be.run_strategy(
                     indicator_cls=None, indicator_kwargs={}, strategy_cls=_BuyOnce, strategy_kwargs={},
@@ -375,11 +407,17 @@ class RunTest(unittest.TestCase):
                     broker_kwargs={"commission": 0.0}, decision_time="15:50", load_period_years=1,
                 )
         self.assertEqual(asked, [1])
-        self.assertEqual(reads, [("2015-01-05", "2015-01-11"), ("2015-01-12", "2015-01-18"),
-                                 ("2015-01-19", "2015-01-25"), ("2015-01-26", "2015-01-31"),
-                                 ("2015-02-01", "2015-02-07"), ("2015-02-08", "2015-02-13")])
+        self.assertEqual(reads, _sessions(pd.bdate_range("2015-01-05", "2015-02-13")))
         self.assertEqual(by_period.fills, whole.fills)
         self.assertEqual(by_period.run_report["decision_time"], whole.run_report["decision_time"])
+
+    def test_a_name_without_minute_bars_runs_without_its_feed(self):
+        daily, minute, opens, lasts, closes = _daily_and_minute()
+        minute = minute[minute["symbol"] == "ETFX"]  # ETFY: daily bars, no minute bar
+        strategy, _ = _run(daily, minute, decision_time="15:50")
+        self.assertEqual([d._name for d in strategy.datas], ["ETFX"])
+        self.assertAlmostEqual(strategy.fills[0], lasts[4])
+        self.assertEqual(strategy.run_report["decision_time"]["names_without_cut"], ["ETFY"])
 
     def test_without_it_nothing_changes(self):
         daily, minute, opens, lasts, closes = _daily_and_minute()
@@ -441,7 +479,7 @@ def _run_peek(at, lag=True, strategy_kwargs=None, before=None):
     stamps = pd.to_datetime(minute["datetime"])
 
     def load_minute(symbols, start, end, loader=None):
-        keep = (stamps >= pd.Timestamp(start)) & (stamps < pd.Timestamp(end) + pd.Timedelta(days=1))
+        keep = _rows(stamps, start, end)
         return minute[keep]
 
     def read(name, split, hf_token, symbols=None, **kwargs):
@@ -449,7 +487,7 @@ def _run_peek(at, lag=True, strategy_kwargs=None, before=None):
         return index.copy()
 
     environ = {"PWB_HARNESS_CHECKS": "1", "HF_ACCESS_TOKEN": "offline"}
-    patches = [offline(daily), mock.patch.object(dt, "load_minute", load_minute),
+    patches = [offline(daily), mock.patch.object(dt, "load_minute", load_minute), _rows_only(),
                mock.patch.object(pwb_ds, "_load_dataset_from_hf", read),
                mock.patch.dict(os.environ, environ)]
     if not lag:

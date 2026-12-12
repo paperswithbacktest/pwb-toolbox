@@ -356,13 +356,18 @@ units of the daily `volume` (shares adjusted for every later split).
   day's factor. AAPL (2014 7-for-1, 2020 4-for-1) and NVDA (2021 4-for-1, 2024
   10-for-1) cross their splits without a jump in price or volume.
 - **Period loading.** `load_period_years=N` reads the daily panel by period as without
-  `decision_time`; the minute file is read a week at a time either way.
+  `decision_time`; the minute file is read one session at a time either way.
+- **Names without minute bars.** A name of the panel with daily bars but not a single cut
+  (no minute bar at all: 133 dated names of the S&P 500 point-in-time universe, such as
+  `ACI_20160111`) leaves the panel, listed in `run_report["decision_time"]
+  ["names_without_cut"]`. Up to 0.2.9 the first one stopped the run with a `TypeError`.
 - **Time zone and cost.** Bars are stamped in New York time (checked on a real shard,
   `PWB_HUB_TESTS=1`). The file is one monthly shard (~350 MB each, downloaded once into
-  the Hub cache), sorted by day: it is read seven days at a time, only the row groups of
-  those days, and reduced to one row per day and name (in whole minutes, without a string
-  per bar) before the next week. A 15:50 run on the S&P 500 point-in-time universe
-  2010-2026 stays under 4 GB.
+  the Hub cache), sorted by day: each month's shard is fetched once, then read one
+  regular session (09:30-15:59) at a time, only that day's row groups, and reduced to one
+  row per day and name (in whole minutes, without a string per bar) before the next day.
+  A 15:50 run on the S&P 500 point-in-time universe 2010-2026 peaks at 3.5 GB (7.6 GB,
+  then a crash, in 0.2.9).
 
 ### Long-short by quantiles
 

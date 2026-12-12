@@ -23,10 +23,18 @@ pilot of 30 strategies on 11 Dec. 2026.
   fails a run whose script read daily data before the engine loop (at import, or before
   `run_strategy` and passed in `strategy_kwargs`), which the lag cannot reach.
   `run_report["decision_time"]["strategy_reads"]` counts the reads.
-- **Memory.** The minute file is read seven days at a time (the shards are sorted by
-  day, so only those days' row groups), outside the reader's memo, and reduced in whole
-  minutes with integer keys: no `strftime` and no `groupby` on the minute rows. Same
-  snapshots, bit for bit.
+- **Memory.** A month's minute shard is fetched once (`pwb.datasets.shard_sources`, the
+  files `load_dataset` reads, through the same route) and read one regular session at a
+  time (the shards are sorted by day, so only that day's row groups), outside the
+  reader's memo and on Arrow's system allocator, then reduced in whole minutes with
+  integer keys: no `strftime`, no `groupby` and no string per row. The cut panel is
+  filled into one array. On the S&P 500 point-in-time universe 2010-2026 (1 881 names)
+  a 15:50 run peaks at 3.5 GB; 0.2.9 reached 7.6 GB before it crashed. Same snapshots
+  and the same NAV, to the cent, on four strategies of the pilot.
+- **A name without minute bars no longer stops the run.** The first such name of a
+  panel (an S&P 500 member under a dated ticker) raised a `TypeError` in the
+  adjustment factor. A name without a single cut now leaves the panel and is listed in
+  `run_report["decision_time"]["names_without_cut"]`.
 
 ## 0.2.9 (unreleased): reproducible quantitative research
 

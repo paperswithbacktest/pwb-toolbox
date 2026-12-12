@@ -2420,6 +2420,12 @@ def run_strategy(
             f"{decision_info['no_minute_bar']} without a minute bar, "
             f"{decision_info['factor_rejected']} with a rejected factor; orders there are refused)"
         )
+        if decision_info.get("names_without_cut"):
+            names = decision_info["names_without_cut"]
+            print(
+                f"Decision time: {len(names)} name(s) without a single cut left the panel "
+                f"(no minute bar): {', '.join(names[:10])}{'...' if len(names) > 10 else ''}"
+            )
     # Which years each symbol actually has a bar in, read before the fill
     # below erases the holes. The cost schedule charges the floor in a year
     # without a bar instead of bridging a vintage across it, and ``FillAudit``
