@@ -205,6 +205,16 @@ class CutTest(unittest.TestCase):
         self.assertFalse(snaps.loc[(days[0], "A"), "early_close"])
         self.assertEqual(dt.cut_on_early_close("16:00"), "13:00")
 
+    def test_a_name_without_any_minute_bar_is_all_holes_not_an_error(self):
+        # an S&P 500 member gone before 2010: in the daily panel, never in the minute file
+        days = DAYS[:3]
+        opens = np.array([10.0, 10.0, 10.0])
+        daily = panel({"A": opens + 1, "GONE": opens + 2}, start=str(days[0].date()))
+        cut, info, uncut = dt.cut_panel(daily, dt.snapshot_bars(_minute("A", days, opens, opens + 0.1), "15:50"))
+        self.assertTrue(cut[("GONE", "close")].isna().all())
+        self.assertEqual(uncut["GONE"], set(days))
+        self.assertEqual(info["no_minute_bar"], 3)
+
     def test_a_day_without_a_cut_is_a_hole_and_the_head_is_dropped(self):
         days = DAYS[:5]
         opens = np.array([10.0, 10.0, 10.0, 10.0, 10.0])

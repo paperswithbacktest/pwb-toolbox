@@ -408,23 +408,38 @@ def cut_panel(pivot_df: pd.DataFrame, snaps: pd.DataFrame,
     harness refuses to fill on). Rows before the first cut of any name are
     dropped.
     """
-    out = pivot_df.copy()
+    # The cut panel is filled into one float array, column by column: a copy
+    # of the panel whose columns are then replaced one by one keeps the
+    # replaced block alive next to the new columns (three panels at once for
+    # the 2 000 names of the S&P 500 point-in-time universe).
+    columns = pivot_df.columns
+    position = {column: i for i, column in enumerate(columns)}
+    cut_values = np.full((len(pivot_df.index), len(columns)), np.nan)
     symbols = list(pivot_df.columns.get_level_values(0).unique())
     counts = {"daily_bars": 0, "cut_bars": 0, "stale": 0, "no_minute_bar": 0, "factor_rejected": 0}
     rejected_days = {}
     uncut = {}
     first = None
     early_days = set()
+    # each name's rows, found once (``snaps.xs`` per name rescans every row)
+    by_symbol = snaps.groupby(level="symbol", sort=False).indices if len(snaps) else {}
     for symbol in symbols:
         opens = pivot_df[(symbol, "open")]
         closes = pivot_df[(symbol, "close")]
         has_bar = closes.notna()
         counts["daily_bars"] += int(has_bar.sum())
-        try:
-            s = snaps.xs(symbol, level="symbol")
-        except KeyError:
+        rows = by_symbol.get(symbol)
+        if rows is not None:
+            s = snaps.iloc[rows].droplevel("symbol")
+        else:
             s = pd.DataFrame(columns=snaps.columns)
         s = s.reindex(pivot_df.index)
+        # A name without a single minute bar (an S&P 500 member gone before
+        # 2010) reindexes an empty frame: object columns, on which the factor's
+        # ``np.isfinite`` raised a TypeError up to 0.2.9 and stopped the run.
+        for column in ("m_open", "high", "low", "last", "volume", "day_volume"):
+            if s[column].dtype == object:
+                s[column] = pd.to_numeric(s[column], errors="coerce").astype(float)
         early_days.update(s.index[s["early_close"].eq(True).to_numpy()])
         factor, rejected = adjustment_factors(opens.where(has_bar), s["m_open"], tolerance)
         if rejected:
@@ -461,14 +476,22 @@ def cut_panel(pivot_df: pd.DataFrame, snaps: pd.DataFrame,
                 values = {"open": opens, "high": high, "low": low, "close": last}[field[len("nominal_"):]] * ratio
             else:
                 values = pd.Series(np.nan, index=pivot_df.index)
-            out[(symbol, field)] = pd.Series(values, index=pivot_df.index).where(ok)
+            cut_values[:, position[(symbol, field)]] = (
+                pd.Series(values, index=pivot_df.index).where(ok).to_numpy(dtype=float)
+            )
     if first is None:
         raise ValueError(
             f"decision_time: no bar of {MINUTE_DATASET} before the cut for any of "
             f"{len(symbols)} name(s) over the window"
         )
-    dropped = int((out.index < first).sum())
-    out = out.loc[out.index >= first]
+    head = pivot_df.index < first
+    dropped = int(head.sum())
+    if pivot_df.index.is_monotonic_increasing:
+        cut_values, index = cut_values[dropped:], pivot_df.index[dropped:]
+    else:
+        cut_values, index = cut_values[~head], pivot_df.index[~head]
+    out = pd.DataFrame(cut_values, index=index, columns=columns, copy=False)
+    out.attrs = dict(pivot_df.attrs)
     uncut = {k: {d for d in v if d >= first} for k, v in uncut.items()}
     uncut = {k: v for k, v in uncut.items() if v}
     info = {
@@ -512,8 +535,9 @@ def load_minute(symbols, start, end, loader=None) -> pd.DataFrame:
         pwb_ds._UNMEMOISED_DATASET.reset(token)
 
 
-def _read_windows(start, end, days: int = READ_DAYS):
+def _read_windows(start, end, days: int | None = None):
     """``[(a, b), ...]``: the month shards cut into windows of at most ``days`` calendar days."""
+    days = READ_DAYS if days is None else days
     lo, hi = pd.Timestamp(start).normalize(), pd.Timestamp(end).normalize()
     out = []
     for month in _months(lo, hi):
@@ -543,9 +567,20 @@ def load_snapshots(symbols, start, end, at, max_staleness=MAX_STALENESS, loader=
             if len(part):
                 parts.append(part)
         del minute
+        _release_free_memory()
     if not parts:
         return snapshot_bars(None, at, max_staleness)
-    return pd.concat(parts).sort_index()
+    out = pd.concat(parts)
+    del parts
+    # the windows come in date order, each sorted: already sorted, no second copy
+    return out if out.index.is_monotonic_increasing else out.sort_index()
+
+
+def _release_free_memory() -> None:
+    """Give the pages freed by a window's read back to the system (``backtest_engine``'s helper)."""
+    from .backtest_engine import _release_free_memory as release
+
+    release()
 
 
 def apply(pivot_df: pd.DataFrame, routes: dict, at: str, max_staleness: int = MAX_STALENESS,
@@ -554,8 +589,13 @@ def apply(pivot_df: pd.DataFrame, routes: dict, at: str, max_staleness: int = MA
     symbols = list(pivot_df.columns.get_level_values(0).unique())
     check_routes(symbols, routes)
     start = max(pivot_df.index.min(), pd.Timestamp("2010-01-01"))
+    # the daily load just freed far more than the panel it kept: give it back
+    # before the minute bars are read
+    _release_free_memory()
     snaps = load_snapshots(symbols, start, pivot_df.index.max(), at, max_staleness, loader=loader)
     panel, info, uncut = cut_panel(pivot_df, snaps)
+    del snaps
+    _release_free_memory()
     info["time"] = at
     info["max_staleness_minutes"] = max_staleness
     info["fill"] = "cheat-on-close on the cut bar: the last trade before the decision time"
