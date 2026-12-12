@@ -1971,8 +1971,12 @@ def _with_dataset_pins(fn):
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         bound = signature.bind(*args, **kwargs)
-        with _revisions.pinned(bound.arguments.get("dataset_revisions")):
-            return fn(*args, **kwargs)
+        try:
+            with _revisions.pinned(bound.arguments.get("dataset_revisions")):
+                return fn(*args, **kwargs)
+        except BaseException:
+            _revisions.clear_log()  # a run that failed must not leave its reads to the next
+            raise
 
     return wrapper
 

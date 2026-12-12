@@ -181,6 +181,22 @@ class JournalTest(_Case):
         self.assertEqual(rv.read_log(), {})
 
 
+    def test_a_run_that_raises_does_not_leave_its_reads_to_the_next(self):
+        class Fails(BaseStrategy):
+            params = (("indicator_cls", None), ("indicator_kwargs", None))
+
+            def __init__(self):
+                super().__init__()
+                ds.load_dataset("Fund-Quarterly")
+                raise RuntimeError("boom")
+
+        prices = panel({"AAA": walk(np.random.default_rng(1), 50.0, 0.0003, 0.01, 60)})
+        with offline(prices), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(RuntimeError):
+                be.run_strategy(None, {}, Fails, {}, ["AAA"], "2020-01-01", 100_000.0)
+        self.assertEqual(rv.read_log(), {})
+
+
 class PinTest(_Case):
     def test_environment_pin_reads_the_old_commit(self):
         self.assertEqual(float(self.load()["value"].iloc[0]), 0.9)

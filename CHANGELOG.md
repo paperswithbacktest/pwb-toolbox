@@ -32,7 +32,8 @@ and returns what it did.
   the process: a memo is now dropped when the pins change (a second run of a pool process
   with another pin read the first run's table) and every memo hit is journalled again (the
   second run's `input_revisions` lacked those tables), and the prepared-data cache no longer
-  resolves a cost table with the revision read before the pin.
+  resolves a cost table with the revision read before the pin. A run that raises no longer
+  leaves its reads in the journal of the next one.
 - Documented in `python -m pwb.docs backtesting` ("Replaying a run: dataset revisions").
   Version 0.2.12 follows the open #148 (0.2.10) and #149 (0.2.11).
 
