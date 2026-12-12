@@ -22,7 +22,8 @@ pilot of 30 strategies on 11 Dec. 2026.
 - **The `execution` check sees it.** It reads the whole script, not only the strategy's
   classes, ignoring comments and docstrings; it warns when the strategy loads data, and
   fails a run whose script read daily data before the engine loop (at import, or before
-  `run_strategy` and passed in `strategy_kwargs`), which the lag cannot reach.
+  `run_strategy` and passed in `strategy_kwargs`), which the lag cannot reach, and every
+  later run of that script (a second run with another `decision_time` kept passing).
   `run_report["decision_time"]["strategy_reads"]` counts the reads.
 - **Memory.** A month's minute shard is fetched once (`pwb.datasets.shard_sources`, the
   files `load_dataset` reads, through the same route) and read one regular session at a
