@@ -61,6 +61,8 @@ import pandas as pd
 
 from ..datasets import get_pricing, superset_reads
 from ..datasets import prepared_cache as _prepared
+from ..datasets import revisions as _revisions
+from ..datasets.revisions import DatasetRevisionError
 from ..engine import load as _load_engine
 
 bt = _load_engine()  # Tradewind by default, backtrader on request; see pwb.engine
@@ -199,23 +201,34 @@ def _read_hub_table(repo_id: str) -> pd.DataFrame:
     import huggingface_hub
 
     token = os.getenv("HF_ACCESS_TOKEN")
-    files = [
-        f
-        for f in huggingface_hub.list_repo_files(repo_id, repo_type="dataset", token=token)
-        if f.startswith("data/") and f.endswith(".parquet")
-    ]
+    # A table pinned by ``PWB_DATASET_REVISIONS`` / ``dataset_revisions`` is read
+    # at that commit; one that cannot be found raises, past the fallbacks below.
+    from ..datasets import _hub_snapshot
+
+    sha = _pinned_revision(repo_id, token)
+    if sha is not None:
+        sha, listed = _hub_snapshot(repo_id, token)
+    else:
+        listed = huggingface_hub.list_repo_files(repo_id, repo_type="dataset", token=token)
+    files = [f for f in listed if f.startswith("data/") and f.endswith(".parquet")]
     if not files:
         raise FileNotFoundError(f"{repo_id} carries no parquet under data/")
     local = [
-        huggingface_hub.hf_hub_download(repo_id, path, repo_type="dataset", token=token)
+        huggingface_hub.hf_hub_download(repo_id, path, repo_type="dataset", token=token, revision=sha)
         for path in sorted(files)
     ]
     frames = [pd.read_parquet(path) for path in local]
     # The commit the files were read at, from the snapshot directory they sit
     # in: what the prepared-data cache keys the cost schedules on.
     shas = {m.group(1) for m in (_SNAPSHOT_SHA.search(p.replace(os.sep, "/")) for p in local) if m}
-    _prepared.note_revision("table", repo_id, shas.pop() if len(shas) == 1 else None)
+    _prepared.note_revision("table", repo_id, sha or (shas.pop() if len(shas) == 1 else None))
     return pd.concat(frames, ignore_index=True) if len(frames) > 1 else frames[0]
+
+
+def _pinned_revision(repo_id: str, token):
+    from ..datasets import _pinned_sha
+
+    return _pinned_sha(repo_id, token)
 
 
 _SNAPSHOT_SHA = re.compile(r"/snapshots/([0-9a-f]{40})/")
@@ -319,6 +332,22 @@ _PARAMS_CACHE: dict | None = None
 _LAMBDA_CACHE: dict | None = None
 _VINTAGE_CACHE: dict | None = None
 _CURRENCY_CACHE: dict | None = None
+_PIN_GENERATION = _revisions.generation()
+
+
+def _forget_if_pins_changed() -> None:
+    """Drop the tables read before the dataset pins last changed.
+
+    The tables are read once per process; a pin set since (``run_strategy(
+    dataset_revisions=...)``) or lifted must read them again at its revision.
+    """
+    global _PIN_GENERATION, _PARAMS_CACHE, _LAMBDA_CACHE, _VINTAGE_CACHE, _CURRENCY_CACHE
+    global _UNIVERSE_CACHE, _FUTURES_CACHE
+    generation = _revisions.generation()
+    if generation != _PIN_GENERATION:
+        _PIN_GENERATION = generation
+        _PARAMS_CACHE = _LAMBDA_CACHE = _VINTAGE_CACHE = _CURRENCY_CACHE = None
+        _UNIVERSE_CACHE = _FUTURES_CACHE = None
 
 
 def load_cost_params(repo_id: str = COST_PARAMS_REPO) -> dict:
@@ -328,6 +357,7 @@ def load_cost_params(repo_id: str = COST_PARAMS_REPO) -> dict:
     Roll, and says so.
     """
     global _PARAMS_CACHE
+    _forget_if_pins_changed()
     if _PARAMS_CACHE is not None:
         return _PARAMS_CACHE
     try:
@@ -337,6 +367,8 @@ def load_cost_params(repo_id: str = COST_PARAMS_REPO) -> dict:
             (s, int(y)): float(v)
             for s, y, v in zip(frame["symbol"], frame["year"], frame["spread_bps"])
         }
+    except DatasetRevisionError:
+        raise  # a pin that cannot be honoured is not a degraded mode
     except Exception as exc:  # noqa: BLE001 - absence is a degraded mode, not a crash
         print(f"[costs] {_why_unreachable(repo_id, exc)}; falling back to Roll")
         _table_unavailable(repo_id, "falling back to Roll")
@@ -477,6 +509,7 @@ _FUTURES_CACHE: dict | None = None
 def _universe_repos() -> dict:
     """``{symbol: repo name}`` from the catalogue index, loaded once."""
     global _UNIVERSE_CACHE
+    _forget_if_pins_changed()
     if _UNIVERSE_CACHE is not None:
         return _UNIVERSE_CACHE
     try:
@@ -487,6 +520,8 @@ def _universe_repos() -> dict:
             str(sym): str(repo).split("/")[-1]
             for sym, repo in zip(frame["symbol"], frame["repo_id"])
         }
+    except DatasetRevisionError:
+        raise
     except Exception as exc:  # noqa: BLE001
         print(f"[costs] catalogue index unavailable ({exc}); not filtering by class")
         _prepared.note_degraded("catalogue index unavailable")
@@ -621,6 +656,7 @@ def _currency_vintages() -> dict:
     existed, and the reason is printed once.
     """
     global _CURRENCY_CACHE
+    _forget_if_pins_changed()
     if _CURRENCY_CACHE is not None:
         return _CURRENCY_CACHE
     out: dict[str, dict] = {}
@@ -636,6 +672,8 @@ def _currency_vintages() -> dict:
                 table.setdefault(str(symbol).upper(), {})[int(year)] = (
                     float(spread_bps) / 2.0 / 1e4
                 )
+        except DatasetRevisionError:
+            raise
         except Exception as exc:  # noqa: BLE001
             print(f"[costs] {_why_unreachable(params_repo, exc)}; using the floor")
             _table_unavailable(params_repo, "using the floor")
@@ -684,6 +722,7 @@ def _front_month_vintages() -> dict:
     exactly as before this table existed.
     """
     global _FUTURES_CACHE
+    _forget_if_pins_changed()
     if _FUTURES_CACHE is not None:
         return _FUTURES_CACHE
     try:
@@ -710,6 +749,8 @@ def _front_month_vintages() -> dict:
                 continue
             out[pwb] = out[vendor]
         _FUTURES_CACHE = out
+    except DatasetRevisionError:
+        raise
     except Exception as exc:  # noqa: BLE001
         print(f"[costs] {_why_unreachable(FUTURES_PARAMS_REPO, exc)}; "
               f"using the floor")
@@ -721,6 +762,7 @@ def _front_month_vintages() -> dict:
 def _symbol_vintages(params: dict) -> dict:
     """``{symbol: {year: half_spread}}`` -- invert the table once, not per lookup."""
     global _VINTAGE_CACHE
+    _forget_if_pins_changed()
     if _VINTAGE_CACHE is not None:
         return _VINTAGE_CACHE
     out: dict[str, dict[int, float]] = {}
@@ -984,6 +1026,7 @@ class SpreadImpactCommission(bt.CommInfoBase):
 def load_lambda_params(repo_id: str = COST_PARAMS_REPO) -> dict:
     """``{(symbol, year): lambda_bps}`` -- Kyle's slope, for the impact term."""
     global _LAMBDA_CACHE
+    _forget_if_pins_changed()
     if _LAMBDA_CACHE is not None:
         return _LAMBDA_CACHE
     try:
@@ -994,6 +1037,8 @@ def load_lambda_params(repo_id: str = COST_PARAMS_REPO) -> dict:
             for s, y, v in zip(frame["symbol"], frame["year"], frame["lambda_bps"])
             if float(v) > 0
         }
+    except DatasetRevisionError:
+        raise
     except Exception as exc:  # noqa: BLE001
         print(f"[costs] lambda unavailable ({exc}); impact term disabled")
         _table_unavailable(repo_id, "impact term disabled")

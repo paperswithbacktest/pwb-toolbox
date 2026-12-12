@@ -92,6 +92,8 @@ import warnings
 from contextvars import ContextVar
 from datetime import date, datetime
 
+from . import revisions as _revisions
+
 FORMAT = 1
 _MAGIC = b"PWBPREP1"
 _END = b"PWBEND01"
@@ -112,7 +114,9 @@ _DEGRADED: list = []
 #: ``{repo: loader}`` for the ``"table"`` revisions: the loader reads the
 #: table (once per process) and notes its revision, or its failure.
 _TABLE_LOADERS: dict = {}
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()
+#: The pins' generation the Hub and API revisions above were noted under.
+_SEEN_GENERATION = 0
 
 _DEPTH: ContextVar = ContextVar("pwb_prepared_cache_depth", default=0)
 
@@ -125,6 +129,7 @@ def note_revision(kind: str, name: str, sha) -> None:
     """Record that this process read ``name`` at revision ``sha`` (``None``: unknown)."""
     with _LOCK:
         _RESOLVED[(kind, name)] = None if sha is None else str(sha)
+    _revisions.record(name, sha)  # the run report's ``input_revisions``
 
 
 def note_degraded(reason: str) -> None:
@@ -262,9 +267,21 @@ def _content_key(call_key: str, deps) -> str:
 # Resolution of a recorded dependency                                         #
 # --------------------------------------------------------------------------- #
 def _resolve(kind: str, name: str):
-    """The revision this process reads ``name`` at, or ``None``."""
+    """The revision this process reads ``name`` at, or ``None``.
+
+    The Hub and API revisions noted before the dataset pins last changed are
+    forgotten: a pin set (or lifted) since the last read must not be answered
+    with the revision read before it.
+    """
+    global _SEEN_GENERATION
+    generation = _revisions.generation()
     with _LOCK:
+        if generation != _SEEN_GENERATION:
+            _SEEN_GENERATION = generation
+            for stale in [k for k in _RESOLVED if k[0] in ("hub", "api")]:
+                del _RESOLVED[stale]
         if (kind, name) in _RESOLVED:
+            _revisions.record(name, _RESOLVED[(kind, name)])
             return _RESOLVED[(kind, name)]
     try:
         from . import _api_file_index, _hub_snapshot

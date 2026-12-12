@@ -160,6 +160,16 @@ bond_excess_return(["IT10Y", "US10Y"], frequency="M")          # excess over the
   yield in the catalogue. `missing="raise"` (default) names them, `"nan"` leaves their carry
   NaN, `"spot"` gives them none and warns (`CarryRateWarning`).
 
+## Reading an older revision: `PWB_DATASET_REVISIONS`
+
+`PWB_DATASET_REVISIONS="Name=sha,Name=sha"` makes `load_dataset`, `get_pricing` and the
+cost tables read the named datasets at an older commit of the Hub (a prefix of seven digits
+or more is enough); a dataset that is not listed is read at its latest commit, and a
+revision that cannot be found raises `DatasetRevisionError` instead of reading the latest.
+`pwb.datasets.revisions.read_log()` returns `{dataset: sha}` of the loads since the log was
+last cleared. See "Replaying a run: dataset revisions" in the backtesting guide
+(`python -m pwb.docs backtesting`).
+
 ## Minute bars: bound the read with `start`, `end` and `columns`
 
 `Stocks-1Min-Price`, `Cryptocurrencies-1Min-Price` and `Forex-1Min-Price` are

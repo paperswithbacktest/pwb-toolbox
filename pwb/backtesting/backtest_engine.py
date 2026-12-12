@@ -18,6 +18,7 @@ bt = _load_engine()  # Tradewind by default, backtrader on request; see pwb.engi
 from . import checks as _checks
 from . import decision_time as _decision_time
 from . import lookahead as _lookahead
+from ..datasets import revisions as _revisions
 from .feeds import ArrayPandasData, NominalPandasData, require_feed_lines
 
 
@@ -1950,6 +1951,28 @@ def _margin_account(margin, routes) -> str:
     return "cash"
 
 
+def _with_dataset_pins(fn):
+    """``run_strategy(..., dataset_revisions={...})``: pin the datasets for the run.
+
+    A wrapper rather than a ``try`` around the 800 lines of the function; its
+    frame is a ``pwb`` frame, which the automatic checks skip when they look
+    for the caller's source.
+    """
+    import functools
+    import inspect
+
+    signature = inspect.signature(fn)
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        bound = signature.bind(*args, **kwargs)
+        with _revisions.pinned(bound.arguments.get("dataset_revisions")):
+            return fn(*args, **kwargs)
+
+    return wrapper
+
+
+@_with_dataset_pins
 def run_strategy(
     indicator_cls,
     indicator_kwargs,
@@ -1981,6 +2004,7 @@ def run_strategy(
     margin=None,
     margin_schedules=None,
     margin_benchmark=None,
+    dataset_revisions=None,
 ):
     """Run a tactical asset allocation strategy with Backtrader (or Tradewind).
 
@@ -2271,6 +2295,24 @@ def run_strategy(
     only when the call is in the source of the strategy's own classes; a
     loader elsewhere in the module whose result reaches the strategy through
     ``strategy_kwargs`` is not detected.
+
+    **Dataset revisions.** A Hub dataset is republished from time to time, and
+    a card archived last month no longer replays to the cent when a table it
+    reads was revised. ``run_report["input_revisions"]`` is the journal:
+    ``{dataset: commit sha}`` of every Hub dataset read since the process
+    started or the previous run ended -- prices, fundamentals, cost tables, the
+    universe -- and it is printed as ``Input revisions: {...}``. A card stores
+    it with its NAV. ``dataset_revisions={"Stocks-Quarterly-IncomeStatement":
+    "6feec987"}`` (a commit hash, or a prefix of seven digits or more) replays
+    the run on that commit, and so does the environment variable
+    ``PWB_DATASET_REVISIONS="Name=sha,Name=sha"``, which also covers the
+    ``load_dataset`` / ``get_pricing`` calls a strategy makes itself, without
+    editing it; the argument wins over the variable for the same dataset. A
+    dataset that is not listed is read at its latest commit. A revision found
+    neither in the Hub cache nor on the Hub, or a prefix that names two
+    commits, raises ``DatasetRevisionError``; nothing falls back to the latest
+    commit. ``run_report["dataset_pins"]`` lists the pins and those no load
+    used (``unused``: a mistyped name) -- a warning is printed for them.
     """
     _check_engine(engine)
     if decision_time is not None:
@@ -2776,6 +2818,9 @@ def run_strategy(
             print(_checks.summary_line(
                 report["checks"], check_seconds + time.perf_counter() - started
             ))
+        report["input_revisions"] = _revisions.read_log()
+        report["dataset_pins"] = _revisions.pin_report()
+        _revisions.clear_log()
         strategy.run_report = report
         stacked = report["same_bar_orders"]
         if stacked["orders"]:
@@ -2826,6 +2871,14 @@ def run_strategy(
                 "reg_t_refusals": margin_block["refusals"]["reg_t_limit"],
                 "margin_calls": margin_block["margin_calls"],
             }))
+        print("Input revisions: " + json.dumps(report["input_revisions"]))
+        pins = report["dataset_pins"]
+        if pins["unused"] or pins["mismatched"]:
+            print(
+                "Warning: dataset pins not honoured: "
+                + json.dumps({"unused": pins["unused"], "mismatched": pins["mismatched"]})
+                + " (no load read the name, or read another commit)"
+            )
         funding = strategy.funding_audit
         print("Exposure: " + json.dumps({
             "exposure_cap": round(report["exposure_cap"], 6),

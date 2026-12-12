@@ -113,6 +113,7 @@ SPLIT_AFTER_LAST_BAR_DAYS = 0
 
 #: Last bar of each symbol read so far in this process (``NaT``: no price).
 _LAST_BAR_MEMO: dict = {}
+_LAST_BAR_GENERATION = None
 
 #: The price columns a nominal copy is made of, and the name of each copy.
 NOMINAL_COLUMNS = {
@@ -215,6 +216,13 @@ def load_last_bars(symbols) -> pd.Series:
     ``NaT`` for a symbol without any price. Kept for the process: the prices
     are read once per symbol.
     """
+    global _LAST_BAR_GENERATION
+    from . import revisions as _revisions
+
+    generation = _revisions.generation()
+    if generation != _LAST_BAR_GENERATION:  # the dataset pins changed: read again
+        _LAST_BAR_GENERATION = generation
+        _LAST_BAR_MEMO.clear()
     wanted = sorted({str(s) for s in symbols} - set(_LAST_BAR_MEMO))
     if wanted:
         from . import load_dataset  # the package imports this module

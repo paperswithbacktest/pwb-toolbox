@@ -3,6 +3,33 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
+## 0.2.12 (unreleased): which dataset revision a run read, and replaying an older one
+
+A republication of a Hub table (`Stocks-Quarterly-IncomeStatement`, 11 Dec. 2026: 6 848 rows
+added, 9 609 revised) made archived cards stop replaying to the cent, and nothing in the
+run said whether the data or the code had moved. Additive; a run that sets no pin reads
+and returns what it did.
+
+- **Journal.** `run_report["input_revisions"]` is `{dataset: commit sha}` of every Hub
+  dataset read since the process started or the previous run ended (prices, fundamentals a
+  strategy loads itself, cost tables, universe, options), printed as `Input revisions: {...}`.
+  `pwb.datasets.revisions.read_log()` gives the same outside a run. The futures path
+  exports it too.
+- **Pins.** `run_strategy(..., dataset_revisions={"Name": "sha"})` and the environment
+  variable `PWB_DATASET_REVISIONS="Name=sha,Name=sha"` read the named datasets at an older
+  commit, for the harness's loads and for the `load_dataset` / `get_pricing` calls a card
+  makes itself, without editing it. A prefix of seven digits or more is enough when it names
+  one commit (looked for in the Hub cache first, then on the Hub); the argument wins over the
+  variable. A dataset that is not listed reads the latest commit. A revision found nowhere,
+  an ambiguous prefix or a malformed value raises `DatasetRevisionError`; a pin never falls
+  back to the latest commit, and the cost tables, which degrade to Roll when unreadable,
+  raise instead. Shard windows (`load_period_years`, `start`/`end`), multi-file datasets,
+  the disk caches and gated datasets (the loader's token) follow the pinned commit; through
+  the subscriber API the file list is asked at the commit and checked. A pin no load used
+  (a mistyped name) is reported in `run_report["dataset_pins"]` and warned.
+- Documented in `python -m pwb.docs backtesting` ("Replaying a run: dataset revisions").
+  Version 0.2.12 follows the open #148 (0.2.10) and #149 (0.2.11).
+
 ## 0.2.9 (unreleased): reproducible quantitative research
 
 - Sharpe diagnostics (PSR and DSR), purged validation and CPCV, and CSCV/PBO

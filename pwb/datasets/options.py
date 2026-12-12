@@ -282,7 +282,13 @@ def _pwb_sources(pwb_api_key: str) -> list[tuple[str, str, dict]]:
     """
     # The key goes in a header: a query string ends up in the message of any
     # HTTP error raised below.
-    resp = requests.get(f"{API_BASE_URL}/{OPTIONS_DAILY_DATASET}", params={"split": "train"},
+    params = {"split": "train"}
+    from . import _api_pinned_sha
+
+    pin = _api_pinned_sha(OPTIONS_DAILY_DATASET)
+    if pin is not None:
+        params["revision"] = pin
+    resp = requests.get(f"{API_BASE_URL}/{OPTIONS_DAILY_DATASET}", params=params,
                         headers={"pwb-api-key": pwb_api_key}, timeout=30)
     if not resp.ok:
         raise requests.exceptions.HTTPError(
@@ -290,6 +296,13 @@ def _pwb_sources(pwb_api_key: str) -> list[tuple[str, str, dict]]:
             response=resp,
         )
     urls = resp.json().get("files", [])
+    if pin is not None:
+        from . import _check_pinned_listing
+
+        _check_pinned_listing(OPTIONS_DAILY_DATASET, urls, pin)
+    from . import revisions as _revisions
+
+    _revisions.record(OPTIONS_DAILY_DATASET, pin)  # None: the API's latest, which no hash names
     return [(urlparse(u).path.rsplit("/", 1)[-1], u, {}) for u in urls]
 
 

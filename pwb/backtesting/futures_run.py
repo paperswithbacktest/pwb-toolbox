@@ -45,6 +45,7 @@ import datetime as _dt
 
 import pandas as pd
 
+from ..datasets import revisions as _revisions
 from .commission import FALLBACK_HALF_SPREAD, _front_month_vintages
 
 DEFAULT_OPTIONS = {
@@ -565,7 +566,10 @@ def run_futures_strategy(indicator_cls, indicator_kwargs, strategy_cls, strategy
     }
     if held:
         report["ranks"] = {r: list(k) for r, k in held.items()}
-    strategy.run_report = {"futures": report, "underfunded": False, "exposure_cap": 1.0, "attempts": 1}
+    strategy.run_report = {"futures": report, "underfunded": False, "exposure_cap": 1.0, "attempts": 1,
+                           "input_revisions": _revisions.read_log(),
+                           "dataset_pins": _revisions.pin_report()}
+    _revisions.clear_log()
     print("Futures: " + ", ".join(
         f"{r} {report['contracts'][r]} contracts, {report['rolls'].get(r, 0)} rolls, fees {fees[r]:,.0f}"
         f" (rolls {roll_fees.get(r, 0.0):,.0f})" for r in legs)

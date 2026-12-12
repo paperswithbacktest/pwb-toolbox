@@ -21,6 +21,8 @@ import requests
 from tqdm import tqdm
 
 from . import prepared_cache as _prepared
+from . import revisions as _revisions
+from .revisions import DatasetRevisionError  # noqa: F401  (re-exported)
 from .nominal import (  # noqa: F401  (re-exported)
     DISTRIBUTION_ROWS,
     NOMINAL_COLUMNS,
@@ -650,6 +652,52 @@ def _env_number(name, default, cast=float):
         return cast(default)
 
 
+def _api_pinned_sha(dataset_name: str):
+    """The commit a pin names for a dataset read through the API, or ``None``."""
+    if _revisions.requested(dataset_name) is None:
+        return None
+    return _pinned_sha(f"paperswithbacktest/{dataset_name}", os.getenv("HF_ACCESS_TOKEN") or None)
+
+
+_API_PINNED_INDEXES: dict = {}
+
+
+def _api_pinned_index(dataset_name: str, sha: str):
+    """``(sha, {path: (size, sha256)})`` of a pinned commit, from the Hub's metadata.
+
+    No fallback: a pinned read that cannot name its files raises, it does not
+    read the latest commit.
+    """
+    key = (dataset_name, sha)
+    if key in _API_PINNED_INDEXES:
+        return _API_PINNED_INDEXES[key]
+    if _hub_offline() or os.getenv("PWB_API_HUB_INDEX", "1").strip() == "0":
+        raise DatasetRevisionError(
+            f"{dataset_name} is pinned to {sha[:12]} and read through the API, which needs the Hub's "
+            "metadata to name that commit's files; the Hub is not consulted "
+            "(PWB_HF_OFFLINE / HF_HUB_OFFLINE / PWB_API_HUB_INDEX=0)"
+        )
+    try:
+        info = HfApi(token=os.getenv("HF_ACCESS_TOKEN") or False).dataset_info(
+            f"paperswithbacktest/{dataset_name}", revision=sha, files_metadata=True, timeout=30
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise DatasetRevisionError(
+            f"revision {sha[:12]} of {dataset_name} cannot be read from the Hub ({type(exc).__name__}: {exc})"
+        ) from exc
+    files = {}
+    for sibling in info.siblings or []:
+        lfs = sibling.lfs
+        digest = None
+        if lfs is not None:
+            digest = lfs.get("sha256") if isinstance(lfs, dict) else getattr(lfs, "sha256", None)
+        if digest and sibling.size:
+            files[sibling.rfilename] = (int(sibling.size), str(digest))
+    out = (info.sha or sha, files)
+    _API_PINNED_INDEXES[key] = out
+    return out
+
+
 def _api_file_index(dataset_name: str):
     """``(commit, {path: (size, sha256)})`` of the dataset on the Hub, or ``None``.
 
@@ -658,6 +706,9 @@ def _api_file_index(dataset_name: str):
     the Hub is not consulted (``PWB_HF_OFFLINE``, ``HF_HUB_OFFLINE``,
     ``PWB_API_HUB_INDEX=0``) or does not answer.
     """
+    pin = _api_pinned_sha(dataset_name)
+    if pin is not None:
+        return _api_pinned_index(dataset_name, pin)
     if dataset_name in _API_INDEXES:
         return _API_INDEXES[dataset_name]
     out = None
@@ -715,6 +766,17 @@ def _api_listing(dataset_name: str, split: str, pwb_api_key: str, revision=None)
             message = message.replace(pwb_api_key, "***")
         raise type(exc)(message, response=getattr(exc, "response", None)) from None
     return resp.json().get("files", [])
+
+
+def _check_pinned_listing(dataset_name: str, files: list, sha: str) -> None:
+    """Every URL of a pinned file list must name the pinned commit."""
+    for url in files:
+        _, revision = _api_file_path(url, dataset_name)
+        if revision != sha:
+            raise DatasetRevisionError(
+                f"{dataset_name} is pinned to {sha[:12]} but the API listed a file at "
+                f"{str(revision)[:12] if revision else 'no revision'}: it cannot serve that commit"
+            )
 
 
 def _api_file_path(url: str, dataset_name: str):
@@ -1169,7 +1231,15 @@ def _load_rows_from_pwb(dataset_name: str, split: str, pwb_api_key: str, symbols
             params["end"] = end
         if not window.rows:
             params["shards"] = "1"
+    pin = _api_pinned_sha(dataset_name)
+    if pin is not None:
+        params["revision"] = pin
     source, revision = _api_rows_fetch(dataset_name, params, pwb_api_key)
+    if pin is not None and not (revision and str(revision).startswith(pin[:7])):
+        raise DatasetRevisionError(
+            f"{dataset_name} is pinned to {pin[:12]} but the API answered rows from "
+            f"{str(revision)[:12] if revision else 'an unnamed revision'}"
+        )
     # The commit the rows were read at, where provenance and the prepared-data
     # cache look for it.
     _API_INDEXES[dataset_name] = (revision, {}) if revision else None
@@ -1196,13 +1266,18 @@ def _load_dataset_from_pwb(dataset_name: str, split: str, pwb_api_key: str, symb
 def _load_shards_from_pwb(dataset_name: str, split: str, pwb_api_key: str, symbols=None,
                           columns=None, window=None) -> pd.DataFrame:
     root = _api_cache_root()
-    index = _api_file_index(dataset_name) if root is not None else None
+    pinned = _api_pinned_sha(dataset_name) is not None
+    index = _api_file_index(dataset_name) if root is not None or pinned else None
     files = None
     if index is not None:
         try:
             files = _api_listing(dataset_name, split, pwb_api_key, revision=index[0])
         except Exception:  # noqa: BLE001 - an API that does not pin: plain list
+            if pinned:
+                raise  # a pin never falls back to the latest commit
             files, index = None, None
+    if pinned:
+        _check_pinned_listing(dataset_name, files, index[0])
     if files is None:
         files = _api_listing(dataset_name, split, pwb_api_key)
     # Read at the commit the Hub index named, or at whatever the API serves
@@ -1245,6 +1320,8 @@ def _list_hf_split_parquet_files(repo_files: list[str], split: str) -> list[str]
 
 
 _HUB_SNAPSHOTS: dict = {}
+#: ``{(repo_id, pin prefix): commit sha}``: a pin resolved to a full commit hash.
+_PIN_SHAS: dict = {}
 #: Repos whose revision came from a local snapshot (offline, or the Hub
 #: unreachable): the option byte cache stays off for them (option_cache).
 _HUB_LOCAL_FALLBACK: set = set()
@@ -1266,6 +1343,126 @@ def _local_snapshot(repo_id: str):
     return os.path.basename(newest), sorted(files)
 
 
+def _local_snapshot_shas(repo_id: str) -> list:
+    """The commits of ``repo_id`` that have a snapshot directory in the Hub cache."""
+    root = os.path.join(HF_HUB_CACHE, f"datasets--{repo_id.replace('/', '--')}", "snapshots")
+    if not os.path.isdir(root):
+        return []
+    return sorted(d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d)))
+
+
+def _local_snapshot_files(repo_id: str, sha: str):
+    """The files of the cached snapshot ``sha`` of ``repo_id``, or ``None``."""
+    base = os.path.join(HF_HUB_CACHE, f"datasets--{repo_id.replace('/', '--')}", "snapshots", sha)
+    if not os.path.isdir(base):
+        return None
+    files = []
+    for dirpath, _dirs, names in os.walk(base):
+        for name in names:
+            files.append(os.path.relpath(os.path.join(dirpath, name), base))
+    return sorted(files)
+
+
+def _hub_offline() -> bool:
+    return os.getenv("PWB_HF_OFFLINE", "0") != "0" or os.getenv("HF_HUB_OFFLINE", "0") not in ("", "0")
+
+
+def _is_connectivity_failure(exc: Exception) -> bool:
+    """True for a Hub that did not answer; False for a Hub that said no (404, 401...)."""
+    from huggingface_hub.errors import HfHubHTTPError
+
+    return not isinstance(exc, HfHubHTTPError)
+
+
+def _pinned_sha(repo_id: str, hf_token):
+    """The commit hash ``PWB_DATASET_REVISIONS`` / ``dataset_revisions`` ask for, or ``None``.
+
+    A prefix is looked for among the snapshots of the Hub cache first (no
+    request), then among the commits of the repository on the Hub. A revision
+    found nowhere, or a prefix of two commits, raises
+    :class:`DatasetRevisionError`: a pin never falls back to the latest commit.
+    """
+    prefix = _revisions.requested(repo_id)
+    if prefix is None:
+        return None
+    memo_key = (repo_id, prefix)
+    if memo_key in _PIN_SHAS:
+        return _PIN_SHAS[memo_key]
+    name = _revisions.short_name(repo_id)
+    sha = None
+    if len(prefix) == 40:
+        sha = prefix
+    else:
+        local = [c for c in _local_snapshot_shas(repo_id) if c.startswith(prefix)]
+        if len(local) > 1:
+            raise DatasetRevisionError(
+                f"revision {prefix!r} of {name} is ambiguous in the cache: {', '.join(c[:12] for c in local)}"
+            )
+        if local:
+            sha = local[0]
+    if sha is None:
+        if _hub_offline():
+            raise DatasetRevisionError(
+                f"revision {prefix!r} of {name} is not in the Hub cache ({HF_HUB_CACHE}) and the Hub is "
+                "not consulted (PWB_HF_OFFLINE / HF_HUB_OFFLINE)"
+            )
+        try:
+            commits = HfApi(token=hf_token).list_repo_commits(repo_id, repo_type="dataset")
+        except Exception as exc:  # noqa: BLE001 - one message for every cause
+            raise DatasetRevisionError(
+                f"revision {prefix!r} of {name}: not in the Hub cache and the Hub's commits could not be "
+                f"listed ({type(exc).__name__}: {exc})"
+            ) from exc
+        found = sorted({c.commit_id for c in commits if str(c.commit_id).startswith(prefix)})
+        if len(found) > 1:
+            raise DatasetRevisionError(
+                f"revision {prefix!r} of {name} is ambiguous on the Hub: {', '.join(c[:12] for c in found)}"
+            )
+        if not found:
+            raise DatasetRevisionError(f"revision {prefix!r} of {name}: no such commit on the Hub")
+        sha = found[0]
+    _PIN_SHAS[memo_key] = sha
+    return sha
+
+
+def _pinned_hub_snapshot(repo_id: str, hf_token, sha: str):
+    """``(sha, files)`` of the commit ``sha``: the Hub's file list, else the cached snapshot's."""
+    key = (repo_id, "pin", sha)
+    if key in _HUB_SNAPSHOTS:
+        snapshot = _HUB_SNAPSHOTS[key]
+        _prepared.note_revision("hub", repo_id, snapshot[0])
+        return snapshot
+    name = _revisions.short_name(repo_id)
+    failure = None
+    snapshot = None
+    if not _hub_offline():
+        try:
+            info = HfApi(token=hf_token).dataset_info(repo_id, revision=sha, files_metadata=False)
+            snapshot = (info.sha or sha, sorted(sibling.rfilename for sibling in info.siblings))
+        except Exception as exc:  # noqa: BLE001
+            if not _is_connectivity_failure(exc):
+                raise DatasetRevisionError(
+                    f"revision {sha[:12]} of {name} cannot be read from the Hub ({type(exc).__name__}: {exc})"
+                ) from exc
+            failure = exc
+            print(f"[datasets] Hub unreachable for {repo_id} ({type(exc).__name__}); "
+                  f"using the local snapshot {sha[:12]}")
+    if snapshot is None:
+        files = _local_snapshot_files(repo_id, sha)
+        if files is None:
+            raise DatasetRevisionError(
+                f"revision {sha[:12]} of {name} is not in the Hub cache ({HF_HUB_CACHE}) and the Hub "
+                "was not consulted or did not answer"
+            ) from failure
+        _HUB_LOCAL_FALLBACK.add(repo_id)
+        snapshot = (sha, files)
+    if not snapshot[0].startswith(sha[:7]):
+        raise DatasetRevisionError(f"{name}: asked for {sha[:12]}, the Hub answered {snapshot[0][:12]}")
+    _HUB_SNAPSHOTS[key] = snapshot
+    _prepared.note_revision("hub", repo_id, snapshot[0])
+    return snapshot
+
+
 def _hub_snapshot(repo_id: str, hf_token: str):
     """``(sha, files)`` of the dataset's current revision: one Hub request per
     dataset and per process, none at all with ``PWB_HF_OFFLINE=1``.
@@ -1279,7 +1476,14 @@ def _hub_snapshot(repo_id: str, hf_token: str):
     cached file without a request; a new commit on the Hub changes the hash and
     downloads what it must. Offline, or when the Hub is unreachable, the newest
     local snapshot is used and said so.
+
+    A dataset pinned by ``PWB_DATASET_REVISIONS`` or
+    ``run_strategy(dataset_revisions=...)`` is read at that commit instead (see
+    :mod:`pwb.datasets.revisions`), and a commit that cannot be found raises.
     """
+    pinned = _pinned_sha(repo_id, hf_token)
+    if pinned is not None:
+        return _pinned_hub_snapshot(repo_id, hf_token, pinned)
     if repo_id in _HUB_SNAPSHOTS:
         snapshot = _HUB_SNAPSHOTS[repo_id]
         _prepared.note_revision("hub", repo_id, snapshot[0])
