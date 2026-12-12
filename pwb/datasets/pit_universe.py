@@ -52,8 +52,9 @@ _ASOF_TOLERANCE = pd.Timedelta(days=7)
 _LOCAL_DIR_ENV = "PWB_PIT_UNIVERSE_DIR"
 
 _cache = {}
-# The pin generation each memoised table was read under (a table put in ``_cache`` by
-# hand, as the tests do, has none and is trusted).
+# The pin generation each memoised table was read under, with the table itself: a
+# ``_cache`` entry that is not that table (put there by hand, as the tests do) has no
+# tag worth honouring and is trusted as it stands.
 _loaded_at = {}
 
 
@@ -79,9 +80,13 @@ def load_pit_universe(top_n: int = 500, min_months: int = 0) -> pd.DataFrame:
     # asks for: forget it (the key stays ``(top_n, min_months)``).
     generation = _revisions.generation()
     key = (top_n, min_months)
-    if key in _loaded_at and _loaded_at[key] != generation:
-        _cache.pop(key, None)
-        _loaded_at.pop(key, None)
+    tag = _loaded_at.get(key)
+    if tag is not None:
+        if _cache.get(key) is not tag[1]:
+            _loaded_at.pop(key, None)  # replaced by hand: not ours to expire
+        elif tag[0] != generation:
+            _cache.pop(key, None)
+            _loaded_at.pop(key, None)
     if key in _cache:
         _revisions.touch(DATASET)
         return _cache[key]
@@ -121,7 +126,7 @@ def load_pit_universe(top_n: int = 500, min_months: int = 0) -> pd.DataFrame:
         df = df[df["tenure"] >= min_months].drop(columns=["tenure"])
     df = df.sort_values(["date", "rank"])[["date", "symbol", "rank"]]
     _cache[key] = df
-    _loaded_at[key] = generation
+    _loaded_at[key] = (generation, df)
     return df
 
 
