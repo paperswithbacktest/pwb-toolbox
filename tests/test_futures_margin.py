@@ -174,3 +174,13 @@ def test_the_default_table_margins_the_volatile_roots_higher():
 
     assert futures_run.DEFAULT_MARGIN_RATE == 0.10
     assert futures_run.DEFAULT_MARGIN_RATES["BTC"] == futures_run.DEFAULT_MARGIN_RATES["VX"] == 0.40
+
+
+def test_a_partial_rate_mapping_keeps_the_other_defaults():
+    from pwb.backtesting import futures_run
+
+    assert futures_run._root_rate({"GC": 0.05}, "GC") == 0.05
+    # naming GC does not drop bitcoin to 10 %
+    assert futures_run._root_rate({"GC": 0.05}, "BTC") == 0.40
+    assert futures_run._root_rate({"GC": 0.05}, "CL") == 0.10
+    assert futures_run._root_rate(0.2, "BTC") == 0.2

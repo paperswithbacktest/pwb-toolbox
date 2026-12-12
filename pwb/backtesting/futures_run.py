@@ -529,7 +529,7 @@ def _add_futures_legs(engine, roots, daily, table, sessions, options, held=None)
     margin_rules = {}
     for root in found:
         if explicit[root] is None:
-            rate = rates.get(root, DEFAULT_MARGIN_RATE) if hasattr(rates, "get") else rates
+            rate = _root_rate(rates, root)
             margin_rules[root] = _margin_by_rate(chains[root], table, specs[root].multiplier,
                                                  float(rate), float(options["maintenance_ratio"]))
         else:
@@ -571,6 +571,15 @@ def _add_futures_legs(engine, roots, daily, table, sessions, options, held=None)
                       "contracts": len(chain), "cost_years": sorted(spreads.get(root, {})),
                       "margin": margin_rules[root]}
     return legs
+
+
+def _root_rate(rates, root) -> float:
+    """The margin rate of ``root``: ``rates`` is one rate for every root, or a mapping that
+    names some roots -- the others keep their default (``DEFAULT_MARGIN_RATES``, else
+    ``DEFAULT_MARGIN_RATE``): ``{"GC": 0.05}`` leaves BTC, ETH and VX at 40 %."""
+    if hasattr(rates, "get"):
+        return float(rates.get(root, DEFAULT_MARGIN_RATES.get(root, DEFAULT_MARGIN_RATE)))
+    return float(rates)
 
 
 def _margin_by_rate(chain, table, multiplier: float, rate: float, maintenance_ratio: float) -> dict:
