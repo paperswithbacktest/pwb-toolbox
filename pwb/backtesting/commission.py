@@ -414,7 +414,7 @@ def get_cost_breakdown(symbols, start_date="2020-01-01", year=None) -> dict:
     return out
 
 
-def _roll_for(symbols, start_date, period_years=None) -> dict:
+def _roll_for(symbols, start_date, period_years=None, extend=True) -> dict:
     """Estimate from daily closes, for the symbols the dataset does not cover.
 
     The prices are usually in memory already: ``run_strategy`` loaded them a
@@ -439,7 +439,7 @@ def _roll_for(symbols, start_date, period_years=None) -> dict:
                 symbol_list=list(symbols),
                 fields=["open", "high", "low", "close"],
                 start_date=start_date,
-                extend=True,
+                extend=bool(extend),
                 **by_period,
             )
     except Exception as exc:  # noqa: BLE001
@@ -742,6 +742,7 @@ def get_cost_schedules(
     active_years=None,
     currencies=None,
     period_years=None,
+    extend=True,
 ) -> tuple[dict, dict]:
     """``({symbol: {year: half_spread}}, {symbol: Cost})`` over the traded span.
 
@@ -773,6 +774,10 @@ def get_cost_schedules(
     ``measured``/``extrapolated`` label, and a symbol with no priced year in
     the span is ``default``. Without ``active_years`` the behaviour is as
     before -- the caller that has the prices is ``run_strategy``.
+
+    ``extend`` -- ``False``: the Roll fallback reads observed prices only
+    (``get_pricing(..., extend=False)``), as ``run_strategy(extend=False)``
+    read its panel; no proxy series before a listing.
 
     ``period_years`` -- read the prices of the Roll fallback that many calendar
     years at a time, as ``run_strategy(load_period_years=N)`` read its panel
@@ -863,10 +868,14 @@ def get_cost_schedules(
         summary[symbol] = Cost(symbol, at_start, source, start_year)
 
     if uncovered:
-        summary.update(
-            _roll_for(uncovered, start_date, period_years)
-            if period_years else _roll_for(uncovered, start_date)
-        )
+        # Keywords only when asked for, so a fallback replaced in a test keeps
+        # the signature it has always had.
+        roll_kwargs = {}
+        if period_years:
+            roll_kwargs["period_years"] = period_years
+        if not extend:
+            roll_kwargs["extend"] = False
+        summary.update(_roll_for(uncovered, start_date, **roll_kwargs))
 
     # A symbol outside the equity universe gets the floor, not Roll, and not
     # the equity pool median either.
