@@ -462,6 +462,62 @@ What was applied is in `strategy.run_report["commission_policy"]` and on one
 `Commission policy: {...}` line. `run_strategy(broker_kwargs={"commission": x})` still
 replaces the measured schemes altogether.
 
+### Replaying a run: dataset revisions
+
+A dataset of the Hub is a git repository, and each republication a commit. A card archived
+last month does not replay to the cent if a table it reads has been revised since, and
+nothing in a NAV says which commit it was computed on. Two additions answer that.
+
+**The journal.** `strategy.run_report["input_revisions"]` is `{dataset: commit sha}` for every
+Hub dataset read since the process started or the previous `run_strategy` returned: the
+prices, the fundamentals the strategy loads itself, the cost tables, the universe. The
+summary prints it on one line, and a card stores it with its NAV:
+
+```
+Input revisions: {"Stocks-Daily-Price": "…", "Stocks-Quarterly-IncomeStatement": "523816a27f6e…", …}
+```
+
+A value of `None` is a read at a revision no hash names (the subscriber API, when the Hub's
+index could not be consulted).
+
+**The pins.** To replay on older commits, pass them to the run:
+
+```python
+strategy = run_strategy(
+    ..., dataset_revisions={"Stocks-Quarterly-IncomeStatement": "6feec987",
+                            "Stocks-Quarterly-BalanceSheet": "09ec9735"})
+```
+
+or set the environment variable, which also pins the `load_dataset` and `get_pricing` calls a
+strategy makes itself, so an archived card is replayed without editing it:
+
+```
+PWB_DATASET_REVISIONS="Stocks-Quarterly-IncomeStatement=6feec987,Stocks-Quarterly-BalanceSheet=09ec9735"
+```
+
+- A revision is a commit hash or a prefix of at least seven hexadecimal digits that names one
+  commit; the argument wins over the variable for the same dataset. `paperswithbacktest/` in
+  front of the name is accepted.
+- A dataset that is not listed is read at its latest commit, as before.
+- A revision found neither in the Hub cache nor on the Hub, a prefix of two commits, or a
+  malformed value raises `DatasetRevisionError`. A pin never falls back to the latest commit,
+  not even for the cost tables, which otherwise degrade to Roll when unreadable.
+- A prefix is looked for among the snapshots of the Hub cache first, so a replay offline
+  (`PWB_HF_OFFLINE=1`) works on the commits already downloaded. Otherwise the Hub is asked for
+  the commit's file list, and only the shards of the window (`load_period_years`, `start` and
+  `end`) are downloaded, at that commit. A gated dataset uses the token the loader already uses.
+- Through the subscriber API (`PWB_API_KEY`) the file list is asked at the pinned commit and
+  must come back at it; the Hub's metadata names the commit's files. A subscriber whose
+  Hub access cannot read that metadata (no `HF_ACCESS_TOKEN` on a gated dataset, `PWB_HF_OFFLINE`)
+  gets `DatasetRevisionError`, never the latest commit; a prefix is also resolved against
+  the Hub's commit list, so without a token it must name a commit already in the cache.
+- `run_report["dataset_pins"]` gives `requested`, `unused` (pins no load read: a mistyped name
+  would otherwise read the latest commit unnoticed, and a warning is printed) and `mismatched`.
+- A pinned run has its own entries in the prepared-data cache, keyed on the commit.
+
+When an archived card no longer replays, run it with the commits stored in its
+`input_revisions`: if the NAV comes back, the data moved; if not, the code did.
+
 ### Checks
 
 Every `run_strategy` computes four checks, like a CI run, and attaches them to the

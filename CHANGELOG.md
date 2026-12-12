@@ -3,7 +3,47 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
-## 0.2.11 (unreleased): futures margins, `add_cash` flows, the reinvested same-book gross
+## 0.2.12 (unreleased): which dataset revision a run read, and replaying an older one
+
+0.2.12 is the one publication of three lots, described below: this section (journal and
+pin of the dataset revisions a run reads, #150), 0.2.11 (futures margin, `add_cash` flows,
+routes, reinvested same-book gross, #149) and 0.2.10 (`decision_time` look-ahead through
+data the strategy loads, one session of lag, and the memory of the minute read, #148).
+0.2.10 and 0.2.11 were not published on their own.
+
+A republication of a Hub table (`Stocks-Quarterly-IncomeStatement`, 11 Dec. 2026: 6 848 rows
+added, 9 609 revised) made archived cards stop replaying to the cent, and nothing in the
+run said whether the data or the code had moved. Additive; a run that sets no pin reads
+and returns what it did.
+
+- **Journal.** `run_report["input_revisions"]` is `{dataset: commit sha}` of every Hub
+  dataset read since the process started or the previous run ended (prices, fundamentals a
+  strategy loads itself, cost tables, universe, options), printed as `Input revisions: {...}`.
+  `pwb.datasets.revisions.read_log()` gives the same outside a run. The futures path
+  exports it too.
+- **Pins.** `run_strategy(..., dataset_revisions={"Name": "sha"})` and the environment
+  variable `PWB_DATASET_REVISIONS="Name=sha,Name=sha"` read the named datasets at an older
+  commit, for the harness's loads and for the `load_dataset` / `get_pricing` calls a card
+  makes itself, without editing it. A prefix of seven digits or more is enough when it names
+  one commit (looked for in the Hub cache first, then on the Hub); the argument wins over the
+  variable. A dataset that is not listed reads the latest commit. A revision found nowhere,
+  an ambiguous prefix or a malformed value raises `DatasetRevisionError`; a pin never falls
+  back to the latest commit, and the cost tables, which degrade to Roll when unreadable,
+  raise instead. Shard windows (`load_period_years`, `start`/`end`), multi-file datasets,
+  the disk caches and gated datasets (the loader's token) follow the pinned commit; through
+  the subscriber API the file list is asked at the commit and checked. A pin no load used
+  (a mistyped name) is reported in `run_report["dataset_pins"]` and warned.
+- **Tables read once per process.** The point-in-time universe, the cost and lambda tables,
+  the catalogue index, the options cost model and the margin rate series are memoised for
+  the process: a memo is now dropped when the pins change (a second run of a pool process
+  with another pin read the first run's table) and every memo hit is journalled again (the
+  second run's `input_revisions` lacked those tables), and the prepared-data cache no longer
+  resolves a cost table with the revision read before the pin. A run that raises no longer
+  leaves its reads in the journal of the next one.
+- Documented in `python -m pwb.docs backtesting` ("Replaying a run: dataset revisions").
+  Version 0.2.12 follows #148 (0.2.10) and #149 (0.2.11), merged before it.
+
+## 0.2.11 (published in 0.2.12): futures margins, `add_cash` flows, the reinvested same-book gross
 
 Four defects of the engine found by the Sharpe lot 5b (sharpefix5b, 11 Dec. 2026), and
 one argument. 0.2.10 is the `decision_time` release (#148).
@@ -52,7 +92,7 @@ one argument. 0.2.10 is the `decision_time` release (#148).
   no proxy series before an ETF's listing. Default `True`, unchanged. Replaces the cards
   that patched `pwb.datasets.get_pricing` for it. `run_report["extend"]` records it.
 
-## 0.2.10 (unreleased): `decision_time` without look-ahead from loaded data, and under 4 GB
+## 0.2.10 (published in 0.2.12): `decision_time` without look-ahead from loaded data, and under 4 GB
 
 Two defects of `run_strategy(..., decision_time=...)` (#116, since 0.2.6), found by a
 pilot of 30 strategies on 11 Dec. 2026.

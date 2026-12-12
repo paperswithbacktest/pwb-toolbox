@@ -77,6 +77,7 @@ import math
 
 import pandas as pd
 
+from ..datasets import revisions as _revisions
 from . import cash_flows as _cash_flows
 from .commission import FALLBACK_HALF_SPREAD, _front_month_vintages
 
@@ -764,7 +765,10 @@ def run_futures_strategy(indicator_cls, indicator_kwargs, strategy_cls, strategy
     strategy.borrow_cost = 0.0
     strategy.run_report = {"futures": report, "underfunded": False, "exposure_cap": 1.0, "attempts": 1,
                            "funding": funding, "margin": margin, "borrow": borrow,
-                           "cash_flows": cash_flows, "same_book": same_book, "extend": bool(extend)}
+                           "cash_flows": cash_flows, "same_book": same_book, "extend": bool(extend),
+                           "input_revisions": _revisions.read_log(),
+                           "dataset_pins": _revisions.pin_report()}
+    _revisions.clear_log()
     print("Futures: " + ", ".join(
         f"{r} {report['contracts'][r]} contracts, {report['rolls'].get(r, 0)} rolls, fees {fees[r]:,.0f}"
         f" (rolls {roll_fees.get(r, 0.0):,.0f})" for r in legs)
