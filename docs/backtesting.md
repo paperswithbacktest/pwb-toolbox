@@ -463,7 +463,10 @@ PWB_DATASET_REVISIONS="Stocks-Quarterly-IncomeStatement=6feec987,Stocks-Quarterl
   the commit's file list, and only the shards of the window (`load_period_years`, `start` and
   `end`) are downloaded, at that commit. A gated dataset uses the token the loader already uses.
 - Through the subscriber API (`PWB_API_KEY`) the file list is asked at the pinned commit and
-  must come back at it; the Hub's metadata names the commit's files.
+  must come back at it; the Hub's metadata names the commit's files. A subscriber whose
+  Hub access cannot read that metadata (no `HF_ACCESS_TOKEN` on a gated dataset, `PWB_HF_OFFLINE`)
+  gets `DatasetRevisionError`, never the latest commit; a prefix is also resolved against
+  the Hub's commit list, so without a token it must name a commit already in the cache.
 - `run_report["dataset_pins"]` gives `requested`, `unused` (pins no load read: a mistyped name
   would otherwise read the latest commit unnoticed, and a warning is printed) and `mismatched`.
 - A pinned run has its own entries in the prepared-data cache, keyed on the commit.
