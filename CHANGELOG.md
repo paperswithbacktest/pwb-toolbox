@@ -14,8 +14,9 @@ pilot of 30 strategies on 11 Dec. 2026.
   of a `decision_time` run, what those two functions hand to the strategy's code is now
   the frame one session earlier (`pwb.datasets.session_lag`): a daily series reads on
   date *t* the name's row of the session before (its first row is dropped); any other
-  dated frame moves to the next business day; intraday frames are left as they are and
-  reported. The harness's own reads (panel, minute bars, cost tables) are not lagged.
+  dated frame moves to the next business day; a `datetime` column of midnights counts as
+  dates (`All-Daily-RiskIndicators`, the short-volume files); frames with a time of day
+  (intraday bars, news) are left as they are and reported. The harness's own reads (panel, minute bars, cost tables) are not lagged.
   `pwb.datasets.lagged_daily_data()` lags a whole script, for a runner that executes it.
   This replaces the warning documented by #147 (merged after 0.2.9 was published).
 - **The `execution` check sees it.** It reads the whole script, not only the strategy's

@@ -334,9 +334,10 @@ units of the daily `volume` (shares adjusted for every later split).
   decision. During the run of a `decision_time` backtest, what those two functions hand to
   the strategy's code is lagged one session (`pwb.datasets.session_lag`): a daily series
   reads, on date *t*, the name's row of the session before; any other dated frame
-  (quarterly figures, events) moves to the next business day; intraday frames are left
-  as they are. The harness's own reads are not lagged. Daily data the script read before
-  the engine loop (at import, or before `run_strategy` and passed in `strategy_kwargs`)
+  (quarterly figures, events) moves to the next business day; a `datetime` column of
+  midnights counts as dates (the daily files stamped `datetime`); frames with a time of
+  day (intraday bars, news) are left as they are and reported. The harness's own reads
+  are not lagged. Daily data the script read before the engine loop (at import, or before `run_strategy` and passed in `strategy_kwargs`)
   never saw the lag: the `execution` check fails such a run, and a runner can execute the
   whole script inside `pwb.datasets.lagged_daily_data()` to lag those reads too. A
   strategy whose code (the whole script, not only its classes) calls `load_dataset` or

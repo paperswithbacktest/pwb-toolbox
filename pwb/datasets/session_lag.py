@@ -19,8 +19,12 @@ earlier**:
 * any other frame keyed by ``date`` (quarterly figures, events, several rows
   a day): each date moves to the next business day, the first day the row
   could have been read at a decision taken before the close;
-* frames stamped by ``datetime`` (intraday bars, news) or without a date are
-  returned as they are and counted, for the ``execution`` check to report.
+* a frame stamped by ``datetime`` instead of ``date`` is the same when every
+  stamp is a midnight (a daily series that happens to be named ``datetime``:
+  ``All-Daily-RiskIndicators``, the short-volume files, the weekly files);
+* frames stamped by ``datetime`` with a time of day (intraday bars, news) or
+  without a date are returned as they are and counted, for the ``execution``
+  check to report.
 
 Only the strategy's reads are lagged. A read is the strategy's when, walking
 out from the call, the first frame outside ``pwb`` is not the engine
@@ -179,13 +183,33 @@ def _dataset_name(function, args, kwargs) -> str:
     return f"get_pricing({listed}{more})"
 
 
+def _midnights(stamps) -> bool:
+    """Whether every stamp is a midnight: a ``datetime`` column that holds dates."""
+    try:
+        parsed = pd.to_datetime(stamps, errors="coerce").dropna()
+        if parsed.empty:
+            return False
+        return bool((parsed == parsed.dt.normalize()).all())
+    except Exception:  # noqa: BLE001 - an unreadable column is not a date
+        return False
+
+
+def _date_column(frame: pd.DataFrame):
+    """The column that dates a frame's rows: ``date``, or a ``datetime`` of midnights; else ``None``."""
+    if "date" in frame.columns:
+        return "date"
+    if "datetime" in frame.columns and _midnights(frame["datetime"]):
+        return "datetime"
+    return None
+
+
 def _kind(value) -> str:
     """``daily`` (keyed by date), ``intraday`` (stamped by datetime) or ``undated``."""
     if isinstance(value, (pd.DataFrame, pd.Series)):
         if isinstance(value.index, pd.DatetimeIndex):
             return "daily"
         if isinstance(value, pd.DataFrame):
-            if "date" in value.columns:
+            if _date_column(value) is not None:
                 return "daily"
             if "datetime" in value.columns:
                 return "intraday"
@@ -226,9 +250,10 @@ def lag_frame(frame: pd.DataFrame) -> tuple[pd.DataFrame, str]:
     """``(frame one session earlier, how)``; ``how`` is ``row``, ``business_day`` or ``none``."""
     if isinstance(frame.index, pd.DatetimeIndex):
         return lag_panel(frame.sort_index()), "row"
-    if "date" not in frame.columns or frame.empty:
+    column = _date_column(frame)
+    if column is None or frame.empty:
         return frame, "none"
-    dates = pd.to_datetime(frame["date"], errors="coerce")
+    dates = pd.to_datetime(frame[column], errors="coerce")
     if dates.isna().any():
         return frame, "none"
     groups = frame["symbol"].astype(str).to_numpy() if "symbol" in frame.columns else None
@@ -243,7 +268,7 @@ def lag_frame(frame: pd.DataFrame) -> tuple[pd.DataFrame, str]:
         rows, prev = order[at], order[at - 1]
         back = np.argsort(rows, kind="stable")  # the caller's row order
         rows, prev = rows[back], prev[back]
-        keys = [c for c in ("symbol", "date") if c in frame.columns]
+        keys = [c for c in ("symbol", column) if c in frame.columns]
         out = frame[keys].take(rows)
         for column in frame.columns:
             if column not in keys:
@@ -253,10 +278,10 @@ def lag_frame(frame: pd.DataFrame) -> tuple[pd.DataFrame, str]:
         return out, "row"
     moved = dates + pd.offsets.BDay(1)
     out = frame.copy()
-    if pd.api.types.is_datetime64_any_dtype(frame["date"].dtype):
-        out["date"] = moved.to_numpy()
+    if pd.api.types.is_datetime64_any_dtype(frame[column].dtype):
+        out[column] = moved.array
     else:
-        out["date"] = moved.dt.date.to_numpy()
+        out[column] = moved.dt.date.to_numpy()
     return out, "business_day"
 
 

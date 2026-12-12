@@ -586,6 +586,40 @@ class SessionLagTest(unittest.TestCase):
         self.assertEqual(list(out["date"]), [pd.Timestamp("2020-04-01").date(), pd.Timestamp("2020-07-06").date()])
         self.assertEqual(list(out["eps"]), [1.0, 2.0])
 
+    def test_a_daily_series_stamped_by_datetime_at_midnight_is_lagged_too(self):
+        # ``All-Daily-RiskIndicators``, the daily short-volume files: a ``datetime`` column of midnights
+        days = pd.bdate_range("2020-01-06", periods=4)
+        frame = pd.DataFrame({"symbol": "A", "datetime": days, "close": [10.0, 11.0, 12.0, 13.0]})
+        out, how = session_lag.lag_frame(frame)
+        self.assertEqual(how, "row")
+        self.assertEqual(list(out["datetime"]), list(days[1:]))
+        self.assertEqual(list(out["close"]), [10.0, 11.0, 12.0])
+        weekly = pd.DataFrame({"symbol": "A", "datetime": pd.to_datetime(["2020-01-03", "2020-01-10"]),
+                               "short": [1.0, 2.0]})
+        out, how = session_lag.lag_frame(weekly)
+        self.assertEqual(how, "business_day")
+        self.assertEqual(list(out["datetime"]), list(pd.to_datetime(["2020-01-06", "2020-01-13"])))
+        self.assertEqual(session_lag._kind(frame), "daily")
+
+    def test_a_datetime_frame_with_a_time_of_day_stays_intraday(self):
+        stamps = pd.to_datetime(["2020-01-06 09:30", "2020-01-06 15:55"])
+        news = pd.DataFrame({"symbol": "A", "datetime": stamps, "score": [1.0, 2.0]})
+        self.assertEqual(session_lag._kind(news), "intraday")
+        out, how = session_lag.lag_frame(news)
+        self.assertEqual(how, "none")
+        pd.testing.assert_frame_equal(out, news)
+
+    def test_a_loader_returning_a_midnight_datetime_series_is_lagged_inside_the_block(self):
+        days = pd.bdate_range("2020-01-06", periods=4)
+        frame = pd.DataFrame({"symbol": "A", "datetime": days, "close": [10.0, 11.0, 12.0, 13.0]})
+        loader = session_lag.lag_strategy_reads("load_dataset")(lambda *a, **k: frame.copy())
+        start = session_lag.journal_mark()
+        with session_lag.lagged_daily_data("15:50"):
+            lagged = loader("X-Daily-Y")
+        self.assertEqual(list(lagged["close"]), [10.0, 11.0, 12.0])
+        self.assertEqual(session_lag.summarize(session_lag.journal_since(start))["lagged"], 1)
+        self.assertEqual(len(loader("X-Daily-Y")), 4)  # outside the block nothing is lagged
+
     def test_a_panel_lags_column_by_column_and_keeps_its_holes(self):
         idx = pd.bdate_range("2020-01-06", periods=4)
         panel_ = pd.DataFrame({"A": [1.0, 2.0, np.nan, 4.0], "B": [np.nan, 5.0, 6.0, 7.0]}, index=idx)
