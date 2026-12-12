@@ -23,6 +23,7 @@ from tqdm import tqdm
 from . import prepared_cache as _prepared
 from . import revisions as _revisions
 from .revisions import DatasetRevisionError  # noqa: F401  (re-exported)
+from . import session_lag as _session_lag
 from .nominal import (  # noqa: F401  (re-exported)
     DISTRIBUTION_ROWS,
     NOMINAL_COLUMNS,
@@ -1266,6 +1267,17 @@ def _load_dataset_from_pwb(dataset_name: str, split: str, pwb_api_key: str, symb
 
 def _load_shards_from_pwb(dataset_name: str, split: str, pwb_api_key: str, symbols=None,
                           columns=None, window=None) -> pd.DataFrame:
+    window = _loader_window(window)
+    sources = _pwb_shard_sources(dataset_name, split, pwb_api_key, window)
+    if not sources:
+        return _empty_frame(columns)
+    return _read_parquet_files(sources, desc=f"Load {dataset_name}", symbols=symbols,
+                               columns=columns, window=_row_window(window),
+                               memo=_UNMEMOISED_DATASET.get() != dataset_name)
+
+
+def _pwb_shard_sources(dataset_name: str, split: str, pwb_api_key: str, window) -> list:
+    """The local copies of the API's shards that ``window`` needs (all without one), fetched if missing."""
     root = _api_cache_root()
     pinned = _api_pinned_sha(dataset_name) is not None
     index = _api_file_index(dataset_name) if root is not None or pinned else None
@@ -1287,14 +1299,10 @@ def _load_shards_from_pwb(dataset_name: str, split: str, pwb_api_key: str, symbo
     if not files:
         raise ValueError(f"No files available for dataset '{dataset_name}' and split '{split}'")
 
-    window = _loader_window(window)
     files = _shards_in_window(files, window, dataset_name)
     if not files:
-        return _empty_frame(columns)
-    sources = _api_fetch_all(dataset_name, files, index, root)
-    return _read_parquet_files(sources, desc=f"Load {dataset_name}", symbols=symbols,
-                               columns=columns, window=_row_window(window),
-                               memo=_UNMEMOISED_DATASET.get() != dataset_name)
+        return []
+    return _api_fetch_all(dataset_name, files, index, root)
 
 
 def _list_hf_split_parquet_files(repo_files: list[str], split: str) -> list[str]:
@@ -1515,6 +1523,17 @@ def _hub_snapshot(repo_id: str, hf_token: str):
 
 def _load_dataset_from_hf(dataset_name: str, split: str, hf_token: str, symbols=None,
                           columns=None, window=None) -> pd.DataFrame:
+    window = _loader_window(window)
+    local_files = _hf_shard_sources(dataset_name, split, hf_token, window)
+    if not local_files:
+        return _empty_frame(columns)
+    return _read_parquet_files(local_files, desc=f"Load {dataset_name}", symbols=symbols,
+                               columns=columns, window=_row_window(window),
+                               memo=_UNMEMOISED_DATASET.get() != dataset_name)
+
+
+def _hf_shard_sources(dataset_name: str, split: str, hf_token: str, window) -> list:
+    """The Hub cache's copies of the shards ``window`` needs (all without one), downloaded if missing."""
     repo_id = f"paperswithbacktest/{dataset_name}"
     sha, repo_files = _hub_snapshot(repo_id, hf_token)
     parquet_files = _list_hf_split_parquet_files(repo_files, split)
@@ -1522,10 +1541,9 @@ def _load_dataset_from_hf(dataset_name: str, split: str, hf_token: str, symbols=
         raise ValueError(f"No parquet files found for split '{split}' in dataset '{repo_id}'.")
     # Only the shards of the window are downloaded: a month of 1-minute stock
     # bars is ~350 MB, the whole table ~75 GB.
-    window = _loader_window(window)
     parquet_files = _shards_in_window(parquet_files, window, dataset_name)
     if not parquet_files:
-        return _empty_frame(columns)
+        return []
 
     iterator = tqdm(parquet_files, desc=f"HF {dataset_name}", unit="file") if len(parquet_files) > 1 else parquet_files
     local_files = [
@@ -1538,9 +1556,34 @@ def _load_dataset_from_hf(dataset_name: str, split: str, hf_token: str, symbols=
         )
         for file_name in iterator
     ]
-    return _read_parquet_files(local_files, desc=f"Load {dataset_name}", symbols=symbols,
-                               columns=columns, window=_row_window(window),
-                               memo=_UNMEMOISED_DATASET.get() != dataset_name)
+    return local_files
+
+
+def shard_sources(path, start=None, end=None, *, split="train", use_hf=False):
+    """Local copies of the shards of ``path`` that hold ``[start, end]``, downloaded if missing.
+
+    The files ``load_dataset`` would read, through the same route (the PWB
+    API with ``PWB_API_KEY``, the Hub otherwise), for a caller that reads them
+    piece by piece with :func:`_read_one_parquet` -- the minute bars of
+    ``decision_time``, a day at a time. ``None`` when the key only opens
+    filtered rows (a free account's showcase key): the caller then goes
+    through ``load_dataset``.
+    """
+    name = str(path).strip().removeprefix("paperswithbacktest/")
+    window = _Window(start, end) if start is not None or end is not None else None
+    pwb_api_key = _get_pwb_api_key()
+    if pwb_api_key and not use_hf:
+        if _API_ACCESS.get(_key_id(pwb_api_key)) == "showcase":
+            return None
+        try:
+            return _pwb_shard_sources(name, split, pwb_api_key, window)
+        except ShowcaseOnlyError:
+            _API_ACCESS[_key_id(pwb_api_key)] = "showcase"
+            return None
+    hf_token = os.getenv("HF_ACCESS_TOKEN")
+    if not hf_token:
+        raise ValueError("Set PWB_API_KEY or HF_ACCESS_TOKEN to load datasets.")
+    return _hf_shard_sources(name, split, hf_token, window)
 
 STOCKS_DAILY_DATASET = "Stocks-Daily-Price"
 
@@ -2354,7 +2397,9 @@ def _warn_unbounded_minute(name: str, symbols) -> None:
         f"the months you need are downloaded, e.g. load_dataset({name!r}, symbols=['SPY'], "
         f"start='2024-01-01', end='2024-03-31', columns=[{price!r}, 'volume']).",
         UnboundedMinuteLoadWarning,
-        stacklevel=4,
+        # load_dataset, the prepared-data cache and the session lag (``session_lag``)
+        # stand between this function and the caller
+        stacklevel=5,
     )
 
 
@@ -3215,6 +3260,24 @@ class _Routes(dict):
         return self
 
 
+def _routes_in_panel(routes: dict, symbols) -> "_Routes":
+    """``routes`` cut to the columns the final panel holds.
+
+    The routing before the load names every candidate a bare ticker was read
+    under: a reused ticker's dated names (``HYG_20040511`` routed to
+    ``StructuredProducts-Daily-Price``) and the losers of an ETF/stock
+    collision. Their rows are dropped or renamed to the bare ticker, so no
+    column carries them; left in the routes, they made ``margin="auto"`` read
+    a 100 % ETF panel as mixed and run it on the cash account (0.2.8, mamf).
+    """
+    keep = set(symbols)
+    out = _Routes()
+    for name, repo_id in routes.items():
+        if name in keep:
+            out[name] = repo_id
+    return out
+
+
 def _loaded_routes(grouped: dict, loaded: dict, resolved: set) -> dict:
     """``{symbol: repository}`` -- where each column of ``get_pricing`` was read from.
 
@@ -3517,6 +3580,7 @@ def _pricing_by_period_reads(grouped, by_period, periods, *, contested, reused, 
     )
     prices = pd.DataFrame(values.T, index=index, columns=columns_index, copy=False)
     del values
+    routes = _routes_in_panel(routes, {sym for sym, _ in labels})
     if keep_single_level:
         if isinstance(prices.columns, pd.MultiIndex):
             prices.columns = [
@@ -3863,6 +3927,13 @@ def get_pricing(
         df[field] = np.nan
     prices = df.pivot_table(values=fields, index=df.index, columns="symbol")
     prices = prices.swaplevel(axis=1).sort_index(axis=1)
+    # Only the columns the panel holds: a candidate whose rows were dropped
+    # (a reused ticker's losing dated name) has no column and no route.
+    routes = _routes_in_panel(
+        routes,
+        prices.columns.get_level_values(0) if isinstance(prices.columns, pd.MultiIndex)
+        else prices.columns,
+    )
 
     if keep_single_level:
         if isinstance(prices.columns, pd.MultiIndex):
@@ -3874,6 +3945,15 @@ def get_pricing(
     # ticker's class (stock, ETF, index...) is decided here and nowhere else.
     prices.attrs["pwb_routes"] = routes
     return prices
+
+
+# Under ``decision_time`` the daily data the strategy's code loads itself is
+# handed over one session earlier (``session_lag``); the harness's own reads
+# are not. Outermost, around the prepared-data cache: what the cache keeps is
+# the frame as read, never a lagged one.
+load_dataset = _session_lag.lag_strategy_reads("load_dataset")(load_dataset)
+get_pricing = _session_lag.lag_strategy_reads("get_pricing")(get_pricing)
+lagged_daily_data = _session_lag.lagged_daily_data
 
 
 from .options import OPTIONS_DAILY_DATASET, load_option_chain  # noqa: E402  (needs _hub_snapshot above)

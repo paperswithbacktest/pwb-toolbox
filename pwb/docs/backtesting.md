@@ -283,6 +283,33 @@ unchanged. `strategy.run_report["margin"]`, printed on one line when the run bor
 Margin: {"account": "reg_t", "max_debit": 2113.4, "interest": 18.27, "days_in_margin": 41, "financed_orders": 12, "reg_t_refusals": 0, "margin_calls": 0}
 ```
 
+### Cash a strategy books itself: `add_cash`, and the same-book gross
+
+A strategy may book P&L or a cost as cash, `self.broker.add_cash(x)`, without an order
+(an intraday rule settled at the close, a switching cost). `run_report["cash_flows"]`
+counts those flows (number, total, by sign, `pending_at_end`); they reach the NAV on the
+next bar. When no order was submitted and flows exist, `run_report["funding"]["status"]`
+and `run_report["margin"]["status"]` are `"not_checked"`: no check saw the book, whatever
+its leverage. Mark a cost so the gross adds it back:
+
+```python
+self.broker.add_cash(pnl)                    # P&L, as before
+self.broker.add_cash(-fee, kind="cost")      # a cost
+```
+
+Every NAV point carries the costs that have reached it -- commissions, short borrow,
+`kind="cost"` flows -- and the run gives two gross NAVs of the same orders:
+`strategy.nav_gross_samebook_reinvested`, the reference (each day's costs added to that
+day's return, `r_gross = r_net + (C_t - C_{t-1}) / NAV_{t-1}`, compounded), and
+`strategy.nav_gross_samebook` (net NAV + cumulative costs, not reinvested: kept to
+reproduce archived figures; biased once the costs are large against the NAV).
+`run_report["same_book"]` has the totals; `pwb.backtesting.samebook_reinvested(net,
+gross)` converts an archived pair of series.
+
+`run_strategy(..., extend=False)` reads observed prices only (`get_pricing(...,
+extend=False)`): no proxy series before an ETF's listing, in the panel, the cost
+schedule and the futures path. The default, `True`, is unchanged.
+
 ### Price filters: `data.nominal`
 
 `data.close` is the close back-adjusted for every later split and dividend: AAPL on
@@ -328,14 +355,24 @@ ETFs only (the names of `Stocks-Daily-Price` and `ETFs-Daily-Price`), from Janua
 bars before the first cut are dropped. `volume` is the volume traded up to the cut, in the
 units of the daily `volume` (shares adjusted for every later split).
 
-- **Daily data the strategy loads itself is not cut: the backtest can look ahead.** Only
-  the engine's feeds are cut. A series the strategy loads itself (`load_dataset`,
-  `get_pricing` called by the strategy, e.g. the day's VIX or SPX close) still holds the
-  full-day close, so a 15:50 decision can read that day's close. Shift such a series by one
-  day or cut it yourself; read prices of traded names from `d.high[0]`, `d.low[0]`,
-  `d.close[0]`. The `execution` check says "strategy-loaded daily data are not cut", and
-  warns only when the call is in the source of the strategy's classes: a loader elsewhere
-  in the module whose result is passed in through `strategy_kwargs` still passes.
+- **Daily data the strategy loads itself comes one session earlier.** The cut reaches
+  the engine's feeds only; a series the strategy loads itself (`load_dataset`,
+  `get_pricing`, e.g. the VIX or the S&P 500 close) holds the day's close, after the
+  decision. During the run of a `decision_time` backtest, what those two functions hand to
+  the strategy's code is lagged one session (`pwb.datasets.session_lag`): a daily series
+  reads, on date *t*, the name's row of the session before; any other dated frame
+  (quarterly figures, events) moves to the next business day; a `datetime` column of
+  midnights counts as dates (the daily files stamped `datetime`); frames with a time of
+  day (intraday bars, news) are left as they are and reported. The harness's own reads
+  are not lagged. Daily data the script read before the engine loop (at import, or before
+  `run_strategy` and passed in `strategy_kwargs`) never saw the lag: the `execution` check
+  fails that run and every later `decision_time` run of the same script (the reads of the
+  script that calls `run_strategy` and of the files of its strategy classes), and a runner
+  can execute the whole script inside `pwb.datasets.lagged_daily_data()` to lag those
+  reads too. A
+  strategy whose code (the whole script, not only its classes) calls `load_dataset` or
+  `get_pricing` warns; `run_report["decision_time"]["strategy_reads"]` counts the reads.
+  Read the traded names from `d.high[0]`, `d.low[0]`, `d.close[0]`.
 - **No cut, no fill.** A last trade older than `decision_max_staleness` minutes (default
   30), a day without minute bars, or a rejected adjustment factor leaves the day without a
   cut: the feed repeats the previous cut and every order sent on that bar is refused.
@@ -350,11 +387,18 @@ units of the daily `volume` (shares adjusted for every later split).
   day's factor. AAPL (2014 7-for-1, 2020 4-for-1) and NVDA (2021 4-for-1, 2024
   10-for-1) cross their splits without a jump in price or volume.
 - **Period loading.** `load_period_years=N` reads the daily panel by period as without
-  `decision_time`; the minute file is read one month at a time either way.
+  `decision_time`; the minute file is read one session at a time either way.
+- **Names without minute bars.** A name of the panel with daily bars but not a single cut
+  (no minute bar at all: 133 dated names of the S&P 500 point-in-time universe, such as
+  `ACI_20160111`) leaves the panel, listed in `run_report["decision_time"]
+  ["names_without_cut"]`. Up to 0.2.9 the first one stopped the run with a `TypeError`.
 - **Time zone and cost.** Bars are stamped in New York time (checked on a real shard,
-  `PWB_HUB_TESTS=1`). The file is read one monthly shard at a time (~350 MB each,
-  downloaded once into the Hub cache) and reduced to one row per day and name before the
-  next one.
+  `PWB_HUB_TESTS=1`). The file is one monthly shard (~350 MB each, downloaded once into
+  the Hub cache), sorted by day: each month's shard is fetched once, then read one
+  regular session (09:30-15:59) at a time, only that day's row groups, and reduced to one
+  row per day and name (in whole minutes, without a string per bar) before the next day.
+  A 15:50 run on the S&P 500 point-in-time universe 2010-2026 peaks at 3.5 GB (7.6 GB,
+  then a crash, in 0.2.9).
 
 ### Long-short by quantiles
 
@@ -577,9 +621,20 @@ The contracts are those the rolled series hold at ranks 1 and 2 (`add_futures(..
 ranks=(1, 2))`), hidden from `self.datas`; other `symbols` trade as usual from the first
 futures session (April 2017). `futures_options` sets `roll` (`"volume"`, `"date"` or a
 rule), `days_before`, `cycle`, `ranks`, `adjust`, `at_expiry` (`"raise"`: a contract
-held past its last trading date stops the run), `margins`, `end`. This path does not run
-the funding re-runs nor the point-in-time guards. The strategy returned carries
-`rollers`, `futures_fees`, `roll_fees`, `forced_closes` and `run_report["futures"]`.
+held past its last trading date stops the run), `margins`, `margin_rate`,
+`maintenance_ratio`, `end`. This path does not run the funding re-runs nor the
+point-in-time guards. The strategy returned carries `rollers`, `futures_fees`,
+`roll_fees`, `forced_closes` and `run_report["futures"]`.
+
+Every contract posts a margin from cash (since 0.2.11): an initial margin of 10 % of its
+notional on the day it enters the ranks the run trades (`margin_rate`; 40 % for the bitcoin, ether and VIX
+roots), a maintenance margin of 90 % of that
+(`maintenance_ratio`). An opening order the cash cannot margin is refused; an equity
+under the book's maintenance margin is a margin call that cuts the positions pro rata.
+`margins` (per contract, or `{root: number}`) replaces the rate for the roots it names,
+`margins=0` posts none (the behaviour up to 0.2.10: any notional, nothing refused).
+`run_report` carries `funding`, `margin` (`account: "futures"`, `max_initial_margin_to_nav`,
+`max_gross_notional_to_nav`, `refusals`, `margin_calls`) and `borrow` (`total: 0`).
 
 A root named `{"root": "CL", "ranks": (1, 2)}` is held in each rank at once: feed `"CL"`
 for the first month, `"CL_2"` for the second (the same roll rule at rank 2,

@@ -5,6 +5,12 @@ with 0.1.56.
 
 ## 0.2.12 (unreleased): which dataset revision a run read, and replaying an older one
 
+0.2.12 is the one publication of three lots, described below: this section (journal and
+pin of the dataset revisions a run reads, #150), 0.2.11 (futures margin, `add_cash` flows,
+routes, reinvested same-book gross, #149) and 0.2.10 (`decision_time` look-ahead through
+data the strategy loads, one session of lag, and the memory of the minute read, #148).
+0.2.10 and 0.2.11 were not published on their own.
+
 A republication of a Hub table (`Stocks-Quarterly-IncomeStatement`, 11 Dec. 2026: 6 848 rows
 added, 9 609 revised) made archived cards stop replaying to the cent, and nothing in the
 run said whether the data or the code had moved. Additive; a run that sets no pin reads
@@ -35,7 +41,91 @@ and returns what it did.
   resolves a cost table with the revision read before the pin. A run that raises no longer
   leaves its reads in the journal of the next one.
 - Documented in `python -m pwb.docs backtesting` ("Replaying a run: dataset revisions").
-  Version 0.2.12 follows the open #148 (0.2.10) and #149 (0.2.11).
+  Version 0.2.12 follows #148 (0.2.10) and #149 (0.2.11), merged before it.
+
+## 0.2.11 (published in 0.2.12): futures margins, `add_cash` flows, the reinvested same-book gross
+
+Four defects of the engine found by the Sharpe lot 5b (sharpefix5b, 11 Dec. 2026), and
+one argument. 0.2.10 is the `decision_time` release (#148).
+
+- **Futures post a margin by default.** Up to 0.2.10 a root `futures_options["margins"]`
+  did not name posted none: no order could be refused, no margin call could happen, and
+  a card asking for 20x its equity in gold held 16.9x its NAV. Each contract's initial
+  margin is now 10 % of its notional on the day it enters the ranks the run trades (its
+  first settlement in the loaded window when the run names no ranks)
+  (`margin_rate`, `pwb.backtesting.futures_run.DEFAULT_MARGIN_RATE`; 40 % for the
+  bitcoin, ether and VIX roots, `DEFAULT_MARGIN_RATES`; read before the contract can
+  trade; posted from cash only), its maintenance margin 90 % of that (`maintenance_ratio`).
+  `margins` (per contract, or `{root: number}`) overrides it per root; `margins=0`
+  restores the unmargined book; `margin_rate=None` without `margins` refuses to run.
+  `futures_specs` warns when a root posts no margin. The futures path's `run_report`
+  gains `funding` (the `FundingAudit`), `margin` (`account: "futures"`, the rule per
+  root, the largest initial margin posted and its share of the NAV, refusals, margin
+  calls, the largest gross notional over the NAV) and `borrow` (`total: 0`), so the
+  same-book control runs there too. A book under about 10x its NAV in notional, and
+  never in a margin call, has the same NAV as before.
+- **`add_cash` flows are counted.** A strategy that books its P&L with
+  `broker.add_cash` submits no order, and the funding and margin blocks said "0
+  refusals" without having seen anything. `run_report["cash_flows"]` counts the
+  strategy's own flows (number, total, by sign, pending at the end); `funding.status`
+  and `margin.status` are `"not_checked"` when no order was submitted and flows exist
+  (`"checked"`, `"no_orders"` otherwise), with a warning. `add_cash(x, kind="cost")`
+  marks a flow as a cost (optional: every existing call runs unchanged). A flow booked
+  in `next` reaches the NAV on the next bar. The harness's own transfers (borrow,
+  point-in-time marks) are not flows of the strategy.
+- **Routes of reused tickers.** `get_pricing` left the routes of rejected candidates in
+  `attrs["pwb_routes"]` (`HYG_20040511` to StructuredProducts), and `margin="auto"` ran a
+  100 % ETF panel on the cash account. The routes are now those of the panel's columns.
+  A panel that changes account (cash to Reg T) has the same NAV unless the cash account
+  had refused an order or the run borrows.
+- **Same-book gross, reinvested.** The engine now marks, on every NAV point, the costs
+  that have reached it (commissions, short borrow, `kind="cost"` flows) and gives two
+  gross NAVs: `strategy.nav_gross_samebook` (net + cumulative costs, the papers harness's
+  definition up to now, kept to reproduce the archives) and
+  `strategy.nav_gross_samebook_reinvested`, **the reference**: each day's costs added to
+  that day's return and compounded, `r_gross = r_net + (C_t - C_{t-1}) / NAV_{t-1}`.
+  The first sits below the net on a long run that compounds a lot and inflates a gross
+  Sharpe on another. `run_report["same_book"]` has the totals;
+  `pwb.backtesting.samebook_reinvested(net, gross)` converts an archived pair.
+- **`run_strategy(extend=False)`**: observed prices only, as `get_pricing(extend=False)`,
+  for the panel, the cost schedule's Roll fallback and the futures path's other symbols;
+  no proxy series before an ETF's listing. Default `True`, unchanged. Replaces the cards
+  that patched `pwb.datasets.get_pricing` for it. `run_report["extend"]` records it.
+
+## 0.2.10 (published in 0.2.12): `decision_time` without look-ahead from loaded data, and under 4 GB
+
+Two defects of `run_strategy(..., decision_time=...)` (#116, since 0.2.6), found by a
+pilot of 30 strategies on 11 Dec. 2026.
+
+- **Daily data the strategy loads itself is lagged one session.** Only the engine's feeds
+  were cut: a strategy reading the day's VIX or S&P 500 close through `load_dataset` or
+  `get_pricing` knew it at 15:50, and beat its own 16:00 control. During the engine loop
+  of a `decision_time` run, what those two functions hand to the strategy's code is now
+  the frame one session earlier (`pwb.datasets.session_lag`): a daily series reads on
+  date *t* the name's row of the session before (its first row is dropped); any other
+  dated frame moves to the next business day; a `datetime` column of midnights counts as
+  dates (`All-Daily-RiskIndicators`, the short-volume files); frames with a time of day
+  (intraday bars, news) are left as they are and reported. The harness's own reads (panel, minute bars, cost tables) are not lagged.
+  `pwb.datasets.lagged_daily_data()` lags a whole script, for a runner that executes it.
+  This replaces the warning documented by #147 (merged after 0.2.9 was published).
+- **The `execution` check sees it.** It reads the whole script, not only the strategy's
+  classes, ignoring comments and docstrings; it warns when the strategy loads data, and
+  fails a run whose script read daily data before the engine loop (at import, or before
+  `run_strategy` and passed in `strategy_kwargs`), which the lag cannot reach, and every
+  later run of that script (a second run with another `decision_time` kept passing).
+  `run_report["decision_time"]["strategy_reads"]` counts the reads.
+- **Memory.** A month's minute shard is fetched once (`pwb.datasets.shard_sources`, the
+  files `load_dataset` reads, through the same route) and read one regular session at a
+  time (the shards are sorted by day, so only that day's row groups), outside the
+  reader's memo and on Arrow's system allocator, then reduced in whole minutes with
+  integer keys: no `strftime`, no `groupby` and no string per row. The cut panel is
+  filled into one array. On the S&P 500 point-in-time universe 2010-2026 (1 881 names)
+  a 15:50 run peaks at 3.5 GB; 0.2.9 reached 7.6 GB before it crashed. Same snapshots
+  and the same NAV, to the cent, on four strategies of the pilot.
+- **A name without minute bars no longer stops the run.** The first such name of a
+  panel (an S&P 500 member under a dated ticker) raised a `TypeError` in the
+  adjustment factor. A name without a single cut now leaves the panel and is listed in
+  `run_report["decision_time"]["names_without_cut"]`.
 
 ## 0.2.9 (unreleased): reproducible quantitative research
 
@@ -51,9 +141,6 @@ and returns what it did.
   a move from 100 to 80. The matching price ends the event before expiry.
 - Research guides are available in the Sphinx navigation (#142). See the
   [offline research workflow](docs/research-workflow.md).
-- `decision_time` documentation: daily data a strategy loads itself (`load_dataset`,
-  `get_pricing`) is not cut and can look ahead; the `execution` check sees the call only
-  in the strategy's classes. No change of behaviour.
 
 ### World model (#133)
 

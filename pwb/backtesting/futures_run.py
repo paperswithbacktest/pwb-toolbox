@@ -32,21 +32,63 @@ always finds its contract around the front's roll.
 Other ``symbols`` are loaded and charged as ``run_strategy`` does for them, from the first
 futures session on: a futures book starts when its futures do (April 2017).
 
+**Margins (since 0.2.11).** Every contract posts an initial margin from cash to open and
+a maintenance margin to hold (Tradewind's ``FuturesMargin``): an opening order the cash
+cannot margin is refused (status ``Margin``), and an equity below the maintenance margin
+of the book is a margin call that cuts the positions pro rata (``on_margin_call``). The
+dataset carries no exchange margins, so by default each contract's initial margin is
+``margin_rate`` (``DEFAULT_MARGIN_RATE``, 10 %; 40 % for the bitcoin, ether and VIX
+roots, ``DEFAULT_MARGIN_RATES``) of its notional on the day it enters the ranks the run
+trades (its first settlement in the loaded window when no ranks are named) --
+``price x multiplier``, read before the contract can be traded, so it looks at nothing
+ahead; a contract is listed a year or more before it is the nearby, and its first
+settlement can be 3x the price it trades at -- and its maintenance margin ``maintenance_ratio``
+(``DEFAULT_MAINTENANCE_RATIO``, 90 %) of that. 10 % sits in the upper half of the CME's
+initial margins for outright speculative positions (equity index minis 5-7 %, gold and
+crude 7-12 %, Treasury futures 2-5 %, grains and softs 5-10 %): it caps a book near 10x
+its equity in notional and does not bind a book at the 1-3x of the usual trend or carry
+book. The margin is posted from cash only: stocks or ETFs held in the same account are
+not collateral (Tradewind, spec/09 § 10.4). ``margins`` (a number per contract, or
+``{root: number}``) replaces the default for the roots it names, ``margin_rate`` (a rate
+for every root, or ``{root: rate}``) the rate; ``margins=0`` posts no
+margin at all, the behaviour up to 0.2.10, which let a book hold any notional (a 20x
+gold book ran at 16.9x its NAV with no refusal). ``margins=None`` with
+``margin_rate=None`` refuses to run rather than run without margins.
+
+0.2.10 and earlier posted no margin unless ``margins`` was given, and wrote no funding,
+margin or borrow block: "no refusal" on this path was a check that could not refuse.
+``run_report`` now carries ``funding`` (the ``FundingAudit`` of ``run_strategy``),
+``margin`` (``account: "futures"``, the margin rule, the largest initial margin posted
+and its share of the NAV, the refusals, the margin calls, the largest gross notional
+over the NAV), ``borrow`` (zero: a futures position pays no borrow fee), and the
+``cash_flows`` and ``same_book`` blocks of ``run_strategy`` (``pwb.backtesting.cash_flows``).
+
 What is not done here: the funding re-runs of ``run_strategy`` (a futures position moves
-no notional; margins are posted from cash when ``margins`` gives them), the point-in-time
-universe guards, the era cut. The returned strategy carries ``log_data`` as usual,
-``rollers`` (by root), ``futures_fees``, ``roll_fees``, ``forced_closes`` and
-``run_report["futures"]``. ``futures_signal_closes`` gives the closes of the root feeds
+no notional), the point-in-time universe guards, the era cut. The returned strategy
+carries ``log_data`` as usual, ``rollers`` (by root), ``futures_fees``, ``roll_fees``,
+``forced_closes`` and ``run_report["futures"]``. ``futures_signal_closes`` gives the closes of the root feeds
 before the run, for signals computed outside the strategy.
 """
 from __future__ import annotations
 
 import datetime as _dt
 
+import math
+
 import pandas as pd
 
 from ..datasets import revisions as _revisions
+from . import cash_flows as _cash_flows
 from .commission import FALLBACK_HALF_SPREAD, _front_month_vintages
+
+#: Initial margin of a contract, as a share of its notional the day it enters the traded ranks.
+DEFAULT_MARGIN_RATE = 0.10
+#: Roots whose exchange margin is far above 10 % of the notional (CME, 2024-2026: the
+#: bitcoin and ether futures ask 35-50 %, the VIX futures 40-50 % of a contract worth about
+#: 20 000 USD), and the rate used for them; every other root takes ``DEFAULT_MARGIN_RATE``.
+DEFAULT_MARGIN_RATES = {"BTC": 0.40, "MBT": 0.40, "ETH": 0.40, "MET": 0.40, "VX": 0.40, "VXM": 0.40}
+#: Maintenance margin, as a share of the initial margin.
+DEFAULT_MAINTENANCE_RATIO = 0.90
 
 DEFAULT_OPTIONS = {
     "roll": "volume",          # "volume" (RollOnVolume), "date" (RollOnDate), or a rule instance
@@ -55,8 +97,10 @@ DEFAULT_OPTIONS = {
     "ranks": (1, 2),           # contracts loaded: those of these ranks of the rolled series
     "adjust": "ratio",         # the signal feed: "ratio", "difference" or "none"
     "at_expiry": "raise",      # a contract held past its last trading date stops the run
-    "margins": None,           # initial margin per contract, number or {root: number}
+    "margins": None,           # initial margin per contract, number or {root: number}; 0: none
     "maintenance_margins": None,
+    "margin_rate": DEFAULT_MARGIN_RATES,             # rate, or {root: rate} (others: 10 %)
+    "maintenance_ratio": DEFAULT_MAINTENANCE_RATIO,  # maintenance / initial, under margin_rate
     "on_margin_call": "liquidate",
     "end": None,
     "dataset": None,           # alternate source for daily and continuous tables
@@ -191,6 +235,51 @@ class _FuturesLegs:
         self._pwb_asks = {}
         self._pwb_contracts = {}
         self._pwb_rollers = None
+        # the strategy's add_cash flows and the same-book cost marks (``cash_flows``)
+        _cash_flows.install(self)
+        # the largest initial margin posted and gross notional, with the NAV of that bar
+        self._pwb_exposure = {"max_margin": 0.0, "max_margin_to_nav": 0.0, "max_margin_date": None,
+                              "max_notional": 0.0, "max_notional_to_nav": 0.0,
+                              "max_notional_date": None}
+
+    def notify_order(self, order):
+        _cash_flows.on_order(self, order)
+        return super().notify_order(order)
+
+    def _pwb_record_exposure(self):
+        """The initial margin of the open futures positions and their gross notional, at
+        this bar's close, against the NAV."""
+        broker = self.broker
+        book = getattr(broker, "futures", None)
+        if book is None or not book.reference:
+            return
+        margin = float(book.requirement(broker, "initial"))
+        notional = 0.0
+        pf = broker.portfolio
+        for sid in book.reference:
+            security = broker.securities[sid]
+            q = float(pf.quantity[sid])
+            price = float(security.feed.close[0])
+            if not q or not math.isfinite(price):
+                continue
+            amount = abs(q * price) * security.properties.contract_multiplier
+            if broker._foreign and security.properties.quote_currency != broker.cashbook.account_currency:
+                amount *= float(broker.fx_rates([sid])[0])
+            notional += amount
+        nav = float(broker.getvalue())
+        rec = self._pwb_exposure
+        try:
+            day = self.datas[0].datetime.date(0).isoformat()
+        except (IndexError, ValueError):
+            day = None
+        if margin > rec["max_margin"]:
+            rec["max_margin"], rec["max_margin_date"] = margin, day
+        if nav > 0 and margin / nav > rec["max_margin_to_nav"]:
+            rec["max_margin_to_nav"] = margin / nav
+        if notional > rec["max_notional"]:
+            rec["max_notional"] = notional
+        if nav > 0 and notional / nav > rec["max_notional_to_nav"]:
+            rec["max_notional_to_nav"], rec["max_notional_date"] = notional / nav, day
 
     # -- the root feeds ----------------------------------------------------------------------
     def _pwb_key(self, data):
@@ -280,8 +369,14 @@ class _FuturesLegs:
 
     # -- each bar, after the card's own ``next`` ------------------------------------------------
     def next(self):
+        self._pwb_record_exposure()
         super().next()
+        _cash_flows.mark(self)
         self._pwb_futures_step()
+
+    def prenext(self):
+        super().prenext()
+        _cash_flows.mark(self)
 
     def _pwb_futures_step(self):
         _, twf = _tw()
@@ -358,9 +453,12 @@ def _futures_daily(roots, start, options, held=None):
     held = held or {}
     if options["ranks"] is not None or held:
         keep = set()
+        entries = {}
         plain = [r for r in roots if r not in held]
         if plain and options["ranks"] is not None:
-            keep |= fds.contract_symbols(plain, options["ranks"], **window)
+            found = fds.contract_entries(plain, options["ranks"], **window)
+            keep |= set(found)
+            entries.update(found)
         elif plain:
             keep |= set(daily.loc[daily["root"].isin(plain), "symbol"].astype(str))
         for root, ranks in held.items():
@@ -371,8 +469,12 @@ def _futures_daily(roots, start, options, held=None):
                 keep |= set(daily.loc[daily["root"] == root, "symbol"].astype(str))
                 continue
             load = set(options["ranks"] or ()) | set(range(1, max(ranks) + 2))
-            keep |= fds.contract_symbols([root], sorted(load), **window)
+            found = fds.contract_entries([root], sorted(load), **window)
+            keep |= set(found)
+            entries.update(found)
         daily = daily[daily["symbol"].isin(keep)]
+        # the day each contract first enters the ranks the run trades: its margin is priced then
+        daily.attrs["pwb_entry_dates"] = entries
     missing = sorted(set(roots) - set(daily["root"].unique()))
     if missing:
         dataset = options["dataset"] or fds.FUTURES_DAILY_DATASET
@@ -423,10 +525,27 @@ def _add_futures_legs(engine, roots, daily, table, sessions, options, held=None)
 
     _, twf = _tw()
     found = sorted(daily["root"].unique())
-    specs = fds.futures_specs(daily, margins=options["margins"],
-                              maintenance_margins=options["maintenance_margins"])
+    explicit = {r: fds._per_root(options["margins"], r, "margins") for r in found}
+    by_rate = [r for r in found if explicit[r] is None]
+    rates = options["margin_rate"]
+    if by_rate and rates is None:
+        raise ValueError(
+            f"futures roots {by_rate} have no margin: pass futures_options margins (per contract, "
+            "or {root: number}; 0 for none) or a margin_rate (share of the notional)")
+    specs = fds.futures_specs(daily, margins={r: m for r, m in explicit.items() if m is not None},
+                              maintenance_margins=options["maintenance_margins"], warn_unmargined=False)
     chains = twf.add_futures(engine, table, specs, roots=found, on_margin_call=options["on_margin_call"],
                              at_expiry=options["at_expiry"])
+    margin_rules = {}
+    for root in found:
+        if explicit[root] is None:
+            rate = _root_rate(rates, root)
+            margin_rules[root] = _margin_by_rate(chains[root], table, specs[root].multiplier,
+                                                 float(rate), float(options["maintenance_ratio"]),
+                                                 daily.attrs.get("pwb_entry_dates"))
+        else:
+            margin_rules[root] = {"rule": "fixed" if explicit[root] else "none",
+                                  "initial": float(explicit[root] or 0.0)}
     spreads = _front_month_vintages()
     scheme = futures_spread_commission()
     rule = _rule(options)
@@ -444,7 +563,8 @@ def _add_futures_legs(engine, roots, daily, table, sessions, options, held=None)
             feed._pwb_future_root = root
             engine.adddata(feed, name=root)
             legs[root] = {"chain": chain, "spec": specs[root], "feed": feed, "rule": rule,
-                          "contracts": len(chain), "cost_years": sorted(spreads.get(root, {}))}
+                          "contracts": len(chain), "cost_years": sorted(spreads.get(root, {})),
+                          "margin": margin_rules[root]}
             continue
         rules, feeds = {}, {}
         for rank in ranks:
@@ -459,22 +579,70 @@ def _add_futures_legs(engine, roots, daily, table, sessions, options, held=None)
             feeds[rank] = feed
         legs[root] = {"chain": chain, "spec": specs[root], "feed": feeds[ranks[0]], "feeds": feeds,
                       "rule": rules[ranks[0]], "rules": rules, "ranks": ranks,
-                      "contracts": len(chain), "cost_years": sorted(spreads.get(root, {}))}
+                      "contracts": len(chain), "cost_years": sorted(spreads.get(root, {})),
+                      "margin": margin_rules[root]}
     return legs
 
 
-def _other_pivot(symbols, start, end):
+def _root_rate(rates, root) -> float:
+    """The margin rate of ``root``: ``rates`` is one rate for every root, or a mapping that
+    names some roots -- the others keep their default (``DEFAULT_MARGIN_RATES``, else
+    ``DEFAULT_MARGIN_RATE``): ``{"GC": 0.05}`` leaves BTC, ETH and VX at 40 %."""
+    if hasattr(rates, "get"):
+        return float(rates.get(root, DEFAULT_MARGIN_RATES.get(root, DEFAULT_MARGIN_RATE)))
+    return float(rates)
+
+
+def _margin_by_rate(chain, table, multiplier: float, rate: float, maintenance_ratio: float,
+                    entries=None) -> dict:
+    """Give each contract of ``chain`` an initial margin of ``rate`` x its notional
+    (``price x multiplier``) at the settlement of the day it enters the ranks the run
+    trades (``entries``: ``{symbol: date}``, from the ``continuous`` table), or at its
+    first settlement in ``table`` when the run has no such date (every listed contract of
+    a root), and a maintenance margin of ``maintenance_ratio`` x that. A contract is
+    listed a year or more before it is the nearby: its first settlement can be 3x the price
+    it trades at, and a margin fixed there refuses orders no exchange would. The entry
+    precedes any trade in the contract, so the margin reads nothing ahead. Tradewind fixes a contract's margins at its
+    creation (``FutureContract``, frozen); they are set here, before the run."""
+    if not 0 <= rate or not 0 < maintenance_ratio <= 1:
+        raise ValueError(f"margin_rate {rate!r} >= 0 and maintenance_ratio {maintenance_ratio!r} in (0, 1]")
+    rows = table[table["symbol"].isin([c.symbol for c in chain.contracts])]
+    rows = rows.sort_values("date").dropna(subset=["close"])
+    if entries:
+        day = pd.to_datetime(rows["symbol"].map(lambda sym: entries.get(sym)))
+        # from the entry day on; a contract with no entry date (or priced only before it) keeps
+        # its first settlement
+        late = rows[day.notna() & (rows["date"] >= day)]
+        rows = pd.concat([late, rows[~rows["symbol"].isin(late["symbol"])]]).sort_values("date", kind="stable")
+    first = rows.groupby("symbol", sort=False)["close"].first()
+    unpriced, low, high = [], math.inf, 0.0
+    for contract in chain.contracts:
+        price = first.get(contract.symbol)
+        if price is None or not math.isfinite(float(price)) or float(price) == 0:
+            unpriced.append(contract.symbol)
+            continue
+        initial = rate * abs(float(price)) * float(multiplier)
+        # FutureContract is a frozen dataclass: its own __post_init__ sets fields this way
+        object.__setattr__(contract, "initial_margin", float(initial))
+        object.__setattr__(contract, "maintenance_margin", float(initial * maintenance_ratio))
+        low, high = min(low, initial), max(high, initial)
+    return {"rule": "rate", "margin_rate": rate, "maintenance_ratio": maintenance_ratio,
+            "initial_min": None if high == 0 else low, "initial_max": None if high == 0 else high,
+            "unpriced_contracts": unpriced}
+
+
+def _other_pivot(symbols, start, end, extend=True):
     import pwb.datasets as pwb_ds
 
     pivot = pwb_ds.get_pricing(symbol_list=symbols, fields=["open", "high", "low", "close", "volume"],
-                               start_date=start.strftime("%Y-%m-%d"), extend=True)
+                               start_date=start.strftime("%Y-%m-%d"), extend=bool(extend))
     pivot.attrs.pop("pwb_routes", None)
     if end is not None:
         pivot = pivot[pivot.index <= pd.Timestamp(end)]
     return pivot[pivot.index >= start]
 
 
-def _add_other_symbols(engine, symbols, pivot, sessions, start, enable_impact):
+def _add_other_symbols(engine, symbols, pivot, sessions, start, enable_impact, extend=True):
     """The non-futures symbols, charged as ``run_strategy`` charges them."""
     from .backtest_engine import _apply_per_symbol_commissions
     from .feeds import ArrayPandasData
@@ -492,12 +660,13 @@ def _add_other_symbols(engine, symbols, pivot, sessions, start, enable_impact):
         feeds[symbol] = data
     _apply_per_symbol_commissions(engine.broker, symbols, start.strftime("%Y-%m-%d"),
                                   enable_impact=enable_impact, feeds=feeds, end_date=sessions.max(),
-                                  active_years=active_years)
+                                  active_years=active_years, **({} if extend else {"extend": False}))
     return feeds
 
 
 def run_futures_strategy(indicator_cls, indicator_kwargs, strategy_cls, strategy_kwargs, symbols, start_date,
-                         cash, futures, futures_options=None, cerebro_kwargs=None, enable_impact=False):
+                         cash, futures, futures_options=None, cerebro_kwargs=None, enable_impact=False,
+                         extend=True):
     """The futures path of ``run_strategy`` (see the module docstring)."""
     from ..engine import is_tradewind
 
@@ -523,17 +692,20 @@ def run_futures_strategy(indicator_cls, indicator_kwargs, strategy_cls, strategy
     daily, table = _futures_daily(roots, start_date, options, held)
     first = pd.Timestamp(daily["date"].min())
     start = max(pd.Timestamp(start_date), first)
-    pivot = _other_pivot(symbols, start, options["end"]) if symbols else None
+    pivot = _other_pivot(symbols, start, options["end"], extend) if symbols else None
     sessions = pd.DatetimeIndex(sorted(set(pd.to_datetime(table["date"]))))
     if pivot is not None:
         sessions = sessions.union(pivot.index)
     sessions = sessions[sessions >= start]
     legs = _add_futures_legs(engine, roots, daily, table, sessions, options, held)
-    other = _add_other_symbols(engine, symbols, pivot, sessions, start, enable_impact) if symbols else {}
+    other = _add_other_symbols(engine, symbols, pivot, sessions, start, enable_impact, extend) if symbols else {}
     cls = type(strategy_cls.__name__, (_FuturesLegs, strategy_cls),
                {"_pwb_legs": legs, "__module__": strategy_cls.__module__})
     engine.addstrategy(cls, total_days=len(sessions), indicator_cls=indicator_cls,
                        indicator_kwargs=indicator_kwargs, **(strategy_kwargs or {}))
+    from .backtest_engine import FundingAudit
+
+    engine.addanalyzer(FundingAudit, _name="funding")
     strategy = engine.run()[0]
     pbar = getattr(strategy, "pbar", None)
     if pbar is not None:
@@ -566,7 +738,34 @@ def run_futures_strategy(indicator_cls, indicator_kwargs, strategy_cls, strategy
     }
     if held:
         report["ranks"] = {r: list(k) for r, k in held.items()}
+    funding = dict(strategy.analyzers.funding.get_analysis())
+    strategy.funding_audit = funding
+    cash_flows, same_book = _cash_flows.finish(strategy)
+    status = _cash_flows.checked_status(int(funding.get("submitted", 0) or 0), cash_flows)
+    funding["status"] = status
+    exposure = strategy._pwb_exposure
+    book = engine.broker.futures
+    margin = {
+        "account": "futures",
+        "status": status,
+        "rules": {r: leg["margin"] for r, leg in legs.items()},
+        "max_initial_margin": exposure["max_margin"],
+        "max_initial_margin_date": exposure["max_margin_date"],
+        "max_initial_margin_to_nav": exposure["max_margin_to_nav"],
+        "max_gross_notional": exposure["max_notional"],
+        "max_gross_notional_to_nav": exposure["max_notional_to_nav"],
+        "max_gross_notional_date": exposure["max_notional_date"],
+        "refusals": {"initial_margin": int(funding.get("margin", 0) or 0)},
+        "margin_calls": len(book.margin_calls),
+        "on_margin_call": options["on_margin_call"],
+    }
+    borrow = {"short_borrow_bps": 0.0, "total": 0.0, "start_nav_share": 0.0, "bars": 0,
+              "pending_at_end": 0.0, "short_names": 0, "day_count": "ACT/365",
+              "note": "futures pay no borrow fee"}
+    strategy.borrow_cost = 0.0
     strategy.run_report = {"futures": report, "underfunded": False, "exposure_cap": 1.0, "attempts": 1,
+                           "funding": funding, "margin": margin, "borrow": borrow,
+                           "cash_flows": cash_flows, "same_book": same_book, "extend": bool(extend),
                            "input_revisions": _revisions.read_log(),
                            "dataset_pins": _revisions.pin_report()}
     _revisions.clear_log()
@@ -574,4 +773,13 @@ def run_futures_strategy(indicator_cls, indicator_kwargs, strategy_cls, strategy
         f"{r} {report['contracts'][r]} contracts, {report['rolls'].get(r, 0)} rolls, fees {fees[r]:,.0f}"
         f" (rolls {roll_fees.get(r, 0.0):,.0f})" for r in legs)
           + (f"; forced closes {report['forced_closes']}" if forced else ""))
+    print("Futures margin: " + ", ".join(
+        f"{k} {round(margin[k], 4) if isinstance(margin[k], float) else margin[k]}"
+        for k in ("max_initial_margin_to_nav", "max_gross_notional_to_nav", "margin_calls"))
+          + f", refusals {margin['refusals']['initial_margin']}/{funding.get('submitted', 0)} orders"
+          + (", no margin posted on " + str([r for r, leg in legs.items() if leg["margin"]["rule"] == "none"])
+             if any(leg["margin"]["rule"] == "none" for leg in legs.values()) else ""))
+    if status == "not_checked":
+        print("Warning: the strategy moved cash with add_cash and submitted no order: "
+              "no margin check saw its book (status 'not_checked')")
     return strategy

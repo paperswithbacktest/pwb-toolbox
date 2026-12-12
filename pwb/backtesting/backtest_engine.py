@@ -2,6 +2,7 @@ import bisect
 import copy
 import json
 import os
+import re
 import itertools
 import sys
 import time
@@ -11,10 +12,12 @@ import numpy as np
 import pwb.backtesting as pwb_bt
 import pwb.datasets as pwb_ds
 
+from ..datasets import session_lag as _session_lag
 from ..engine import check as _check_engine
 from ..engine import load as _load_engine
 
 bt = _load_engine()  # Tradewind by default, backtrader on request; see pwb.engine
+from . import cash_flows as _cash_flows
 from . import checks as _checks
 from . import decision_time as _decision_time
 from . import lookahead as _lookahead
@@ -51,7 +54,7 @@ def _apply_broker_kwargs(broker: bt.BrokerBase, kwargs: dict) -> None:
 
 def _apply_per_symbol_commissions(
     broker, symbols, start_date, enable_impact=False, feeds=None, end_date=None,
-    active_years=None, period_years=None,
+    active_years=None, period_years=None, extend=True,
 ) -> None:
     """Charge each symbol its own spread, for the years actually being traded.
 
@@ -104,6 +107,7 @@ def _apply_per_symbol_commissions(
         # Only when the panel was read by period: the Roll fallback's prices
         # are then read the same way (see ``commission._roll_for``).
         **({"period_years": period_years} if period_years else {}),
+        **({} if extend else {"extend": False}),
     )
     lambdas = pwb_bt.load_lambda_params() if enable_impact else {}
     year = int(str(start_date)[:4])
@@ -1166,12 +1170,39 @@ def _strategy_class_sources(strategy_cls) -> list:
     return out
 
 
+_LOADER_CALL = re.compile(r"\b(?:load_dataset|get_pricing)\s*\(")
+
+
 def _loads_daily_data(sources) -> bool:
-    """Whether the strategy's code loads prices itself, which ``decision_time`` does not cut."""
+    """Whether the strategy's code calls ``load_dataset`` or ``get_pricing`` itself.
+
+    ``sources`` is every piece of the strategy's code the harness could read:
+    the whole script that called ``run_strategy`` (module level, functions
+    and classes, ``lookahead.strategy_source``) and the files of its classes,
+    so that a loader outside the strategy's class -- a module-level series,
+    a function whose result reaches the strategy through ``strategy_kwargs``
+    -- is seen too.
+    """
     for _, code in sources or ():
-        if any(call in str(code) for call in ("load_dataset(", "get_pricing(")):
+        if _LOADER_CALL.search(_code_only(str(code))):
             return True
     return False
+
+
+def _code_only(source: str) -> str:
+    """``source`` without its comments and string literals (docstrings that name a loader)."""
+    import io
+    import tokenize
+
+    try:
+        tokens = [
+            tok.string for tok in tokenize.generate_tokens(io.StringIO(source).readline)
+            if tok.type not in (tokenize.COMMENT, tokenize.STRING)
+            and not tok.type == getattr(tokenize, "FSTRING_MIDDLE", -1)
+        ]
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return source
+    return " ".join(tokens)
 
 
 def _cheat_on_close(broker) -> bool:
@@ -1353,6 +1384,11 @@ def _with_exposure_cap(
             try:  # the margin interest reads the marks through the broker (``run_strategy``)
                 self.broker._pwb_strategy = self
             except AttributeError:
+                pass
+            # the strategy's own ``add_cash`` flows and the same-book cost marks
+            try:
+                _cash_flows.install(self)
+            except AttributeError:  # no broker bound yet: nothing to record
                 pass
             self.borrow_cost = 0.0  # every charge booked, in cash
             self.borrow_bars = 0  # bars that paid a charge
@@ -1708,7 +1744,7 @@ def _with_exposure_cap(
                 return
             cash = -size * (float(real) - float(order.executed.price))
             if cash:
-                self.broker.add_cash(cash)
+                _cash_flows.harness_add_cash(self.broker, cash)
                 self._pwb_ms_added = True
                 self._pwb_ms_settled_now = True  # landed by _pwb_accrue, before next
             entry = self.membership_settled.setdefault(name, {"fills": 0, "cash": 0.0})
@@ -1716,6 +1752,7 @@ def _with_exposure_cap(
             entry["cash"] += cash
 
         def notify_order(self, order):
+            _cash_flows.on_order(self, order)
             if order.status in (order.Completed, order.Partial):
                 # Which names are short: read, never charged, at 0 bps.
                 name = getattr(order.data, "_name", None) or id(order.data)
@@ -1811,7 +1848,7 @@ def _with_exposure_cap(
                         target = size * (float(real) - float(data.close[0]))
                 booked = self._pwb_ms_accrued.get(name, 0.0)
                 if target != booked:
-                    self.broker.add_cash(target - booked)
+                    _cash_flows.harness_add_cash(self.broker, target - booked)
                     self._pwb_ms_added = True
                     booked_now = True
                 if target:
@@ -1834,7 +1871,7 @@ def _with_exposure_cap(
             if prev is not None and value > 0:
                 charge = value * borrow_rate * (day - prev).days / SHORT_BORROW_DAYS_PER_YEAR
                 if charge:
-                    self.broker.add_cash(-charge)
+                    _cash_flows.harness_add_cash(self.broker, -charge, borrow=True)
                     self._pwb_borrow_added = True
                     self._pwb_borrow_last = charge
                     self.borrow_cost += charge
@@ -1862,11 +1899,13 @@ def _with_exposure_cap(
         def prenext(self):
             self._pwb_before_bar()
             super().prenext()
+            _cash_flows.mark(self)
             self._pwb_after_bar()
 
         def next(self):
             self._pwb_before_bar()
             super().next()
+            _cash_flows.mark(self)
             self._pwb_after_bar()
 
         def stop(self):
@@ -2014,6 +2053,7 @@ def run_strategy(
     margin_schedules=None,
     margin_benchmark=None,
     dataset_revisions=None,
+    extend=True,
 ):
     """Run a tactical asset allocation strategy with Backtrader (or Tradewind).
 
@@ -2065,6 +2105,16 @@ def run_strategy(
     fills (next bar open, no volume cap on either engine's default broker)
     and the costs (half-spread of the symbol and year) do not use it.
 
+    ``extend`` -- ``True`` (default, every release before 0.2.11): the panel is
+    read with ``get_pricing(..., extend=True)``, so an instrument the catalogue
+    extends with a proxy series (an ETF before its listing, read on the index
+    or fund it tracks) has bars before its first real trade. ``False``: observed
+    prices only, as ``get_pricing(..., extend=False)`` -- the feed starts at the
+    listing, and the bars before it are the leading gap (``leading_fill``).
+    Passed to every price read of the harness: the panel, the Roll fallback of
+    the cost schedule and, on the futures path, the other symbols. It replaces
+    the strategies that patched ``pwb.datasets.get_pricing`` to get it.
+
     ``load_period_years`` -- read the price panel that many calendar years at
     a time (``get_pricing(..., period_years=N)``) instead of the whole window
     in one read. The read of a wide universe peaks at several copies of the
@@ -2090,7 +2140,9 @@ def run_strategy(
     A root named ``{"root": "CL", "ranks": (1, 2)}`` is held in each rank at
     once (feeds ``"CL"`` and ``"CL_2"``): calendar spreads, gradual rolls.
     ``futures_options`` tunes it (``roll``, ``days_before``, ``cycle``,
-    ``ranks``, ``adjust``, ``at_expiry``, ``margins``, ``end``). That path skips
+    ``ranks``, ``adjust``, ``at_expiry``, ``margins``, ``margin_rate``,
+    ``maintenance_ratio``, ``end``). Each contract posts an initial margin of 10 %
+    of its notional by default (since 0.2.11; ``margins=0`` for none). That path skips
     the funding re-runs and the point-in-time guards below; see
     ``pwb.backtesting.futures_run``.
 
@@ -2293,17 +2345,15 @@ def run_strategy(
     factor is rejected has no cut: the feed repeats the previous cut and every
     order sent on that bar is refused, never filled at a stale price. Early
     closes (no trade at or after 13:00) move the cut as far before 13:00 as it
-    is before 16:00. ``run_report["decision_time"]`` counts all of it.
-    ``None`` (default): the daily bar and the next open, as before.
-
-    Warning: only the engine's feeds are cut at ``decision_time``. Daily data
-    the strategy loads itself (``load_dataset``, ``get_pricing`` called by the
-    strategy, e.g. the day's VIX or SPX close) still holds the full-day close,
-    so a 15:50 decision can read that day's close: shift it by one day or cut it
-    yourself, otherwise the backtest looks ahead. The ``execution`` check warns
-    only when the call is in the source of the strategy's own classes; a
-    loader elsewhere in the module whose result reaches the strategy through
-    ``strategy_kwargs`` is not detected.
+    is before 16:00. ``run_report["decision_time"]`` counts all of it. Daily
+    data the strategy loads itself (``load_dataset``, ``get_pricing``) is not
+    cut: during the run it is handed to the strategy one session earlier
+    (``pwb.datasets.session_lag``; ``run_report["decision_time"]
+    ["strategy_reads"]`` counts the reads), the ``execution`` check warns when
+    the strategy's code loads data and fails when the script read daily data
+    before the run, where the lag does not reach (run the script inside
+    ``pwb.datasets.lagged_daily_data()``). ``None`` (default): the daily bar
+    and the next open, as before.
 
     **Dataset revisions.** A Hub dataset is republished from time to time, and
     a card archived last month no longer replays to the cent when a table it
@@ -2337,7 +2387,7 @@ def run_strategy(
         return run_futures_strategy(
             indicator_cls, indicator_kwargs, strategy_cls, strategy_kwargs, symbols, start_date,
             cash, futures, futures_options=futures_options, cerebro_kwargs=cerebro_kwargs,
-            enable_impact=enable_impact,
+            enable_impact=enable_impact, **({} if extend else {"extend": False}),
         )
     if not 0 < max_leverage <= 1:
         raise ValueError(
@@ -2366,6 +2416,12 @@ def run_strategy(
     # ``exec`` -- are still on the stack. Nothing here may stop the run.
     checking = _checks.enabled()
     check_context = {}
+    # The daily data the strategy's code has loaded outside any engine loop
+    # (a module-level series, one computed before this call; for every run of
+    # the script that made the read, see ``reads_before_the_loop``): it was
+    # read without the decision_time lag, which the ``execution`` check
+    # reports. ``reads_mark``: where this run's own reads start.
+    reads_mark = _session_lag.journal_mark()
     check_seconds = 0.0
     if checking:
         started = time.perf_counter()
@@ -2376,6 +2432,10 @@ def run_strategy(
         except Exception as exc:  # noqa: BLE001
             check_context["sources_error"] = f"{type(exc).__name__}: {exc}"
         check_seconds += time.perf_counter() - started
+    reads_before = _session_lag.reads_before_the_loop(
+        {origin for origin, _ in check_context.get("sources") or ()}
+    )
+    _session_lag.set_run_mark(reads_mark)
     # The default observers (Broker, BuySell, Trades) exist for plotting and
     # cost about a tenth of the engine loop; nothing in the harness or in the
     # published strategies reads them, and the dozen strategies that build
@@ -2404,7 +2464,9 @@ def run_strategy(
         # one) and its feed reads NaN; Forex-Daily-Price stores 0.
         fields=["open", "high", "low", "close", "volume"],
         start_date=start_date,
-        extend=True,  # Extend the dataset with proxy data
+        # Extend the dataset with proxy data, unless the caller asked for
+        # observed prices only (``extend=False``).
+        extend=bool(extend),
         # "hold" values a position carried through an exit at its real
         # prices, so it needs the rows the membership cut would drop.
         pit_cut=pit_exit != "hold",
@@ -2437,6 +2499,12 @@ def run_strategy(
             f"{decision_info['no_minute_bar']} without a minute bar, "
             f"{decision_info['factor_rejected']} with a rejected factor; orders there are refused)"
         )
+        if decision_info.get("names_without_cut"):
+            names = decision_info["names_without_cut"]
+            print(
+                f"Decision time: {len(names)} name(s) without a single cut left the panel "
+                f"(no minute bar): {', '.join(names[:10])}{'...' if len(names) > 10 else ''}"
+            )
     # Which years each symbol actually has a bar in, read before the fill
     # below erases the holes. The cost schedule charges the floor in a year
     # without a bar instead of bridging a vintage across it, and ``FillAudit``
@@ -2626,6 +2694,7 @@ def run_strategy(
                 end_date=pivot_df.index.max(),
                 active_years=active_years,
                 period_years=pricing_kwargs.get("period_years"),
+                **({} if extend else {"extend": False}),
             )
         else:
             schemes = None
@@ -2675,7 +2744,15 @@ def run_strategy(
             _value_held_positions_only(cerebro.broker)
         # Run the strategy
         _release_free_memory()
-        strategy = cerebro.run()[0]
+        # Under decision_time the daily data the strategy loads itself during
+        # the run comes one session earlier (``pwb.datasets.session_lag``).
+        with pwb_ds.lagged_daily_data(decision_time), _session_lag.engine_loop():
+            strategy = cerebro.run()[0]
+        strategy_reads = (
+            _session_lag.summarize(reads_before + _session_lag.journal_since(reads_mark))
+            if decision_time is not None else None
+        )
+        strategy._pwb_strategy_reads = strategy_reads
         strategy.margin_account = account
         report_margin = getattr(cerebro.broker, "margin_report", None)
         strategy.margin_ledger = report_margin() if callable(report_margin) else None
@@ -2687,8 +2764,9 @@ def run_strategy(
                 strategy.broker_flags = _checks.broker_flags(cerebro.broker)
                 strategy.broker_flags["decision_time"] = decision_time
                 strategy.broker_flags["loads_daily_data"] = _loads_daily_data(
-                    _strategy_class_sources(strategy_cls)
+                    list(check_context.get("sources") or []) + _strategy_class_sources(strategy_cls)
                 )
+                strategy.broker_flags["strategy_reads"] = strategy_reads
             except Exception as exc:  # noqa: BLE001
                 strategy.order_journal = None
                 strategy.order_journal_error = f"{type(exc).__name__}: {exc}"
@@ -2792,9 +2870,20 @@ def run_strategy(
             {"account": "reg_t", **ledger} if ledger is not None
             else {"account": getattr(strategy, "margin_account", "cash")}
         )
+        # What the strategy moved with ``add_cash``, and whether the broker's
+        # checks saw its book at all: with no order submitted and cash flows,
+        # "0 refusals" is a check that never ran (``cash_flows``).
+        report["cash_flows"], report["same_book"] = _cash_flows.finish(strategy)
+        status = _cash_flows.checked_status(
+            int(report["funding"].get("submitted", 0) or 0), report["cash_flows"]
+        )
+        report["funding"]["status"] = status
+        report["margin"]["status"] = status
+        report["extend"] = bool(extend)
         report["same_bar_orders"] = _same_bar_report(strategy._pwb_same_bar_rec)
         report["decision_time"] = None if decision_info is None else dict(
             decision_info,
+            strategy_reads=getattr(strategy, "_pwb_strategy_reads", None),
             refused_orders={
                 k: {**v, "first": str(v["first"]), "last": str(v["last"])}
                 for k, v in decision_refused.items()
@@ -2866,6 +2955,21 @@ def run_strategy(
                 "bars": borrow["bars"],
                 "short_names": borrow["short_names"],
             }))
+        flows = report["cash_flows"] or {}
+        if flows.get("flows"):
+            print("Cash flows: " + json.dumps({
+                "flows": flows["flows"],
+                "total": round(flows["total"], 2),
+                "costs": flows["costs"]["flows"],
+                "cost_total": round(flows["costs"]["total"], 2),
+                "orders_submitted": int(report["funding"].get("submitted", 0) or 0),
+                "status": report["funding"]["status"],
+            }))
+            if report["funding"]["status"] == "not_checked":
+                print(
+                    "Warning: the strategy moved cash with add_cash and submitted no order: "
+                    "no funding or margin check saw its book (status 'not_checked')"
+                )
         margin_block = report["margin"]
         if margin_block["account"] == "reg_t" and (
             margin_block.get("max_debit") or margin_block.get("refusals", {}).get("reg_t_limit")
