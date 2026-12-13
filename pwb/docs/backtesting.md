@@ -277,11 +277,21 @@ strategy.run_report["ruin"]
 #  "unpriced_positions": 0, "cancelled_orders": 9, "refused_orders": 0, "bars_frozen": 1190}
 ```
 
+The NAV read is the point the strategy logs on the bar, or the broker's value when it
+logs nothing on that bar (a strategy that never logs is still stopped and flagged, and
+gets no points; one that logs every few bars gets a point on every bar after the ruin).
+Every order submitted to the broker afterwards is rejected, its own too: Tradewind's Reg T
+margin calls are switched off. The same-book cost marks stop with the NAV. When the
+de-leveraging re-runs are on (`deleverage`, the default), they run without the stop, so
+the scale they find is the one of 0.2.12; only the run returned, if ruined, is made once
+more with the account closed (the same path up to the ruin bar).
+
 A `Ruin: {...}` line is printed and the `solvency` check fails. `ruin_stop=False`
 (or `PWB_RUIN_STOP=0` for a whole campaign) records the ruin (`stopped: false`, the
 check still fails) and lets the run go on as before 0.2.13, to reproduce a past
 measure. A run that never reaches zero is the run of 0.2.12, bit for bit. Not on
-the futures path (`futures=`).
+the futures path (`futures=`), nor for a strategy that builds its own `Cerebro` instead
+of calling `run_strategy`.
 
 ### Margin account
 

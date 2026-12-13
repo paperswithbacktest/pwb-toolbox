@@ -15,13 +15,19 @@ import os
 import subprocess
 import sys
 import unittest
+
+import numpy as np
 from contextlib import redirect_stdout
 from unittest import mock
 
 import _long_short_book as lsb
 import _ruin_book as rb
+import pwb.engine as pwb_engine
+from pwb.backtesting import BaseStrategy
 from pwb.backtesting import backtest_engine as be
 from pwb.backtesting import checks
+
+from _synthetic import offline, panel
 
 
 def _quiet(fn, *args, **kwargs):
@@ -155,6 +161,64 @@ class RuinedBook(unittest.TestCase):
         self.assertEqual(set(rb.nav(strategy)[i:]), {ruin["frozen_nav"]})
 
 
+class RevertingGap(rb.ShortTheGap):
+    """Short ``B`` at 90 % and 90 000 of ``A`` in dollars: ruined as published, not once scaled."""
+
+    def next(self):
+        BaseStrategy.next(self)
+        if len(self) < 5:
+            return
+        self.order_target_percent(self.getdatabyname("B"), -0.9)
+        self.order_target_value(self.getdatabyname("A"), 90_000.0)
+
+
+def _reverting_prices():
+    a = 50.0 * np.cumprod(np.full(rb.N, 1.001))
+    b = 100.0 * np.cumprod(np.full(rb.N, 1.0005))
+    b[rb.JUMP:] *= 2.15  # gap up, then part of it reverts
+    b[rb.JUMP + 5:] /= 1.8
+    return panel({"A": a, "B": b})
+
+
+class DeleveragingSearchUnchanged(unittest.TestCase):
+    """The de-leveraging attempts run without the stop: a run whose returned attempt is
+    solvent is the run of 0.2.12, even when its first attempt was ruined."""
+
+    def _run(self, **kwargs):
+        with offline(_reverting_prices()):
+            return _quiet(
+                be.run_strategy, indicator_cls=None, indicator_kwargs={},
+                strategy_cls=RevertingGap, strategy_kwargs={}, symbols=["A", "B"],
+                start_date="2020-01-01", cash=100_000.0,
+                broker_kwargs={"commission": 0.0005}, **kwargs,
+            )
+
+    def test_same_nav_and_scale_with_and_without_the_stop(self):
+        on, off = self._run(), self._run(ruin_stop=False)
+        self.assertGreater(on.run_report["attempts"], 1)
+        self.assertIsNone(on.run_report["ruin"])
+        self.assertEqual([v.hex() for v in rb.nav(on)], [v.hex() for v in rb.nav(off)])
+        for key in ("exposure_cap", "requested_long", "requested_gross", "attempts"):
+            self.assertEqual(on.run_report[key], off.run_report[key], key)
+
+
+@unittest.skipIf(pwb_engine.name() != "tradewind", "the Reg T account is Tradewind's")
+class RegTMarginCallsStop(unittest.TestCase):
+    def test_no_fill_after_the_ruin_on_a_margin_account(self):
+        strategy = _quiet(rb.run, margin="reg_t", margin_benchmark=0.0)
+        ruin = strategy.run_report["ruin"]
+        self.assertTrue(ruin["stopped"])
+        late = [
+            o for o in strategy.run_report.get("margin", {}).get("refusals", {}).values()
+        ]
+        self.assertTrue(all(not n for n in late))
+        i = [row["date"] for row in strategy.log_data].index(ruin["date"])
+        self.assertEqual(set(rb.nav(strategy)[i:]), {ruin["frozen_nav"]})
+        self.assertIsNone(strategy.broker.margin_call_model)
+        funding = strategy.run_report["funding"]
+        self.assertEqual(funding["margin"], 0)
+
+
 class EnvironmentSwitch(unittest.TestCase):
     def test_environment_switches_it_off(self):
         with mock.patch.dict(os.environ, {"PWB_RUIN_STOP": "0"}):
@@ -195,6 +259,10 @@ class SolvencyCheckUnit(unittest.TestCase):
         })
         self.assertEqual(item["status"], "fail")
         self.assertNotIn("more than its capital", item["summary"])
+
+    def test_missing_ruin_is_a_warning_not_a_pass(self):
+        item = next(i for i in checks.compute({})["items"] if i["id"] == "solvency")
+        self.assertEqual(item["status"], "warn")
 
     def test_check_ids(self):
         self.assertEqual(checks.CHECK_IDS[-1], "solvency")

@@ -676,6 +676,13 @@ def _check_spread_costs(journal: dict, schemes, policy, caller_commission=None,
 # --------------------------------------------------------------------------- #
 
 
+def _ruin_of(context: dict):
+    """``context["ruin"]``; a missing key is a check that cannot run, not a pass."""
+    if "ruin" not in context:
+        raise RuntimeError("ruin was not recorded")
+    return context["ruin"]
+
+
 def check_solvency(ruin) -> dict:
     """``pass`` while the NAV stayed above zero; ``fail`` from the first bar at or below it."""
     if ruin is None:
@@ -773,7 +780,7 @@ def compute(context: dict) -> dict:
             context.get("caller_commission"), context.get("routes"), members,
             context.get("borrow"),
         )),
-        _safely("solvency", lambda: check_solvency(context.get("ruin"))),
+        _safely("solvency", lambda: check_solvency(_ruin_of(context))),
     ]
     return {
         "computedBy": "harness",

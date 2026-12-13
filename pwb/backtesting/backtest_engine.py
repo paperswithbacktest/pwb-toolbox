@@ -392,6 +392,27 @@ def _era_cuts_by_column(closes: pd.DataFrame, gap_years: int) -> dict:
     return cuts
 
 
+def _close_broker(broker, ruin) -> None:
+    """After a ruin: every order submitted to ``broker`` is rejected, and its margin calls stop.
+
+    Tradewind's Reg T account submits its own margin-call orders to the broker,
+    past the strategy; they would still be filled. ``ruin["refused_orders"]``
+    counts every order refused, the strategy's and the broker's.
+    """
+    original = broker.submit
+
+    def submit(order, check=True):
+        ruin["refused_orders"] += 1
+        order.reject(broker)
+        broker.notify(order)
+        return order
+
+    broker.submit = submit
+    if getattr(broker, "margin_call_model", None) is not None:
+        broker.margin_call_model = None
+    broker._pwb_submit_before_ruin = original
+
+
 def _ruin_frozen(strategy) -> bool:
     """Whether ``strategy``'s account was closed for ruin on an earlier bar (``run_strategy``)."""
     ruin = getattr(strategy, "_pwb_ruin", None)
@@ -495,6 +516,10 @@ class FundingAudit(bt.Analyzer):
         self.min_value = None
 
     def notify_order(self, order):
+        if _ruin_frozen(self.strategy) or (
+            getattr(self.strategy, "_pwb_ruin", None) or {}
+        ).get("stopped") and order.status in (order.Canceled, order.Rejected):
+            return  # the account was closed: its orders are not funding refusals
         if order.status == order.Submitted:
             self.submitted += 1
         elif order.status == order.Accepted:
@@ -1427,6 +1452,7 @@ def _with_exposure_cap(
             self._pwb_same_bar_rec = _same_bar_record()
             self._pwb_ruin = None  # the ruin record, once the NAV is at or below zero
             self._pwb_ruin_seen = 0  # NAV points of log_data already read
+            self._pwb_ruin_last = None  # the NAV read on the previous bar
             super().__init__(*args, **kwargs)
 
         # -- targets ----------------------------------------------------------
@@ -1960,9 +1986,7 @@ def _with_exposure_cap(
         def _pwb_ruin_check(self):
             """Read the NAV point of the bar; the first one at or below zero is the ruin."""
             log = getattr(self, "log_data", None)
-            if isinstance(log, list):
-                if len(log) <= self._pwb_ruin_seen:
-                    return  # nothing logged on this bar
+            if isinstance(log, list) and len(log) > self._pwb_ruin_seen:
                 points = log[self._pwb_ruin_seen:]
                 before = log[self._pwb_ruin_seen - 1] if self._pwb_ruin_seen else None
                 self._pwb_ruin_seen = len(log)
@@ -1972,7 +1996,11 @@ def _with_exposure_cap(
                     before = points[-2]
                 nav_before = before.get("value") if isinstance(before, dict) else None
             else:
-                value, day, nav_before = self.broker.getvalue(), None, None
+                # nothing logged on this bar (a strategy that logs less often, or
+                # never): the broker's value at the close, a plain read on both engines
+                value, day = self.broker.getvalue(), None
+                nav_before = self._pwb_ruin_last
+            self._pwb_ruin_last = value
             if day is None and self.datas:
                 day = self.datas[0].datetime.date(0).isoformat()
             try:
@@ -2019,6 +2047,8 @@ def _with_exposure_cap(
             # it is taken out of that queue here and cancelled, as ``cancel`` does
             # for an accepted one.
             queue = getattr(self.broker, "submitted", None)
+            if queue is not None:
+                open_orders += list(queue)  # the broker's own (a margin call) too
             seen = set()
             for order in open_orders:
                 if id(order) in seen or not order.alive():
@@ -2036,6 +2066,7 @@ def _with_exposure_cap(
                     done = self.broker.cancel(order)
                 if done:
                     self._pwb_ruin["cancelled_orders"] += 1
+            _close_broker(self.broker, self._pwb_ruin)
 
         def _pwb_ruined_bar(self):
             """A bar after the ruin: no strategy, no order, the ruin bar's NAV logged again."""
@@ -2048,13 +2079,19 @@ def _with_exposure_cap(
                 except Exception:  # noqa: BLE001 -- a progress bar never stops a run
                     pass
             log = getattr(self, "log_data", None)
-            if isinstance(log, list):
+            if isinstance(log, list) and log:  # a strategy that logs nothing gets nothing
                 log.append({
                     "date": self.datas[0].datetime.date(0).isoformat(),
                     "value": ruin["frozen_nav"],
                 })
                 self._pwb_ruin_seen = len(log)
-                _cash_flows.mark(self)
+                book = getattr(self, "_pwb_ledger", None)
+                if book is not None and book.marks and len(book.marks) == len(log) - 1:
+                    # the costs stop with the NAV: the ruin bar's mark, carried
+                    _, comm, borrow, cost = book.marks[-1]
+                    book.marks.append((log[-1]["date"], comm, borrow, cost))
+                else:
+                    _cash_flows.mark(self)
 
         def notify_trade(self, trade):
             if self._pwb_ruin is not None and self._pwb_ruin["stopped"]:
@@ -2557,8 +2594,12 @@ def run_strategy(
     the run of 0.2.12, bit for bit. With ``ruin_stop=False`` the ruin is
     recorded (``stopped: False``), the check still fails, and the run goes on
     as before. The broker itself is no longer read after the ruin bar: the
-    positions stay in it, unmarked, and ``get_latest_positions`` answers zero.
-    The futures path (``futures=``) does not stop.
+    positions stay in it, unmarked, and ``get_latest_positions`` answers zero;
+    every order submitted to it is rejected, its own included (Tradewind's
+    Reg T margin calls are switched off). The de-leveraging attempts below run
+    without the stop, so their search is the one of 0.2.12; the run returned,
+    if ruined, is made once more with the stop. The futures path
+    (``futures=``) does not stop.
 
     **Dataset revisions.** A Hub dataset is republished from time to time, and
     a card archived last month no longer replays to the cent when a table it
@@ -2845,7 +2886,7 @@ def run_strategy(
     # sold or refused. Kept to reproduce a past measure, not to publish one.
     acting = membership if pit_exit != "freeze" else None
 
-    def attempt(cap, schedule):
+    def attempt(cap, schedule, stop=False):
         # Engine configuration
         cerebro = bt.Cerebro(**cerebro_kwargs)
         # Keyed by feed name, because that is what ``addcommissioninfo(name=...)``
@@ -2869,7 +2910,7 @@ def run_strategy(
                 strategy_cls, cap, schedule=schedule, membership=acting, guard=guard,
                 pit_exit=pit_exit, real_prices=real_prices,
                 short_borrow_bps=short_borrow_bps,
-                first_bar=first_bar, unlisted=listing_audit, ruin_stop=ruin_stop,
+                first_bar=first_bar, unlisted=listing_audit, ruin_stop=stop,
             ),
             total_days=len(trading_days),
             indicator_cls=indicator_cls,
@@ -3022,6 +3063,18 @@ def run_strategy(
                 f"{worst[1]['years'][-1]} ({worst[1]['bars']} bars)"
             )
         return strategy
+
+    def deliver(strategy, as_published, attempts, cap, underfunded, run_cap, run_schedule):
+        # The attempts run without the stop, so the de-leveraging search (scales,
+        # peaks, refusals) is the one of 0.2.12; the run returned, if ruined, is
+        # made once more with the account closed at its ruin bar -- the same path
+        # up to that bar.
+        if ruin_stop and strategy._pwb_ruin is not None:
+            stopped = attempt(run_cap, run_schedule, stop=True)
+            stopped._pwb_cap_applied = strategy._pwb_cap_applied
+            stopped._pwb_cap_records = strategy._pwb_cap_records
+            strategy = stopped
+        return finish(strategy, as_published, attempts, cap, underfunded)
 
     def finish(strategy, as_published, attempts, cap, underfunded):
         applied = list(strategy._pwb_cap_applied.values())
@@ -3311,7 +3364,7 @@ def run_strategy(
                 )
                 continue
         if not underfunded or not deleverage:
-            return finish(strategy, as_published, attempts, cap, underfunded)
+            return deliver(strategy, as_published, attempts, cap, underfunded, cap, schedule)
 
         why = (
             f"{audit['margin_check']}/{audit['submitted']} orders refused for margin"
@@ -3336,7 +3389,7 @@ def run_strategy(
                 # Nothing set a target, so there is nothing a re-run could
                 # scale: 0.1.31-0.1.42 re-ran such a book five more times.
                 print(f"Underfunded as published: {why} -- no target to scale, not re-run")
-                return finish(strategy, as_published, attempts, cap, underfunded)
+                return deliver(strategy, as_published, attempts, cap, underfunded, cap, schedule)
             peak = as_published.requested_long
             if peak > max_leverage:
                 if scaling == "uniform":
@@ -3382,7 +3435,7 @@ def run_strategy(
                 f"Underfunded at {cap:.1%}: {why} -- no exposure makes it "
                 f"fundable, returning it as published"
             )
-            return finish(as_published, as_published, attempts, 1.0, True)
+            return deliver(as_published, as_published, attempts, 1.0, True, 1.0, None)
         step = cap * DELEVERAGE_STEP
         peak = max([0.0] + [long for _, long, _ in strategy._pwb_cap_records])
         if schedule is None and peak > max_leverage and max_leverage / peak < step:

@@ -18,7 +18,12 @@ meaningless series. A run that never reaches zero is unchanged, bit for bit.
   `cancel` would have let fill), nothing sent afterwards is accepted, the strategy's `next`
   and notifications are no longer called, each position counts at that bar's close (zero
   without a price), `get_latest_positions()` answers zero, and `log_data` carries that NAV on
-  every later bar. Below zero it is kept as is (the real value; `negative: true`).
+  every later bar. Below zero it is kept as is (the real value; `negative: true`). Every
+  order submitted to the broker afterwards is rejected, the broker's own included
+  (Tradewind's Reg T margin calls are switched off); the same-book cost marks stop too. The
+  NAV read is the logged point, or the broker's value on a bar the strategy logs nothing.
+- The de-leveraging attempts run without the stop, so their search is that of 0.2.12; the
+  run returned, if ruined, is made once more with the stop (same path up to the ruin).
 - `run_report["ruin"]` (`None`, or `date`, `nav`, `nav_before`, `frozen_nav`, `negative`,
   `reason`, `stopped`, `positions`, `unpriced_positions`, `cancelled_orders`,
   `refused_orders`, `bars_frozen`), `run_report["ruin_stop"]`, `strategy.ruin`, and a
@@ -26,7 +31,8 @@ meaningless series. A run that never reaches zero is unchanged, bit for bit.
 - A fifth harness check, `solvency`: `pass` while the NAV stays above zero, `fail` with the
   date and the NAV from the ruin bar (also with `ruin_stop=False`, which records the ruin
   and keeps trading, as 0.2.12 did). `checks.CHECK_IDS` gains `"solvency"`.
-- Not on the futures path (`futures=`).
+- Not on the futures path (`futures=`), nor for strategies that build their own `Cerebro`
+  (3 of the 44 published series through zero).
 
 ## Unreleased: `sharpe_excess`, the Sharpe ratio above the 3-month bill
 
