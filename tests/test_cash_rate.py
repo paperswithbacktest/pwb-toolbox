@@ -187,6 +187,7 @@ class ShortProceeds(unittest.TestCase):
         strategy = _run(
             ShortAndLong, prices, cash_rate=RATE, cash_rate_short_rebate=rebate,
             cash_rate_debit_spread_bps=spread_bps, strategy_kwargs={"long_shares": long_shares},
+            exposure_rule="legacy",  # 1 050 shares on purpose: above the NAV, funded by the short
         )
         self.assertEqual(strategy.getposition(strategy.getdatabyname("S")).size, -SHARES)
         self.assertEqual(strategy.getposition(strategy.getdatabyname("L")).size, long_shares)
@@ -310,7 +311,7 @@ class RegT(unittest.TestCase):
                     self.order_target_percent(self.getdatabyname("L"), 1.4)
 
         strategy = _run(Levered, _prices(), margin="reg_t", margin_benchmark=0.05,
-                        deleverage=False, cash_rate=RATE)
+                        deleverage=False, cash_rate=RATE, exposure_rule="legacy")
         report = strategy.run_report["cash_interest"]
         self.assertEqual(report["account"], "reg_t")
         self.assertEqual(report["debit"], 0.0)
