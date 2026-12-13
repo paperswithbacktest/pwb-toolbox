@@ -30,7 +30,10 @@ margin calls on a 200 % book; the account now finances what the paper holds, no 
 - Tolerance: one whole share per name, at most 1 % of the NAV, is accepted over a limit (the
   rounding of a rebalancing). A stop or limit order is not counted as filled. Known limits:
   bracket legs, `next_open` orders under `cheat_on_open` and end-of-session timers are not
-  cut; `orders_not_cut` counts the orders the rule could not resize.
+  cut; `Close`, `Limit` and `Stop` orders are not cut either and are not counted as filled; the
+  net limit cuts increases only (a sale that widens |net| is never cut); `net_exposure_cap=0.0`
+  is allowed; `margin` is read case-insensitively; `orders_not_cut` counts the orders the rule
+  could not resize.
 - `margin="regt"` is read as `"reg_t"`.
 - Not applied on the futures path (`futures=`): the journal says `"not_applied": "futures"`.
 

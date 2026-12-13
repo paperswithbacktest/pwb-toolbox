@@ -2616,8 +2616,14 @@ def _exposure_limits(rule, book, gross_exposure_cap, net_exposure_cap):
         raise ValueError(f"book={book!r}: one of {BOOKS} (or None, undeclared)")
     for label, value in (("gross_exposure_cap", gross_exposure_cap),
                          ("net_exposure_cap", net_exposure_cap)):
-        if value is not None and not (np.isfinite(float(value)) and float(value) > 0):
-            raise ValueError(f"{label}={value!r}: a positive share of the NAV")
+        if value is None:
+            continue
+        floor_ok = label == "net_exposure_cap"  # 0 is a dollar-neutral paper's net
+        if isinstance(value, bool) or not np.isfinite(float(value)) or not (
+                float(value) >= 0 if floor_ok else float(value) > 0):
+            raise ValueError(
+                f"{label}={value!r}: a {'non-negative' if floor_ok else 'positive'} share of the NAV"
+            )
     if rule == "legacy":
         return rule, None
     if book == "overlay" and gross_exposure_cap is None:

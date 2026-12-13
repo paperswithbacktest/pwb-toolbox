@@ -105,6 +105,10 @@ class LimitsTest(unittest.TestCase):
     def test_overlay_needs_its_notional(self):
         with self.assertRaises(ValueError):
             be._exposure_limits("paper", "overlay", None, None)
+        _, limits = be._exposure_limits("paper", "long_short", None, 0.0)  # dollar neutral
+        self.assertEqual(limits["net"], 0.0)
+        with self.assertRaises(ValueError):
+            be._exposure_limits("paper", "long_short", True, None)
         # the archive's rule asks for nothing
         self.assertEqual(be._exposure_limits("legacy", "overlay", None, None), ("legacy", None))
 
