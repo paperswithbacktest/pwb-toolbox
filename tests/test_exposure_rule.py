@@ -217,6 +217,25 @@ class ExposureRuleTest(unittest.TestCase):
         self.assertEqual(paper.run_report["exposure_rule"]["bars_capped"], 0)
         self.assertEqual(_nav(paper), _nav(legacy))
 
+    def test_a_protective_stop_is_not_a_sale(self):
+        class StopThenBuy(_Harnessed):
+            def next(self):
+                super().next()
+                a, b = self.getdatabyname("A"), self.getdatabyname("B")
+                if len(self) == 2:
+                    self.order_target_percent(a, 0.9)
+                if len(self) == 5:
+                    pos = self.getposition(a).size
+                    if pos:
+                        self.sell(a, size=pos, exectype=be.bt.Order.Stop, price=0.5 * a.close[0])
+                    self.order_target_percent(b, 0.9)
+
+        st = _run(_prices(names=("A", "B")), strategy_cls=StopThenBuy, book="long_only",
+                  deleverage=False)
+        journal = st.run_report["exposure_rule"]
+        self.assertGreater(journal["bars_capped"], 0)
+        self.assertLess(_weights(st)["A"] + _weights(st)["B"], 1.1)
+
     def test_overlay_without_notional_raises(self):
         with self.assertRaises(ValueError):
             _run(_prices(), book="overlay")

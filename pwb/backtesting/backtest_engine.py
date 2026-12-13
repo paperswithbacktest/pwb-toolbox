@@ -1459,7 +1459,11 @@ def _with_exposure_cap(
     each a share of the NAV or ``None`` (see ``_exposure_limits``). At the end
     of each bar on which the strategy sent an order, after the harness's own
     closes, every name is projected once its open orders fill, at the bar's
-    close (the real one for a non-member held under "hold"). When a leg, the
+    close (the real one for a non-member held under "hold"); a stop or limit
+    order does not count as filled, and one whole share per name (at most 1 % of
+    the NAV) is tolerated over a limit, the rounding of a rebalancing. Bracket
+    legs, ``next_open`` orders under ``cheat_on_open`` and end-of-session timers
+    are not seen. When a leg, the
     gross or the absolute net would end above its limit, the orders of that
     bar that *increase* the exposure of their name are cut pro rata -- one
     factor per leg, the largest that brings the book to its limit -- and
@@ -2129,7 +2133,10 @@ def _with_exposure_cap(
                 held_long += max(held, 0.0)
                 held_short += max(-held, 0.0)
                 c = (position + older) * price / value
-                f = c + sum(_signed(o) for o in mine) * price / value
+                # a stop or limit sent this bar may never fill: not counted as a sale (nor a buy)
+                f = c + sum(
+                    _signed(o) for o in mine if getattr(o, "exectype", o.Market) == o.Market
+                ) * price / value
                 if f * c >= 0 and abs(f) <= abs(c):
                     base, incr = f, 0.0
                 elif f * c >= 0:
@@ -2160,7 +2167,6 @@ def _with_exposure_cap(
             # whole shares: a sale leaves up to one share per name over the target, so a book
             # at its limit and rebalanced is not cut for that (never more than 1 % of the NAV)
             unit = min(0.01, sum(r[1] for r in rows) / value) if rows else 0.0
-            slack = max(EXPOSURE_SLACK, unit)
 
             def factor(limit, base, incr):
                 if limit is None or incr <= 0 or base + incr <= limit * (1 + EXPOSURE_SLACK) + unit:
@@ -2756,7 +2762,8 @@ def run_strategy(
     included. ``run_report["exposure_rule"]`` is the journal (``rule``,
     ``book``, the limits and their ``source``, ``bars_checked``,
     ``bars_capped``, ``orders_reduced``, ``orders_cancelled``,
-    ``min_factor``, ``max_requested``, ``max_sent``, ``max_held_before``,
+    ``orders_not_cut`` (orders the rule could not resize), ``min_factor``,
+    ``max_requested``, ``max_sent``, ``max_held_before``,
     ``first_capped``, ``last_capped``, ``examples``), printed on one
     ``Exposure rule:`` line when a bar was capped. ``exposure_rule``
     (default ``EXPOSURE_RULE``, "paper"; ``PWB_EXPOSURE_RULE`` in the

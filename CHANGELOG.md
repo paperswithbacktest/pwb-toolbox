@@ -27,6 +27,10 @@ margin calls on a 200 % book; the account now finances what the paper holds, no 
 - `exposure_rule="legacy"` (`PWB_EXPOSURE_RULE=legacy`): nothing is checked, the run of
   0.2.13 bit for bit, to replay an archive. A book within its limits is the same run under
   both rules. The tests of the funding re-runs of books above the NAV run under "legacy".
+- Tolerance: one whole share per name, at most 1 % of the NAV, is accepted over a limit (the
+  rounding of a rebalancing). A stop or limit order is not counted as filled. Known limits:
+  bracket legs, `next_open` orders under `cheat_on_open` and end-of-session timers are not
+  cut; `orders_not_cut` counts the orders the rule could not resize.
 - `margin="regt"` is read as `"reg_t"`.
 - Not applied on the futures path (`futures=`): the journal says `"not_applied": "futures"`.
 
