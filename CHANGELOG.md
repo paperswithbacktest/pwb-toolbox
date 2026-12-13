@@ -3,6 +3,33 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
+## 0.2.15 (unreleased): a book is held to the leverage of its paper
+
+The catalogue's margin convention, decided on 13 Dec 2026: Reg T where it is defined (US
+stocks and ETFs, as `margin="auto"` already chose since 0.2.8), sizing on the NAV, and the
+exposure capped at the leverage the paper describes. Since 0.2.8 a Reg T account let a book
+lever itself on its buying power (a published card went from 0.58 M$ to 2.93 M$) or take
+margin calls on a 200 % book; the account now finances what the paper holds, no more.
+0.2.14 is left to the `decision_time` memory release.
+
+- `run_strategy(book=None, gross_exposure_cap=None, net_exposure_cap=None,
+  exposure_rule=None)`. `book`: `"long_only"` (gross 1.0), `"long_short"` (1.0 a leg, 2.0
+  gross), `"market_timing"` (1.0 gross), `"overlay"` (`gross_exposure_cap` required), or
+  `None` (1.0 a leg, 2.0 gross). `gross_exposure_cap` is the paper's figure when it gives
+  one; `net_exposure_cap` bounds |long − short|.
+- At the end of each bar the orders that would take a leg, the gross or the net above its
+  limit are cut pro rata to their increase; reductions are never touched, an order cut to
+  nothing is cancelled, the drift of the prices is not sold.
+- `run_report["exposure_rule"]` (journal: limits and their source, bars checked and capped,
+  orders reduced and cancelled, smallest factor, peaks asked, sent and held) and an
+  `Exposure rule:` line; `strategy.exposure_series`. `run_report["exposure_cap"]` (the
+  funding re-runs' scale, a number) is unchanged.
+- `exposure_rule="legacy"` (`PWB_EXPOSURE_RULE=legacy`): nothing is checked, the run of
+  0.2.13 bit for bit, to replay an archive. A book within its limits is the same run under
+  both rules. The tests of the funding re-runs of books above the NAV run under "legacy".
+- `margin="regt"` is read as `"reg_t"`.
+- Not applied on the futures path (`futures=`): the journal says `"not_applied": "futures"`.
+
 ## 0.2.13 (unreleased): an account at or below zero is closed; interest on the cash, as an option
 
 Two changes in one release. The ruin stop (#152) is on by default: a run whose NAV reaches
