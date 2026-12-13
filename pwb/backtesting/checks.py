@@ -9,7 +9,7 @@ along with the NAV, unchanged::
      "items": [{"id": "lookahead", "status": "pass|fail|warn",
                 "summary": "<one line>", "detail": {...}}, ...]}
 
-Four checks, each a rule with its thresholds declared below:
+Five checks, each a rule with its thresholds declared below:
 
 * ``lookahead`` -- static analysis of the strategy's code (``lookahead.py``,
   the papers repository's ``check_lookahead``): a read of future data fails,
@@ -30,6 +30,10 @@ Four checks, each a rule with its thresholds declared below:
 * ``costs`` -- the share of the traded value charged the default floor rather
   than a measured spread; an equity at the floor has no reason to be there.
   A book that was short and paid no borrow (``short_borrow_bps=0``) warns.
+* ``solvency`` (0.2.13) -- the NAV stayed above zero, or the run was ruined:
+  the first bar whose NAV is zero or less fails it (``run_report["ruin"]``),
+  whether the harness closed the account there (``ruin_stop``, the default)
+  or kept trading it (``ruin_stop=False``).
 
 A check never stops a backtest: if computing one raises, it is reported as
 ``warn`` with the reason, and the run goes on. ``PWB_HARNESS_CHECKS=0`` in the
@@ -48,7 +52,7 @@ from . import lookahead as _lookahead
 
 bt = _load_engine()
 
-CHECK_IDS = ("lookahead", "universe", "execution", "costs")
+CHECK_IDS = ("lookahead", "universe", "execution", "costs", "solvency")
 ENV_SWITCH = "PWB_HARNESS_CHECKS"
 
 # -- universe ---------------------------------------------------------------
@@ -331,7 +335,7 @@ def universe_facts(symbols, present, routes: dict | None = None) -> dict:
 
 
 # --------------------------------------------------------------------------- #
-# The four checks
+# The checks
 # --------------------------------------------------------------------------- #
 
 
@@ -672,6 +676,30 @@ def _check_spread_costs(journal: dict, schemes, policy, caller_commission=None,
 # --------------------------------------------------------------------------- #
 
 
+def check_solvency(ruin) -> dict:
+    """``pass`` while the NAV stayed above zero; ``fail`` from the first bar at or below it."""
+    if ruin is None:
+        return _item("solvency", "pass", "NAV stayed above zero", {})
+    nav = ruin.get("nav")
+    shown = "n/a" if nav is None else f"{nav:,.2f}"
+    before = ruin.get("nav_before")
+    was = "" if before is None else f" (from {before:,.2f} the bar before)"
+    if ruin.get("stopped"):
+        tail = (
+            f"account closed there: {ruin.get('cancelled_orders', 0)} open order(s) cancelled, "
+            f"no order accepted after ({ruin.get('refused_orders', 0)} refused), "
+            f"NAV held at {shown} for {ruin.get('bars_frozen', 0)} bar(s)"
+        )
+    else:
+        tail = "ruin_stop=False: the run kept trading the account, later returns are meaningless"
+    lost = " -- the book lost more than its capital" if ruin.get("negative") else ""
+    return _item(
+        "solvency", "fail",
+        f"ruined on {ruin.get('date')}: NAV {shown}{was}{lost}; {tail}"[:300],
+        dict(ruin),
+    )
+
+
 def enabled() -> bool:
     return os.getenv(ENV_SWITCH, "1").strip().lower() not in ("0", "false", "no", "off")
 
@@ -720,7 +748,8 @@ def compute(context: dict) -> dict:
 
     ``context`` keys: ``sources`` (or ``sources_error``), ``facts`` (or
     ``facts_error``), ``membership``, ``members``, ``journal``, ``flags``,
-    ``schemes``, ``policy``, ``caller_commission``, ``routes``, ``borrow``. A missing piece makes its
+    ``schemes``, ``policy``, ``caller_commission``, ``routes``, ``borrow``, ``ruin``
+    (``None``: the NAV stayed above zero). A missing piece makes its
     check a ``warn`` with the reason, never an exception.
     """
 
@@ -744,6 +773,7 @@ def compute(context: dict) -> dict:
             context.get("caller_commission"), context.get("routes"), members,
             context.get("borrow"),
         )),
+        _safely("solvency", lambda: check_solvency(context.get("ruin"))),
     ]
     return {
         "computedBy": "harness",
