@@ -2,7 +2,8 @@
 
 ``sharpe_ratio`` (the catalogue's formula) divides the mean daily return by its standard
 deviation and subtracts no rate unless it is given a constant one. That flatters a book with
-little volatility: 3.7 %/yr at 4.4 % volatility shows 0.81, but 0.22 above Treasury bills.
+little volatility: 3.7 %/yr at 4.4 % volatility shows about 0.84, but about 0.23 above a
+2.7 % bill.
 Papers report the Sharpe ratio above the bill rate, so the comparison "paper / replication"
 needs it too. ``sharpe_excess`` is that Sharpe ratio, measured above the 3-month US Treasury
 bill of each day.
@@ -14,16 +15,24 @@ bill of each day.
   within 1 bp on average of the public 3-month bill series DTB3 once that discount rate is put
   on the same basis), carried forward over days without a quote and after its last date;
 - before, ``tb3ms`` of ``All-Monthly-CoreEconomicData`` (the monthly 3-month bill rate of
-  FRED-MD). That dataset's row dated month M holds the observation of month M-1, so month M's
-  observation is read on the row dated M+1 and applied to every day of month M;
-- before February 1959, the first monthly observation.
+  FRED-MD, a secondary-market *discount* rate: about 0.1 point below the bond-equivalent
+  yield on average, so the series steps up by that much at 1981-09-01; not converted, as in
+  the website's series). That dataset's row dated month M holds the observation of month M-1,
+  so month M's observation is read on the row dated M+1 and applied to every day of month M.
+  The first month covered is January 1959.
+
+A date before January 1959 has no rate: ``daily_short_rate`` takes the first one (2.82 %) and
+warns (two catalogue strategies start earlier, in 1930 and 1949).
 
 This is the series of the website's ``/what-works`` rule (R5x, 9 Dec. 2026), so the two give
 the same figure.
 
-**The daily rate** (``daily_short_rate``): rate / ``periods_per_year`` on each weekday of the
-return's date, 0 on Saturdays and Sundays (a seven-day crypto calendar accrues the bill on
-weekdays only, as a bill does). The rate of the return's own date is used.
+**The daily rate** (``daily_short_rate``): with ``periods_per_year=252`` (daily data), rate /
+252 on each weekday of the return's date and 0 on Saturdays and Sundays, so a seven-day crypto
+calendar is charged the same weekday accrual as a trading-day one (a calendar with a row on
+every weekday, holidays included, is charged 261/252 of the rate, 3.6 % too much). With any
+other ``periods_per_year`` (monthly, weekly data), rate / ``periods_per_year`` on every
+observation. The rate of the return's own date is used.
 
 **Currency.** One rate for every book: the catalogue's NAVs are in US dollars (the harness
 converts every foreign price), so the US bill is the cash a dollar investor forgoes, whatever
@@ -38,8 +47,9 @@ a book half in cash owes the rate on half its capital only: pass its mean net ex
 
 from __future__ import annotations
 
+import warnings
 from math import sqrt
-from typing import Optional, Union
+from typing import Union
 
 import numpy as np
 import pandas as pd
@@ -52,37 +62,55 @@ MONTHLY_RATE_COLUMN = "tb3ms"
 
 RateLike = Union[pd.Series, float, int, None]
 
+# A rate above this, in decimal per year, is almost surely a percentage passed by mistake.
+_PLAUSIBLE_MAX_RATE = 1.0
+
+
+def _dates(index, what: str) -> pd.DatetimeIndex:
+    """A naive, normalised DatetimeIndex; refuses an index that is not made of dates."""
+    if len(index) == 0:
+        return pd.DatetimeIndex([])
+    if isinstance(index, pd.DatetimeIndex):
+        idx = index
+    else:
+        values = pd.Index(index)
+        if pd.api.types.is_numeric_dtype(values.dtype) or pd.api.types.is_bool_dtype(values.dtype):
+            raise TypeError(f"{what} must be indexed by dates, not by {values.dtype}")
+        idx = pd.DatetimeIndex(pd.to_datetime(values))
+    if idx.tz is not None:
+        idx = idx.tz_convert("UTC").tz_localize(None)
+    if idx.isna().any():
+        raise ValueError(f"{what} has a missing date (NaT)")
+    return idx.normalize()
+
 
 def build_short_rate(daily_yield: pd.Series, monthly_rows: pd.Series) -> pd.Series:
     """The short-rate series from its two sources, in decimal per year, by calendar day.
 
-    ``daily_yield``: ``yield_3_month`` in percent, indexed by date (empty values allowed).
+    ``daily_yield``: ``yield_3_month`` in percent, indexed by date (empty values allowed; a
+    quote dated before 1981-09-01 is not used).
     ``monthly_rows``: ``tb3ms`` in percent, indexed by the *row date* of
     ``All-Monthly-CoreEconomicData`` (the row dated month M holds month M-1).
     """
     daily = pd.to_numeric(daily_yield, errors="coerce").dropna()
-    daily.index = pd.DatetimeIndex(pd.to_datetime(daily.index)).normalize()
+    daily.index = _dates(daily.index, "daily_yield")
     daily = daily[~daily.index.duplicated(keep="last")].sort_index()
 
     monthly = pd.to_numeric(monthly_rows, errors="coerce").dropna()
-    months = pd.DatetimeIndex(pd.to_datetime(monthly.index)).to_period("M") - 1
+    months = _dates(monthly.index, "monthly_rows").to_period("M") - 1
     monthly = pd.Series(monthly.to_numpy(dtype=float), index=months)
     monthly = monthly.groupby(level=0).last().sort_index()
 
     if daily.empty and monthly.empty:
         raise ValueError("no short-rate observation in either source")
-    starts = []
+    starts, ends = [], []
     if not monthly.empty:
         starts.append(monthly.index[0].to_timestamp())
+        ends.append(monthly.index[-1].to_timestamp(how="end").normalize())
     if not daily.empty:
         starts.append(daily.index[0])
-    first = min(starts)
-    ends = [first]
-    if not daily.empty:
         ends.append(daily.index[-1])
-    if not monthly.empty:
-        ends.append(monthly.index[-1].to_timestamp(how="end").normalize())
-    days = pd.date_range(first, max(ends), freq="D")
+    days = pd.date_range(min(starts), max(ends), freq="D")
 
     if monthly.empty:
         early = pd.Series(np.nan, index=days)
@@ -92,7 +120,8 @@ def build_short_rate(daily_yield: pd.Series, monthly_rows: pd.Series) -> pd.Seri
     use_daily = (days >= DAILY_RATE_FROM) & late.notna().to_numpy()
     rate = pd.Series(np.where(use_daily, late.to_numpy(), early.to_numpy()), index=days)
     # A day with neither source (a month the monthly table has not reached yet, before the
-    # first daily quote): the last known rate, else the first one.
+    # first daily quote) takes the last known rate; only the days before the very first
+    # observation, if any, take the first one.
     return (rate.ffill().bfill() / 100).rename("short_rate")
 
 
@@ -116,26 +145,40 @@ def daily_short_rate(
     short_rate: RateLike = None,
     periods_per_year: int = 252,
 ) -> np.ndarray:
-    """The rate accrued on each date: annual rate / ``periods_per_year`` on a weekday, 0 on a
-    Saturday or Sunday.
+    """The rate accrued on each date.
+
+    With ``periods_per_year=252`` (daily data): annual rate / 252 on a weekday, 0 on a Saturday
+    or Sunday. With any other value (monthly, weekly data): annual rate / ``periods_per_year``
+    on every date.
 
     ``short_rate``: a series in decimal per year indexed by date (carried forward to each
-    date; a date before its first value takes the first value), a constant in decimal per
-    year, or ``None`` to read ``load_short_rate()``.
+    date), a constant in decimal per year, or ``None`` to read ``load_short_rate()``. A date
+    before the series' first value takes that first value, with a warning.
     """
-    idx = pd.DatetimeIndex(pd.to_datetime(dates)).normalize()
+    idx = _dates(dates, "dates")
     if short_rate is None:
         short_rate = load_short_rate()
     if isinstance(short_rate, pd.Series):
         s = pd.to_numeric(short_rate, errors="coerce").dropna()
-        s.index = pd.DatetimeIndex(pd.to_datetime(s.index)).normalize()
+        s.index = _dates(s.index, "short_rate")
         s = s[~s.index.duplicated(keep="last")].sort_index()
         if s.empty:
             raise ValueError("short_rate is empty")
         pos = s.index.searchsorted(idx, side="right") - 1
+        if (pos < 0).any():
+            warnings.warn(
+                f"{int((pos < 0).sum())} date(s) before the short rate's first value "
+                f"({s.index[0].date()}): that first value is used for them",
+                stacklevel=2,
+            )
         annual = s.to_numpy(dtype=float)[np.clip(pos, 0, len(s) - 1)]
     else:
         annual = np.full(len(idx), float(short_rate))
+    if np.nanmax(np.abs(annual), initial=0.0) > _PLAUSIBLE_MAX_RATE:
+        warnings.warn("short rate above 100 %/yr: rates are in decimal (0.04), not percent (4.0)",
+                      stacklevel=2)
+    if periods_per_year != 252:
+        return annual / periods_per_year
     weekday = np.asarray(idx.dayofweek < 5)
     return np.where(weekday, annual / periods_per_year, 0.0)
 
@@ -150,28 +193,40 @@ def sharpe_excess(
 
     The catalogue's formula applied to ``x_t = r_t - exposure * rf_t``: mean of ``x`` over its
     population standard deviation, times ``sqrt(periods_per_year)``. ``r_t`` is the simple
-    return of day ``t``, ``rf_t`` the short rate of that day from ``daily_short_rate``.
-    ``prices`` must be indexed by date. ``exposure`` is the share of the NAV the rate is owed
-    on (1 for a fully invested book, the mean net exposure for a book partly in cash, 0 for a
+    return from one price to the next, ``rf_t`` the short rate of ``t`` from
+    ``daily_short_rate``. ``exposure`` is the share of the NAV the rate is owed on (1 for a
+    fully invested book, the mean net exposure for a book partly in cash, 0 for a
     dollar-neutral book whose idle cash earns nothing in the harness).
 
-    Returns 0.0 for fewer than two prices or a constant excess return, as ``sharpe_ratio``.
+    ``prices`` must be a Series indexed by dates (a time-zone-aware index is read in UTC).
+    Missing prices are dropped first (the move across a gap is one return), the series is
+    sorted by date, and a duplicated date raises. A return from a price at or below zero is
+    skipped. Returns 0.0 for fewer than two prices or a (numerically) constant excess return,
+    as ``sharpe_ratio``.
     """
     if not isinstance(prices, pd.Series):
         raise TypeError("prices must be a pandas Series indexed by date")
-    dates = pd.DatetimeIndex(pd.to_datetime(prices.index))
-    p = pd.to_numeric(prices, errors="coerce").to_numpy(dtype=float)
+    exposure = float(exposure)
+    if not np.isfinite(exposure):
+        raise ValueError("exposure must be a finite number")
+    values = pd.to_numeric(prices, errors="coerce")
+    values.index = _dates(prices.index, "prices")
+    values = values[np.isfinite(values.to_numpy(dtype=float))].sort_index()
+    if values.index.duplicated().any():
+        raise ValueError("prices has duplicated dates")
+    p = values.to_numpy(dtype=float)
     if len(p) < 2:
         return 0.0
     prev, cur = p[:-1], p[1:]
-    keep = (prev > 0) & np.isfinite(cur)
+    keep = prev > 0
     if not keep.any():
         return 0.0
     rets = cur[keep] / prev[keep] - 1
-    rf = daily_short_rate(dates[1:][keep], short_rate, periods_per_year)
-    x = rets - float(exposure) * rf
+    rf = daily_short_rate(values.index[1:][keep], short_rate, periods_per_year)
+    x = rets - exposure * rf
     mean = x.mean()
     var = ((x - mean) ** 2).mean()
-    if var == 0:
+    # A constant excess return leaves rounding noise, not risk.
+    if var <= 1e-30 * max(1.0, mean * mean):
         return 0.0
     return float(mean / sqrt(var) * sqrt(periods_per_year))
