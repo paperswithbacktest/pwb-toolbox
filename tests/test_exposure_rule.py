@@ -208,6 +208,15 @@ class ExposureRuleTest(unittest.TestCase):
         self.assertAlmostEqual(ex["sent_long"] - ex["sent_short"], 0.1, places=4)
         self.assertAlmostEqual(ex["factor_short"], 1.0)
 
+    def test_a_rebalanced_full_book_is_not_cut_for_whole_shares(self):
+        names = tuple(f"S{i}" for i in range(20))
+        prices = _prices(names=names, n=120, seed=3)
+        kw = {"strategy_kwargs": {"weights": {n: 0.05 for n in names}, "every": 10}}
+        paper = _run(prices, book="long_only", deleverage=False, **kw)
+        legacy = _run(prices, book="long_only", deleverage=False, exposure_rule="legacy", **kw)
+        self.assertEqual(paper.run_report["exposure_rule"]["bars_capped"], 0)
+        self.assertEqual(_nav(paper), _nav(legacy))
+
     def test_overlay_without_notional_raises(self):
         with self.assertRaises(ValueError):
             _run(_prices(), book="overlay")

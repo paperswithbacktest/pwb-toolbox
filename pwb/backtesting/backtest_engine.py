@@ -2119,9 +2119,11 @@ def _with_exposure_cap(
                 position = float(self.getposition(data).size)
                 mine = cuttable.get(name, (None, []))[1]
                 ids = {id(o) for o in mine}
+                # market orders of earlier bars only: a stop, a limit or a bracket leg may never fill
                 older = sum(
                     _signed(o) for o in self._pwb_cap_orders.get(name, ())
-                    if o.alive() and id(o) not in ids
+                    if o.alive() and id(o) not in ids and not _linked(self.broker, o)
+                    and getattr(o, "exectype", o.Market) == o.Market
                 )
                 held = position * price / value
                 held_long += max(held, 0.0)
@@ -2155,8 +2157,13 @@ def _with_exposure_cap(
             before["short"] = max(before["short"], held_short)
             before["gross"] = max(before["gross"], held_long + held_short)
 
+            # whole shares: a sale leaves up to one share per name over the target, so a book
+            # at its limit and rebalanced is not cut for that (never more than 1 % of the NAV)
+            unit = min(0.01, sum(r[1] for r in rows) / value) if rows else 0.0
+            slack = max(EXPOSURE_SLACK, unit)
+
             def factor(limit, base, incr):
-                if limit is None or incr <= 0 or base + incr <= limit * (1 + EXPOSURE_SLACK):
+                if limit is None or incr <= 0 or base + incr <= limit * (1 + EXPOSURE_SLACK) + unit:
                     return 1.0
                 return max(0.0, (limit - base) / incr)
 
@@ -2165,16 +2172,16 @@ def _with_exposure_cap(
             gross = limits["gross"]
             if gross is not None:
                 inc = k_long * incr_long + k_short * incr_short
-                if inc > 0 and base_long + base_short + inc > gross * (1 + EXPOSURE_SLACK):
+                if inc > 0 and base_long + base_short + inc > gross * (1 + EXPOSURE_SLACK) + unit:
                     m = max(0.0, (gross - base_long - base_short) / inc)
                     k_long, k_short = k_long * m, k_short * m
             net = limits["net"]
             if net is not None:
                 long_now = base_long + k_long * incr_long
                 short_now = base_short + k_short * incr_short
-                if long_now - short_now > net * (1 + EXPOSURE_SLACK) and incr_long > 0:
+                if long_now - short_now > net * (1 + EXPOSURE_SLACK) + unit and incr_long > 0:
                     k_long = max(0.0, (net + short_now - base_long) / incr_long)
-                elif short_now - long_now > net * (1 + EXPOSURE_SLACK) and incr_short > 0:
+                elif short_now - long_now > net * (1 + EXPOSURE_SLACK) + unit and incr_short > 0:
                     k_short = max(0.0, (net + long_now - base_short) / incr_short)
             sent_long = base_long + k_long * incr_long
             sent_short = base_short + k_short * incr_short
