@@ -1,5 +1,6 @@
 import bisect
 import copy
+from collections import deque
 import json
 import os
 import re
@@ -1938,10 +1939,7 @@ def _with_exposure_cap(
             total = credit_cash + credit_short + debit
             _interest_book(self.cash_interest, day, rf, credit_cash, credit_short, debit)
             if total:
-                _cash_flows.harness_add_cash(self.broker, total)
-                land = getattr(self.broker, "_get_value", None)
-                if land is not None:
-                    land()
+                _land_alone(self.broker, total)
 
         def _pwb_interest_state(self):
             """Record the money cash and the shorts' value at this bar's close."""
@@ -1988,6 +1986,30 @@ def _with_exposure_cap(
     _Capped.__name__ = f"{strategy_cls.__name__}Capped{round(cap * 100)}"
     _Capped.__qualname__ = _Capped.__name__
     return _Capped
+
+
+def _land_alone(broker, amount) -> None:
+    """Put ``amount`` in the broker's cash now, and nothing else.
+
+    ``broker._get_value()`` lands every queued ``add_cash``: the strategy's own
+    flows queued earlier on this bar (from ``notify_order``, ``prenext``) would
+    reach the NAV one bar early. They are set aside, the interest alone is
+    queued and landed, and they are put back in the queue in their order. The
+    interest bypasses the ``add_cash`` ledger (``cash_flows``): it lands at once,
+    so the ledger's count of what has landed is unchanged.
+    """
+    raw = getattr(broker, "_pwb_add_cash_raw", None) or broker.add_cash
+    land = getattr(broker, "_get_value", None)
+    pending = getattr(broker, "_cash_addition", None)
+    if land is None or not isinstance(pending, (list, deque)):
+        return _cash_flows.harness_add_cash(broker, amount)
+    saved = list(pending)
+    pending.clear()
+    raw(amount)
+    land()
+    queue = broker._cash_addition  # an engine may rebind it when it lands
+    for item in saved:
+        queue.append(item)
 
 
 def _interest_ledger() -> dict:
@@ -2512,9 +2534,12 @@ def run_strategy(
     ``pwb.datasets.lagged_daily_data()``). ``None`` (default): the daily bar
     and the next open, as before.
 
-    **Interest on the cash** (0.2.13). ``cash_rate`` (default ``CASH_RATE``,
-    ``None``; ``PWB_CASH_RATE`` in the environment) -- ``None``: the cash earns
-    nothing and pays nothing, the run of 0.2.12 bit for bit. ``"tbill"``: the
+    **Interest on the cash** (0.2.13). ``cash_rate`` (``None``, the default:
+    ``PWB_CASH_RATE`` in the environment, else off) -- off (``0``, ``"none"``,
+    ``False``, or ``None`` with nothing in the environment): the cash earns
+    nothing and pays nothing, the run of 0.2.12 bit for bit. A strategy that
+    credits interest itself with ``add_cash`` (59 published ones do) must not
+    also run with it: the cash would be paid twice. ``"tbill"``: the
     3-month Treasury bill of ``sharpe_excess`` (``load_short_rate``: the
     3-month constant-maturity yield from 1981-09, the FRED-MD bill rate before),
     a constant annual rate in decimal (``0.04``), or a dated series in decimal.
@@ -2541,7 +2566,12 @@ def run_strategy(
     ``short_rebate``, ``debit_spread_bps``, ``account``, ``total``,
     ``credit_cash``, ``credit_short``, ``debit``, ``start_nav_share``,
     ``bars``, ``first``, ``last``, ``mean_annual_rate`` and ``by_year``;
-    printed on one ``Cash interest:`` line. Not on the futures path.
+    printed on one ``Cash interest:`` line. Not on the futures path: refused
+    when passed there, ignored with a notice when it comes from the
+    environment. The accrual is per session bar, as ``sharpe_excess`` charges
+    the bill: a year of US sessions (about 252) earns the annual rate, a
+    calendar with every weekday (about 261) about 3.6 % more, a sparse one less
+    -- the excess return over the bill stays zero either way.
 
     **Dataset revisions.** A Hub dataset is republished from time to time, and
     a card archived last month no longer replays to the cent when a table it

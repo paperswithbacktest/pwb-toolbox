@@ -223,6 +223,35 @@ class ShortProceeds(unittest.TestCase):
             self.assertAlmostEqual(sum(r[key] for r in rows), report[key], places=9)
 
 
+class FlowInNotifyOrder(_Harnessed):
+    """Buys once; books a 1 000 cost with ``add_cash`` from ``notify_order`` on the fill."""
+
+    def next(self):
+        super().next()
+        if len(self) == 3:
+            self.buy(self.getdatabyname("L"), size=100)
+
+    def notify_order(self, order):
+        if order.status == order.Completed:
+            self.broker.add_cash(-1000.0)
+
+
+class StrategyFlowsKeepTheirTiming(unittest.TestCase):
+    def test_pending_add_cash_is_not_landed_early(self):
+        # The interest lands at once and alone: a flow the strategy queued in
+        # notify_order reaches the NAV on the same bar with the option as without.
+        prices = _prices()
+        off = np.array(_nav(_run(FlowInNotifyOrder, prices)))
+        on = np.array(_nav(_run(FlowInNotifyOrder, prices, cash_rate=1e-9)))
+        self.assertLess(np.max(np.abs(on - off)), 1e-3)
+
+    def test_cost_flows_marks_unchanged(self):
+        prices = _prices()
+        off = _run(FlowInNotifyOrder, prices)
+        on = _run(FlowInNotifyOrder, prices, cash_rate=1e-9)
+        self.assertEqual(off.run_report["cash_flows"]["flows"], on.run_report["cash_flows"]["flows"])
+
+
 class Settings(unittest.TestCase):
     def test_environment(self):
         prices = _prices()

@@ -277,10 +277,16 @@ negative `C` its margin interest (`run_report["margin"]`), so only the debit the
 proceeds funded is charged here. The interest lands in the NAV of the bar; it is
 neither a cost nor a flow of the strategy, so the same-book gross keeps it.
 
-`cash_rate` also takes a constant annual rate in decimal (`0.04`) or a dated series;
-`None` or `0` (the default) is off and leaves the NAV of 0.2.12 bit for bit.
-`PWB_CASH_RATE`, `PWB_CASH_RATE_SHORT_REBATE` and `PWB_CASH_RATE_DEBIT_SPREAD_BPS` set
-the defaults for a whole campaign. Not on the futures path. The journal:
+`cash_rate` also takes a constant annual rate in decimal (`0.04`) or a dated series.
+Off (`0`, `"none"`, `False`, or the default `None` with no `PWB_CASH_RATE` in the
+environment) leaves the NAV of 0.2.12 bit for bit. `PWB_CASH_RATE`,
+`PWB_CASH_RATE_SHORT_REBATE` and `PWB_CASH_RATE_DEBIT_SPREAD_BPS` set the defaults
+for a whole campaign. Not on the futures path (refused there when passed, ignored with a
+notice when set in the environment). A strategy that already credits interest itself
+with `add_cash` must not also run with `cash_rate`: the cash would be paid twice. The
+accrual is per session bar (rate / 252), as `sharpe_excess` charges it: a calendar with
+more sessions than the US one earns a little more than the annual rate, a sparser one
+less; the excess return over the bill is zero either way. The journal:
 
 ```python
 strategy.run_report["cash_interest"]
@@ -291,9 +297,11 @@ strategy.run_report["cash_interest"]
 #  "debit": ...}, ...}}
 ```
 
-printed on one `Cash interest: {...}` line. With it on, `sharpe_excess(nav)` (the
-default `exposure=1`) is the Sharpe ratio above the bill of a book whose cash is paid
-like a broker's; without it, pass the book's mean net exposure as `exposure`.
+printed on one `Cash interest: {...}` line. With it on at the default rebate (1.0) and
+no debit, `sharpe_excess(nav)` (the default `exposure=1`) is the Sharpe ratio above the
+bill of a book whose cash is paid like a broker's; at a lower rebate the short proceeds
+earn less than the bill and the default `exposure=1` charges a long-short book too much
+again; without the option, pass the book's mean net exposure as `exposure`.
 
 ### Margin account
 

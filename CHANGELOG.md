@@ -20,13 +20,20 @@ default: a run without the option is the run of 0.2.12, bit for bit.
   convention; the borrow fee stays `short_borrow_bps`) times the rate. Under Reg T the
   broker's margin interest charges a negative cash, so only the debit the short proceeds
   funded is charged here. Environment: `PWB_CASH_RATE`, `PWB_CASH_RATE_SHORT_REBATE`,
-  `PWB_CASH_RATE_DEBIT_SPREAD_BPS`. Refused on the futures path.
+  `PWB_CASH_RATE_DEBIT_SPREAD_BPS` (an explicit `None` reads them; `0`/`"none"` force off).
+  On the futures path: refused when passed, ignored with a notice when set in the
+  environment. The interest lands at once and alone: a strategy's own `add_cash` still
+  pending keeps its timing. A strategy that credits interest itself with `add_cash` (59
+  published ones) must not run with it (paid twice). Accrual per session bar (rate / 252),
+  as `sharpe_excess`: a calendar with more sessions than the US one earns slightly more.
 - `run_report["cash_interest"]` (`None` when off, else `rate`, `short_rebate`,
   `debit_spread_bps`, `account`, `total`, `credit_cash`, `credit_short`, `debit`,
   `start_nav_share`, `bars`, `first`, `last`, `mean_annual_rate`, `by_year`) and a
   `Cash interest: {...}` line. Neither a cost nor a strategy flow: the same-book gross keeps it.
 - Default: off in 0.2.13, for the bit-for-bit NAVs of the catalogue; the proposal is to turn
-  it on in the next behaviour release, with the catalogue's re-measure.
+  it on in the next behaviour release, with the catalogue's re-measure -- once the 59
+  published strategies that credit interest themselves are cleaned (or detected), and with
+  the rebate convention (1.0, the papers', not a retail account's) stated on the cards.
 
 ## Unreleased: `sharpe_excess`, the Sharpe ratio above the 3-month bill
 
