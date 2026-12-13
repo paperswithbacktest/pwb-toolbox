@@ -15,7 +15,7 @@ changes.
   `r_t - exposure * rf_t`, with `rf_t` the 3-month bill of each day / 252 on weekdays, 0 on
   Saturdays and Sundays (any other `periods_per_year`: rate / periods on every row). Missing
   prices are dropped, the series is sorted, duplicated or missing dates raise, a
-  time-zone-aware index is read in UTC, a rate above 100 %/yr warns (percent passed as decimal). `exposure` is the share of the NAV the rate is owed on (the harness
+  time-zone-aware index is read on its own clock, a rate above 100 %/yr warns (percent passed as decimal). `exposure` is the share of the NAV the rate is owed on (the harness
   pays no interest on idle cash or short proceeds: 0 for a dollar-neutral book, the mean net
   exposure for a book partly in cash). `short_rate` may be a dated series or a constant.
 - `load_short_rate()`: the series, decimal per year by calendar day. `yield_3_month` of

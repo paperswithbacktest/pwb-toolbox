@@ -78,7 +78,8 @@ def _dates(index, what: str) -> pd.DatetimeIndex:
             raise TypeError(f"{what} must be indexed by dates, not by {values.dtype}")
         idx = pd.DatetimeIndex(pd.to_datetime(values))
     if idx.tz is not None:
-        idx = idx.tz_convert("UTC").tz_localize(None)
+        # The date on the series' own clock: a bar stamped midnight in Tokyo is that day.
+        idx = idx.tz_localize(None)
     if idx.isna().any():
         raise ValueError(f"{what} has a missing date (NaT)")
     return idx.normalize()
@@ -169,14 +170,14 @@ def daily_short_rate(
             warnings.warn(
                 f"{int((pos < 0).sum())} date(s) before the short rate's first value "
                 f"({s.index[0].date()}): that first value is used for them",
-                stacklevel=2,
+                stacklevel=3,
             )
         annual = s.to_numpy(dtype=float)[np.clip(pos, 0, len(s) - 1)]
     else:
         annual = np.full(len(idx), float(short_rate))
     if np.nanmax(np.abs(annual), initial=0.0) > _PLAUSIBLE_MAX_RATE:
         warnings.warn("short rate above 100 %/yr: rates are in decimal (0.04), not percent (4.0)",
-                      stacklevel=2)
+                      stacklevel=3)
     if periods_per_year != 252:
         return annual / periods_per_year
     weekday = np.asarray(idx.dayofweek < 5)
@@ -198,7 +199,8 @@ def sharpe_excess(
     fully invested book, the mean net exposure for a book partly in cash, 0 for a
     dollar-neutral book whose idle cash earns nothing in the harness).
 
-    ``prices`` must be a Series indexed by dates (a time-zone-aware index is read in UTC).
+    ``prices`` must be a Series indexed by dates (a time-zone-aware index is read on its own
+    clock).
     Missing prices are dropped first (the move across a gap is one return), the series is
     sorted by date, and a duplicated date raises. A return from a price at or below zero is
     skipped. Returns 0.0 for fewer than two prices or a (numerically) constant excess return,

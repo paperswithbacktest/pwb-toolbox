@@ -121,6 +121,11 @@ class SharpeExcessTest(unittest.TestCase):
         tz.index = tz.index.tz_localize("UTC")
         rate = pd.Series([0.03], index=pd.to_datetime(["2019-01-01"]))
         self.assertAlmostEqual(sharpe_excess(tz, rate), sharpe_excess(self.nav, rate), places=12)
+        # A bar stamped midnight in Tokyo is that Tokyo day, not the previous UTC day.
+        tokyo = self.nav.copy()
+        tokyo.index = tokyo.index.tz_localize("Asia/Tokyo")
+        self.assertAlmostEqual(sharpe_excess(tokyo, 0.05), sharpe_excess(self.nav, 0.05),
+                               places=12)
 
     def test_monthly_data_accrues_every_month(self):
         rng = np.random.default_rng(2)
@@ -129,8 +134,11 @@ class SharpeExcessTest(unittest.TestCase):
                                sharpe_ratio(mnav, 0.05, 12), places=12)
 
     def test_constant_excess_return_is_zero(self):
-        nav = _nav(np.full(300, 0.0005))
-        self.assertEqual(sharpe_excess(nav, 0.0), 0.0)
+        idx = pd.date_range("2020-01-06", periods=3001, freq="B")
+        nav = pd.Series(np.cumprod(np.r_[100.0, np.full(3000, 1.000731)]), index=idx)
+        r = nav.to_numpy()[1:] / nav.to_numpy()[:-1] - 1 - 0.03 / 252
+        self.assertGreater(r.var(), 0.0)  # rounding noise: the tolerance is what is tested
+        self.assertEqual(sharpe_excess(nav, 0.03), 0.0)
 
     def test_bad_inputs_warn_or_raise(self):
         with self.assertWarns(UserWarning):
