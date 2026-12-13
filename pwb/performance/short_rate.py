@@ -38,11 +38,15 @@ observation. The rate of the return's own date is used.
 converts every foreign price), so the US bill is the cash a dollar investor forgoes, whatever
 the markets traded.
 
-**What it assumes.** ``r - rf`` is exact for a book whose whole NAV is at risk. The harness
-pays no interest on idle cash or short proceeds (unless the strategy credits it itself with
-``add_cash``), so a dollar-neutral book's NAV return is already a return above the rate, and
-a book half in cash owes the rate on half its capital only: pass its mean net exposure as
-``exposure`` (``r - exposure * rf``; 0 gives the raw Sharpe).
+**What it assumes.** ``r - rf`` is exact for a book whose whole NAV is at risk, or whose
+cash earns the rate. By default the harness pays no interest on idle cash or short proceeds
+(unless the strategy credits it itself with ``add_cash``), so a dollar-neutral book's NAV
+return is already a return above the rate, and a book half in cash owes the rate on half its
+capital only: pass its mean net exposure as ``exposure`` (``r - exposure * rf``; 0 gives the
+raw Sharpe). Since 0.2.13 ``run_strategy(cash_rate="tbill")`` pays this same rate on the
+cash, on this same accrual (``daily_short_rate``): a book wholly in cash then has an excess
+return of zero, and at the default short rebate (1.0, the short proceeds earn the rate)
+with no debit a NAV run that way takes the default ``exposure=1``.
 """
 
 from __future__ import annotations
@@ -196,8 +200,10 @@ def sharpe_excess(
     population standard deviation, times ``sqrt(periods_per_year)``. ``r_t`` is the simple
     return from one price to the next, ``rf_t`` the short rate of ``t`` from
     ``daily_short_rate``. ``exposure`` is the share of the NAV the rate is owed on (1 for a
-    fully invested book, the mean net exposure for a book partly in cash, 0 for a
-    dollar-neutral book whose idle cash earns nothing in the harness).
+    fully invested book or a NAV run with ``run_strategy(cash_rate="tbill")`` at the
+    default short rebate, the mean net
+    exposure for a book partly in cash, 0 for a dollar-neutral book whose idle cash earns
+    nothing in the harness).
 
     ``prices`` must be a Series indexed by dates (a time-zone-aware index is read on its own
     clock).

@@ -3,7 +3,15 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
-## 0.2.13 (unreleased): an account at or below zero is closed
+## 0.2.13 (unreleased): an account at or below zero is closed; interest on the cash, as an option
+
+Two changes in one release. The ruin stop (#152) is on by default: a run whose NAV reaches
+zero or less is closed on that bar; a run that never reaches zero is the run of 0.2.12, bit
+for bit. Interest on the cash (#153) is off by default: without `cash_rate` (and with no
+`PWB_CASH_RATE` in the environment) nothing is credited, bit for bit the run of 0.2.12. After
+a ruin the account is closed, so no interest is paid on the frozen bars.
+
+### An account at or below zero is closed: on by default (#152)
 
 On 13 Dec 2026, 44 published catalogue NAVs went through zero: both engines kept trading
 an account whose NAV was zero or less, and every later return was a ratio of two numbers
@@ -34,7 +42,39 @@ meaningless series. A run that never reaches zero is unchanged, bit for bit.
 - Not on the futures path (`futures=`), nor for strategies that build their own `Cerebro`
   (3 of the 44 published series through zero).
 
-## Unreleased: `sharpe_excess`, the Sharpe ratio above the 3-month bill
+### Interest on the cash, at the bill rate (`cash_rate`): an option, off by default (#153)
+
+The harness pays no interest on cash, so `sharpe_excess` (#151) subtracts the bill from
+returns that never earned it: too harsh for a long-short book or one often in cash. Off by
+default: a run without the option is the run of 0.2.12, bit for bit.
+
+- `run_strategy(cash_rate=None, cash_rate_short_rebate=None, cash_rate_debit_spread_bps=None)`.
+  `cash_rate="tbill"` pays the 3-month bill of `sharpe_excess` (`load_short_rate`), on its
+  accrual (the rate of the bar's date / 252 per weekday bar): a book wholly in cash returns
+  the bill each bar and its `sharpe_excess` is zero. A constant annual rate or a dated series
+  is accepted; `None`/`0` is off. Each bar, before `next`, the cash held at the previous close
+  is paid: the free cash `C - S` (broker cash less the shorts' value) at the rate when
+  positive, at the rate plus `cash_rate_debit_spread_bps` (default 0) when negative; the
+  short proceeds `S` at `cash_rate_short_rebate` (default 1.0, the papers' long-minus-short
+  convention; the borrow fee stays `short_borrow_bps`) times the rate. Under Reg T the
+  broker's margin interest charges a negative cash, so only the debit the short proceeds
+  funded is charged here. Environment: `PWB_CASH_RATE`, `PWB_CASH_RATE_SHORT_REBATE`,
+  `PWB_CASH_RATE_DEBIT_SPREAD_BPS` (an explicit `None` reads them; `0`/`"none"` force off).
+  On the futures path: refused when passed, ignored with a notice when set in the
+  environment. The interest lands at once and alone: a strategy's own `add_cash` still
+  pending keeps its timing. A strategy that credits interest itself with `add_cash` (59
+  published ones) must not run with it (paid twice). Accrual per session bar (rate / 252),
+  as `sharpe_excess`: a calendar with more sessions than the US one earns slightly more.
+- `run_report["cash_interest"]` (`None` when off, else `rate`, `short_rebate`,
+  `debit_spread_bps`, `account`, `total`, `credit_cash`, `credit_short`, `debit`,
+  `start_nav_share`, `bars`, `first`, `last`, `mean_annual_rate`, `by_year`) and a
+  `Cash interest: {...}` line. Neither a cost nor a strategy flow: the same-book gross keeps it.
+- Default: off in 0.2.13, for the bit-for-bit NAVs of the catalogue; the proposal is to turn
+  it on in the next behaviour release, with the catalogue's re-measure -- once the 59
+  published strategies that credit interest themselves are cleaned (or detected), and with
+  the rebate convention (1.0, the papers', not a retail account's) stated on the cards.
+
+## 0.2.13 (also in this release, merged after 0.2.12 was published): `sharpe_excess`, the Sharpe ratio above the 3-month bill
 
 `sharpe_ratio` subtracts no rate unless given a constant one, which flatters a book with
 little volatility (3.7 %/yr at 4.4 % volatility: about 0.84 without the rate, 0.23 above a
