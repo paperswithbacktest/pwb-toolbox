@@ -3,6 +3,31 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
+## 0.2.13 (unreleased): interest on the cash, at the bill rate (`cash_rate`)
+
+The harness pays no interest on cash, so `sharpe_excess` (#151) subtracts the bill from
+returns that never earned it: too harsh for a long-short book or one often in cash. Off by
+default: a run without the option is the run of 0.2.12, bit for bit.
+
+- `run_strategy(cash_rate=None, cash_rate_short_rebate=None, cash_rate_debit_spread_bps=None)`.
+  `cash_rate="tbill"` pays the 3-month bill of `sharpe_excess` (`load_short_rate`), on its
+  accrual (the rate of the bar's date / 252 per weekday bar): a book wholly in cash returns
+  the bill each bar and its `sharpe_excess` is zero. A constant annual rate or a dated series
+  is accepted; `None`/`0` is off. Each bar, before `next`, the cash held at the previous close
+  is paid: the free cash `C - S` (broker cash less the shorts' value) at the rate when
+  positive, at the rate plus `cash_rate_debit_spread_bps` (default 0) when negative; the
+  short proceeds `S` at `cash_rate_short_rebate` (default 1.0, the papers' long-minus-short
+  convention; the borrow fee stays `short_borrow_bps`) times the rate. Under Reg T the
+  broker's margin interest charges a negative cash, so only the debit the short proceeds
+  funded is charged here. Environment: `PWB_CASH_RATE`, `PWB_CASH_RATE_SHORT_REBATE`,
+  `PWB_CASH_RATE_DEBIT_SPREAD_BPS`. Refused on the futures path.
+- `run_report["cash_interest"]` (`None` when off, else `rate`, `short_rebate`,
+  `debit_spread_bps`, `account`, `total`, `credit_cash`, `credit_short`, `debit`,
+  `start_nav_share`, `bars`, `first`, `last`, `mean_annual_rate`, `by_year`) and a
+  `Cash interest: {...}` line. Neither a cost nor a strategy flow: the same-book gross keeps it.
+- Default: off in 0.2.13, for the bit-for-bit NAVs of the catalogue; the proposal is to turn
+  it on in the next behaviour release, with the catalogue's re-measure.
+
 ## Unreleased: `sharpe_excess`, the Sharpe ratio above the 3-month bill
 
 `sharpe_ratio` subtracts no rate unless given a constant one, which flatters a book with

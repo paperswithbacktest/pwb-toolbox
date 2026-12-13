@@ -250,6 +250,50 @@ Short borrow: {"short_borrow_bps": 50.0, "total": 1843.12, "start_nav_share": 0.
 A `setcommission(interest=...)` of the strategy is not applied (the measured
 per-symbol schemes replace a strategy's scheme), so this is the only borrow cost.
 
+### Interest on the cash: `cash_rate`
+
+By default the cash earns nothing, so a book partly in cash, or long-short, returns less
+than it would at a broker, and its Sharpe ratio above the bill (`sharpe_excess`) is
+measured too harshly: the rate is subtracted from a return that never earned it.
+`run_strategy(..., cash_rate="tbill")` (0.2.13) pays it, at the 3-month Treasury bill of
+`sharpe_excess` (`pwb.performance.load_short_rate`), on the same accrual: the annual rate
+of the bar's date / 252 per weekday bar. A book wholly in cash then returns the bill on
+every bar and its `sharpe_excess` is exactly zero.
+
+Each bar, before the strategy's `next`, the cash held at the previous close is paid,
+with `C` the broker's cash (short proceeds included) and `S` the value of the shorts:
+
+| balance | rate |
+|---|---|
+| free cash `C - S`, positive | the bill |
+| free cash `C - S`, negative (longs funded by the short proceeds, or a debit) | the bill + `cash_rate_debit_spread_bps` (default 0) |
+| short proceeds `S` | `cash_rate_short_rebate` x the bill (default 1.0) |
+
+At the defaults this is the bill on `C` itself. The rebate of 1.0 is the papers'
+convention (a long-short return is long minus short, each leg above the bill); the
+borrow fee is `short_borrow_bps`, charged apart; 0.0 is a retail account that pays
+nothing on short proceeds. Under a Reg T margin account the broker already charges a
+negative `C` its margin interest (`run_report["margin"]`), so only the debit the short
+proceeds funded is charged here. The interest lands in the NAV of the bar; it is
+neither a cost nor a flow of the strategy, so the same-book gross keeps it.
+
+`cash_rate` also takes a constant annual rate in decimal (`0.04`) or a dated series;
+`None` or `0` (the default) is off and leaves the NAV of 0.2.12 bit for bit.
+`PWB_CASH_RATE`, `PWB_CASH_RATE_SHORT_REBATE` and `PWB_CASH_RATE_DEBIT_SPREAD_BPS` set
+the defaults for a whole campaign. Not on the futures path. The journal:
+
+```python
+strategy.run_report["cash_interest"]
+# {"rate": "tbill", "short_rebate": 1.0, "debit_spread_bps": 0.0, "account": "cash",
+#  "total": 41873.2, "credit_cash": 30544.1, "credit_short": 11329.1, "debit": 0.0,
+#  "start_nav_share": 0.418732, "bars": 8790, "first": "1990-01-03", "last": "2024-12-31",
+#  "mean_annual_rate": 0.0281, "by_year": {"1990": {...}, ...}, ...}
+```
+
+printed on one `Cash interest: {...}` line. With it on, `sharpe_excess(nav)` (the
+default `exposure=1`) is the Sharpe ratio above the bill of a book whose cash is paid
+like a broker's; without it, pass the book's mean net exposure as `exposure`.
+
 ### Margin account
 
 US stocks and ETFs trade in a **Reg T margin account** by default (`margin="auto"`; a

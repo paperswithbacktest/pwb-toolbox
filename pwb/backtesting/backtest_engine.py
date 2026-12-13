@@ -329,6 +329,19 @@ SHORT_BORROW_BPS = 0.0
 # rate per year.
 SHORT_BORROW_DAYS_PER_YEAR = 365.0
 
+# Interest on the cash; see ``run_strategy``. None (default): the cash earns
+# nothing, as in every release up to 0.2.12. "tbill": the 3-month Treasury bill
+# of ``sharpe_excess`` (``pwb.performance.load_short_rate``). ``PWB_CASH_RATE``
+# in the environment overrides the default for a whole campaign.
+CASH_RATE = None
+# Share of the bill rate the proceeds of a short sale earn (the rebate): 1.0,
+# the bill rate, the convention of a long-short return in the papers (long
+# minus short, each leg above the bill); 0.0 for a retail account that pays
+# nothing on them. The borrow fee is ``short_borrow_bps``, charged apart.
+CASH_RATE_SHORT_REBATE = 1.0
+# Spread above the bill rate a negative cash balance pays, in basis points a year.
+CASH_RATE_DEBIT_SPREAD_BPS = 0.0
+
 
 def _era_cuts(closes: pd.DataFrame, gap_years: int) -> dict:
     """``{symbol: (first bar kept, first bar on disk, earlier eras)}``.
@@ -1264,7 +1277,7 @@ def _same_bar_report(record: dict) -> dict:
 def _with_exposure_cap(
     strategy_cls, cap: float = 1.0, schedule=None, membership=None, guard=None,
     pit_exit="liquidate", real_prices=None, short_borrow_bps=0.0,
-    first_bar=None, unlisted=None,
+    first_bar=None, unlisted=None, cash_interest=None,
 ):
     """Subclass ``strategy_cls`` to scale, and record, every target it asks for.
 
@@ -1339,6 +1352,21 @@ def _with_exposure_cap(
     is dropped instead of sized on NaN: the order could not fill, and the
     listing guard would refuse it anyway. It returns ``None`` and is counted in
     ``unlisted`` (the listing audit, same format).
+
+    ``cash_interest`` -- ``None`` (nothing is credited, bit for bit the run
+    without it), or ``{"rates": {date: rf}, "spreads": {date: s}, "rebate":
+    q, "reg_t": bool}``, the rate of each bar's date already divided into one
+    bar (``daily_short_rate``). At the start of each bar, before the
+    strategy's ``next``, the cash held over the interval from the previous
+    bar's close is paid: with ``C`` the broker's cash at that close (money:
+    the "hold" marks out, the pending ``add_cash`` in) and ``S`` the value of
+    the shorts there, the free cash ``F = C - S`` earns ``rf`` when positive
+    and pays ``rf + s`` when negative, and the short proceeds earn ``q x rf``
+    (``_pwb_interest``). Under a Reg T account the broker already charges a
+    negative ``C`` its margin interest, so only the part of the debit the
+    short proceeds funded (``max(0, -F) - max(0, -C)``) is charged here. The
+    amount is booked with ``add_cash`` and landed at once (``_get_value``, as
+    ``_pwb_accrue``), so the NAV the bar logs carries it.
     """
     days, scales = schedule if schedule else ((), ())
     first_bar = first_bar or {}
@@ -1395,6 +1423,8 @@ def _with_exposure_cap(
             self._pwb_targeting = 0  # inside an order_target_* call
             self._pwb_bar_orders = (None, {})  # (bar, {name: [orders the strategy sent on it]})
             self._pwb_same_bar_rec = _same_bar_record()
+            self._pwb_ci_state = None  # (date, money cash, shorts' value) at the last close
+            self.cash_interest = _interest_ledger() if cash_interest is not None else None
             super().__init__(*args, **kwargs)
 
         # -- targets ----------------------------------------------------------
@@ -1885,9 +1915,50 @@ def _with_exposure_cap(
                 else:
                     del self._pwb_shorts[name]
 
+        # -- interest on the cash ----------------------------------------------------
+        def _pwb_interest(self):
+            """Pay the interval since the last close on the cash held there (``cash_interest``)."""
+            state = self._pwb_ci_state
+            if state is None:
+                return
+            day = self.datas[0].datetime.date(0)
+            prev, cash, shorts = state
+            if day == prev:
+                return
+            rf = cash_interest["rates"].get(day, 0.0)
+            spread = cash_interest["spreads"].get(day, 0.0)
+            free = cash - shorts
+            credit_cash = free * rf if free > 0 else 0.0
+            credit_short = shorts * cash_interest["rebate"] * rf
+            owed = -free if free < 0 else 0.0
+            if cash_interest["reg_t"]:
+                # the broker's margin interest already charges a negative cash
+                owed -= -cash if cash < 0 else 0.0
+            debit = -owed * (rf + spread) if owed > 0 else 0.0
+            total = credit_cash + credit_short + debit
+            _interest_book(self.cash_interest, day, rf, credit_cash, credit_short, debit)
+            if total:
+                _cash_flows.harness_add_cash(self.broker, total)
+                land = getattr(self.broker, "_get_value", None)
+                if land is not None:
+                    land()
+
+        def _pwb_interest_state(self):
+            """Record the money cash and the shorts' value at this bar's close."""
+            cash = float(self.broker.getcash()) + _pending_cash(self.broker)
+            cash -= float(self._pwb_ms_marked or 0.0)  # the "hold" marks are value, not money
+            shorts = 0.0
+            for name, data in list(self._pwb_shorts.items()):
+                size = self.getposition(data).size
+                if size < 0:
+                    shorts -= size * self._pwb_mark_price(name, data)
+            self._pwb_ci_state = (self.datas[0].datetime.date(0), cash, shorts)
+
         def _pwb_before_bar(self):
             if real_prices is not None and self.datas:
                 self._pwb_accrue()
+            if cash_interest is not None and self.datas:
+                self._pwb_interest()
 
         def _pwb_after_bar(self):
             self._pwb_cap_close_bar()
@@ -1895,6 +1966,8 @@ def _with_exposure_cap(
                 self._pwb_ms_step()
             if borrow_rate and self.datas:
                 self._pwb_borrow()
+            if cash_interest is not None and self.datas:
+                self._pwb_interest_state()
 
         def prenext(self):
             self._pwb_before_bar()
@@ -1915,6 +1988,87 @@ def _with_exposure_cap(
     _Capped.__name__ = f"{strategy_cls.__name__}Capped{round(cap * 100)}"
     _Capped.__qualname__ = _Capped.__name__
     return _Capped
+
+
+def _interest_ledger() -> dict:
+    return {
+        "total": 0.0, "credit_cash": 0.0, "credit_short": 0.0, "debit": 0.0,
+        "bars": 0, "rate_sum": 0.0, "first": None, "last": None, "by_year": {},
+    }
+
+
+def _interest_book(ledger, day, rf, credit_cash, credit_short, debit) -> None:
+    """Add one bar's interest to the ledger (``run_report["cash_interest"]``)."""
+    ledger["bars"] += 1
+    ledger["rate_sum"] += rf
+    ledger["credit_cash"] += credit_cash
+    ledger["credit_short"] += credit_short
+    ledger["debit"] += debit
+    ledger["total"] += credit_cash + credit_short + debit
+    stamp = day.isoformat()
+    if ledger["first"] is None:
+        ledger["first"] = stamp
+    ledger["last"] = stamp
+    year = ledger["by_year"].setdefault(
+        str(day.year), {"credit_cash": 0.0, "credit_short": 0.0, "debit": 0.0}
+    )
+    year["credit_cash"] += credit_cash
+    year["credit_short"] += credit_short
+    year["debit"] += debit
+
+
+def _cash_rate_setting(cash_rate, short_rebate, debit_spread_bps):
+    """The three settings, read from the environment when not given, and checked."""
+    if cash_rate is None:
+        cash_rate = os.getenv("PWB_CASH_RATE", "") or CASH_RATE
+    if isinstance(cash_rate, pd.Series):
+        pass
+    elif isinstance(cash_rate, str):
+        key = cash_rate.strip().lower()
+        if key in ("", "none", "off", "0", "false", "no"):
+            cash_rate = None
+        elif key == "tbill":
+            cash_rate = "tbill"
+        else:
+            try:
+                cash_rate = float(key)
+            except ValueError:
+                raise ValueError(
+                    f"cash_rate={cash_rate!r}: 'tbill', an annual rate in decimal, a dated "
+                    f"series, or None"
+                ) from None
+    elif isinstance(cash_rate, (bool, np.bool_)):
+        cash_rate = "tbill" if cash_rate else None
+    if isinstance(cash_rate, (int, float, np.integer, np.floating)) and not isinstance(
+        cash_rate, (bool, np.bool_)
+    ):
+        cash_rate = float(cash_rate)
+        if not np.isfinite(cash_rate):
+            raise ValueError(f"cash_rate={cash_rate!r}: a finite annual rate")
+        if cash_rate == 0.0:
+            cash_rate = None  # 0, like "0" in the environment, is off
+    elif cash_rate is not None and not isinstance(cash_rate, (str, pd.Series)):
+        raise TypeError(
+            f"cash_rate={cash_rate!r}: 'tbill', an annual rate in decimal, a dated series, or None"
+        )
+    if short_rebate is None:
+        short_rebate = os.getenv("PWB_CASH_RATE_SHORT_REBATE", "") or CASH_RATE_SHORT_REBATE
+    short_rebate = float(short_rebate)
+    if not np.isfinite(short_rebate) or not 0.0 <= short_rebate <= 1.0:
+        raise ValueError(
+            f"cash_rate_short_rebate={short_rebate!r}: the share of the rate the short "
+            f"proceeds earn, between 0 and 1"
+        )
+    if debit_spread_bps is None:
+        debit_spread_bps = (
+            os.getenv("PWB_CASH_RATE_DEBIT_SPREAD_BPS", "") or CASH_RATE_DEBIT_SPREAD_BPS
+        )
+    debit_spread_bps = float(debit_spread_bps)
+    if not np.isfinite(debit_spread_bps) or debit_spread_bps < 0:
+        raise ValueError(
+            f"cash_rate_debit_spread_bps={debit_spread_bps!r}: basis points a year, 0 or more"
+        )
+    return cash_rate, short_rebate, debit_spread_bps
 
 
 def _bar_schedule(records, max_leverage: float):
@@ -2054,6 +2208,9 @@ def run_strategy(
     margin_benchmark=None,
     dataset_revisions=None,
     extend=True,
+    cash_rate=None,
+    cash_rate_short_rebate=None,
+    cash_rate_debit_spread_bps=None,
 ):
     """Run a tactical asset allocation strategy with Backtrader (or Tradewind).
 
@@ -2355,6 +2512,37 @@ def run_strategy(
     ``pwb.datasets.lagged_daily_data()``). ``None`` (default): the daily bar
     and the next open, as before.
 
+    **Interest on the cash** (0.2.13). ``cash_rate`` (default ``CASH_RATE``,
+    ``None``; ``PWB_CASH_RATE`` in the environment) -- ``None``: the cash earns
+    nothing and pays nothing, the run of 0.2.12 bit for bit. ``"tbill"``: the
+    3-month Treasury bill of ``sharpe_excess`` (``load_short_rate``: the
+    3-month constant-maturity yield from 1981-09, the FRED-MD bill rate before),
+    a constant annual rate in decimal (``0.04``), or a dated series in decimal.
+    Each bar, before the strategy's ``next``, the interval since the previous
+    close is paid at the rate of the bar's own date, ``daily_short_rate``'s
+    accrual (annual / 252 on a weekday bar, nothing on a Saturday or Sunday
+    bar) -- so a book wholly in cash returns exactly the bill on each bar, and
+    its ``sharpe_excess`` is zero. On the cash held at that close, ``C`` (the
+    broker's, short proceeds included, the point-in-time "hold" marks out,
+    ``add_cash`` still pending in), and the value of the shorts ``S``: the
+    free cash ``C - S`` earns the rate when positive and pays the rate plus
+    ``cash_rate_debit_spread_bps`` (default 0; ``PWB_CASH_RATE_DEBIT_SPREAD_BPS``)
+    when negative; the short proceeds ``S`` earn ``cash_rate_short_rebate``
+    times the rate (default 1.0, the papers' long-minus-short convention: the
+    borrow fee is ``short_borrow_bps``, charged apart; 0.0 for an account that
+    pays nothing on them; ``PWB_CASH_RATE_SHORT_REBATE``). At the defaults that
+    is the rate on ``C`` itself. Under a Reg T margin account the broker's
+    margin interest already charges a negative ``C`` (``run_report["margin"]``),
+    so only the debit the short proceeds funded is charged here. The interest
+    is booked with ``add_cash`` and lands at once: the NAV of the bar carries it.
+    It is neither a cost nor a flow of the strategy (``cash_flows``), so the
+    same-book gross keeps it. ``run_report["cash_interest"]`` is ``None`` when
+    off, else ``rate`` (``"tbill"``, ``"constant"`` or ``"series"``),
+    ``short_rebate``, ``debit_spread_bps``, ``account``, ``total``,
+    ``credit_cash``, ``credit_short``, ``debit``, ``start_nav_share``,
+    ``bars``, ``first``, ``last``, ``mean_annual_rate`` and ``by_year``;
+    printed on one ``Cash interest:`` line. Not on the futures path.
+
     **Dataset revisions.** A Hub dataset is republished from time to time, and
     a card archived last month no longer replays to the cent when a table it
     reads was revised. ``run_report["input_revisions"]`` is the journal:
@@ -2374,6 +2562,10 @@ def run_strategy(
     used (``unused``: a mistyped name) -- a warning is printed for them.
     """
     _check_engine(engine)
+    cash_rate_asked = cash_rate is not None
+    cash_rate, cash_rate_short_rebate, cash_rate_debit_spread_bps = _cash_rate_setting(
+        cash_rate, cash_rate_short_rebate, cash_rate_debit_spread_bps
+    )
     if decision_time is not None:
         decision_time = _decision_time.parse_decision_time(decision_time)
         decision_max_staleness = _decision_time.parse_max_staleness(
@@ -2383,6 +2575,11 @@ def run_strategy(
             raise ValueError("decision_time applies to stocks and ETFs, not to futures")
     if futures:
         from .futures_run import run_futures_strategy
+
+        if cash_rate is not None:
+            if cash_rate_asked:
+                raise ValueError("cash_rate is not applied on the futures path (futures=...)")
+            print("Cash interest: PWB_CASH_RATE is not applied on the futures path")
 
         return run_futures_strategy(
             indicator_cls, indicator_kwargs, strategy_cls, strategy_kwargs, symbols, start_date,
@@ -2634,6 +2831,22 @@ def run_strategy(
     # "freeze" is 0.1.42: the bars outside are the forward fill, nothing is
     # sold or refused. Kept to reproduce a past measure, not to publish one.
     acting = membership if pit_exit != "freeze" else None
+    cash_interest = None
+    if cash_rate is not None:
+        # Read once, before the attempts: the rate of each bar's date, one bar's accrual.
+        from ..performance.short_rate import daily_short_rate, load_short_rate
+
+        rate_series = load_short_rate() if isinstance(cash_rate, str) else cash_rate
+        bar_rates = daily_short_rate(trading_days, rate_series)
+        weekday = np.asarray(trading_days.dayofweek < 5)
+        bar_spreads = np.where(weekday, cash_rate_debit_spread_bps / 1e4 / 252, 0.0)
+        bar_days = [d.date() for d in trading_days]
+        cash_interest = {
+            "rates": dict(zip(bar_days, map(float, bar_rates))),
+            "spreads": dict(zip(bar_days, map(float, bar_spreads))),
+            "rebate": cash_rate_short_rebate,
+            "reg_t": account == "reg_t",
+        }
 
     def attempt(cap, schedule):
         # Engine configuration
@@ -2659,7 +2872,7 @@ def run_strategy(
                 strategy_cls, cap, schedule=schedule, membership=acting, guard=guard,
                 pit_exit=pit_exit, real_prices=real_prices,
                 short_borrow_bps=short_borrow_bps,
-                first_bar=first_bar, unlisted=listing_audit,
+                first_bar=first_bar, unlisted=listing_audit, cash_interest=cash_interest,
             ),
             total_days=len(trading_days),
             indicator_cls=indicator_cls,
@@ -2865,6 +3078,36 @@ def run_strategy(
             "short_names": len(short_names),
             "day_count": "ACT/365",
         }
+        if cash_interest is None:
+            report["cash_interest"] = None
+        else:
+            book = strategy.cash_interest
+            report["cash_interest"] = {
+                "rate": (
+                    "series" if isinstance(cash_rate, pd.Series)
+                    else "tbill" if isinstance(cash_rate, str) else "constant"
+                ),
+                "constant_rate": cash_rate if isinstance(cash_rate, float) else None,
+                "short_rebate": cash_rate_short_rebate,
+                "debit_spread_bps": cash_rate_debit_spread_bps,
+                "account": account,
+                "accrual": "annual rate / 252 per weekday bar, the rate of the bar's date",
+                "total": float(book["total"]),
+                "credit_cash": float(book["credit_cash"]),
+                "credit_short": float(book["credit_short"]),
+                "debit": float(book["debit"]),
+                "start_nav_share": float(book["total"]) / cash if cash else None,
+                "bars": int(book["bars"]),
+                "first": book["first"],
+                "last": book["last"],
+                "mean_annual_rate": (
+                    float(book["rate_sum"]) / book["bars"] * 252 if book["bars"] else None
+                ),
+                "by_year": {
+                    year: {k: float(v) for k, v in row.items()}
+                    for year, row in book["by_year"].items()
+                },
+            }
         ledger = getattr(strategy, "margin_ledger", None)
         report["margin"] = (
             {"account": "reg_t", **ledger} if ledger is not None
@@ -2954,6 +3197,25 @@ def run_strategy(
                 ),
                 "bars": borrow["bars"],
                 "short_names": borrow["short_names"],
+            }))
+        interest = report["cash_interest"]
+        if interest is not None:
+            print("Cash interest: " + json.dumps({
+                "rate": interest["rate"],
+                "total": round(interest["total"], 2),
+                "credit_cash": round(interest["credit_cash"], 2),
+                "credit_short": round(interest["credit_short"], 2),
+                "debit": round(interest["debit"], 2),
+                "start_nav_share": (
+                    None if interest["start_nav_share"] is None
+                    else round(interest["start_nav_share"], 6)
+                ),
+                "mean_annual_rate": (
+                    None if interest["mean_annual_rate"] is None
+                    else round(interest["mean_annual_rate"], 6)
+                ),
+                "short_rebate": interest["short_rebate"],
+                "debit_spread_bps": interest["debit_spread_bps"],
             }))
         flows = report["cash_flows"] or {}
         if flows.get("flows"):
