@@ -3,6 +3,30 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
+## Unreleased: `sharpe_excess`, the Sharpe ratio above the 3-month bill
+
+`sharpe_ratio` subtracts no rate unless given a constant one, which flatters a book with
+little volatility (3.7 %/yr at 4.4 % volatility: about 0.84 without the rate, 0.23 above a
+2.7 % bill) and does not match the Sharpe ratios papers report. Additive; nothing existing
+changes.
+
+- `pwb.performance.sharpe_excess(prices, short_rate=None, periods_per_year=252, exposure=1.0)`:
+  the catalogue's formula (population standard deviation, `sqrt(252)`) on
+  `r_t - exposure * rf_t`, with `rf_t` the 3-month bill of each day / 252 on weekdays, 0 on
+  Saturdays and Sundays (any other `periods_per_year`: rate / periods on every row). Missing
+  prices are dropped, the series is sorted, duplicated or missing dates raise, a
+  time-zone-aware index is read on its own clock, a rate above 100 %/yr warns (percent passed as decimal). `exposure` is the share of the NAV the rate is owed on (the harness
+  pays no interest on idle cash or short proceeds: 0 for a dollar-neutral book, the mean net
+  exposure for a book partly in cash). `short_rate` may be a dated series or a constant.
+- `load_short_rate()`: the series, decimal per year by calendar day. `yield_3_month` of
+  `All-Daily-Rates` from 1981-09-01 (carried forward), `tb3ms` of
+  `All-Monthly-CoreEconomicData` before (the row dated M+1 holds month M; a discount rate,
+  about 0.1 point below the bond-equivalent yield, not converted), from January 1959; an
+  earlier date takes the first value, with a warning. Identical, day by day, to the series of the website's
+  `/what-works` rule. `build_short_rate` joins the two sources; `daily_short_rate` gives the
+  rate accrued on given dates.
+- One rate for every book, the US bill: the harness's NAVs are in US dollars.
+
 ## 0.2.12 (unreleased): which dataset revision a run read, and replaying an older one
 
 0.2.12 is the one publication of three lots, described below: this section (journal and
