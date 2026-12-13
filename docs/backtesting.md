@@ -250,6 +250,49 @@ Short borrow: {"short_borrow_bps": 50.0, "total": 1843.12, "start_nav_share": 0.
 A `setcommission(interest=...)` of the strategy is not applied (the measured
 per-symbol schemes replace a strategy's scheme), so this is the only borrow cost.
 
+### Ruin: an account at or below zero is closed
+
+A book that loses more than its capital -- a short leg through a squeeze, an
+unbounded lever -- has a NAV at or below zero. Up to 0.2.12 both engines went on
+trading that account, and every later daily return was a ratio of two numbers near
+or below zero (catalogue NAVs printing -89 711 % or +187 757 % in a day). Since
+0.2.13 `run_strategy` closes the account on the first bar whose NAV (the point the
+strategy logs, `broker.getvalue()` at that bar's close) is zero or less, on both
+engines alike:
+
+- every open order is cancelled, those sent on that bar included, and nothing
+  sent afterwards is accepted (`buy`/`sell`/`order_target_*` return `None`);
+- each position counts at that bar's close, as the NAV already does (one with no
+  price there counts zero); the strategy's `next` and its notifications are no
+  longer called, and `get_latest_positions()` answers zero;
+- `log_data` keeps one point per bar, each carrying the ruin bar's NAV: the
+  series stops moving there. That NAV is the account's real value, zero or below;
+  below zero, the book lost more than its capital (`negative: true`).
+
+```python
+strategy.run_report["ruin"]
+# None while the NAV stayed above zero, else
+# {"date": "2021-01-27", "nav": -3412.5, "nav_before": 18304.1, "frozen_nav": -3412.5,
+#  "negative": true, "reason": "nav_at_or_below_zero", "stopped": true, "positions": 212,
+#  "unpriced_positions": 0, "cancelled_orders": 9, "refused_orders": 0, "bars_frozen": 1190}
+```
+
+The NAV read is the point the strategy logs on the bar, or the broker's value when it
+logs nothing on that bar (a strategy that never logs is still stopped and flagged, and
+gets no points; one that logs every few bars gets a point on every bar after the ruin).
+Every order submitted to the broker afterwards is rejected, its own too: Tradewind's Reg T
+margin calls are switched off. The same-book cost marks stop with the NAV. When the
+de-leveraging re-runs are on (`deleverage`, the default), they run without the stop, so
+the scale they find is the one of 0.2.12; only the run returned, if ruined, is made once
+more with the account closed (the same path up to the ruin bar).
+
+A `Ruin: {...}` line is printed and the `solvency` check fails. `ruin_stop=False`
+(or `PWB_RUIN_STOP=0` for a whole campaign) records the ruin (`stopped: false`, the
+check still fails) and lets the run go on as before 0.2.13, to reproduce a past
+measure. A run that never reaches zero is the run of 0.2.12, bit for bit. Not on
+the futures path (`futures=`), nor for a strategy that builds its own `Cerebro` instead
+of calling `run_strategy`.
+
 ### Margin account
 
 US stocks and ETFs trade in a **Reg T margin account** by default (`margin="auto"`; a
@@ -520,16 +563,17 @@ When an archived card no longer replays, run it with the commits stored in its
 
 ### Checks
 
-Every `run_strategy` computes four checks, like a CI run, and attaches them to the
+Every `run_strategy` computes five checks, like a CI run, and attaches them to the
 strategy it returns as `strategy.checks` (also `strategy.run_report["checks"]`), with
-one `Checks: lookahead pass, universe pass, execution pass, costs pass (3 ms)` line:
+one `Checks: lookahead pass, universe pass, execution pass, costs pass, solvency pass (3 ms)` line:
 
 ```json
 {"computedBy": "harness", "toolboxVersion": "0.1.49", "computedAt": "2026-11-12T10:00:00Z",
  "items": [{"id": "lookahead", "status": "pass", "summary": "no future data read", "detail": {}},
            {"id": "universe", "status": "pass", "summary": "point-in-time sp500, 1375 names, 531 delisted included", "detail": {}},
            {"id": "execution", "status": "pass", "summary": "signal at close, fill at next open", "detail": {}},
-           {"id": "costs", "status": "pass", "summary": "955 of 955 traded names at measured spread (100% of traded value)", "detail": {}}]}
+           {"id": "costs", "status": "pass", "summary": "955 of 955 traded names at measured spread (100% of traded value)", "detail": {}},
+           {"id": "solvency", "status": "pass", "summary": "NAV stayed above zero", "detail": {}}]}
 ```
 
 | check | fail | warn |
@@ -538,6 +582,7 @@ one `Checks: lookahead pass, universe pass, execution pass, costs pass (3 ms)` l
 | `universe` | -- | a fixed list of single stocks (or of three coins or more) replayed over 5 years or more: today's survivors |
 | `execution` | an order filled on the bar whose data produced it (cheat-on-close, cheat-on-open) | nothing was filled; or an `order_target_*` sent on a name that already had an open order on the same bar (see below) |
 | `costs` | more than 20 % of the traded value of stocks and ETFs charged the default floor instead of a measured spread | more than 5 % of it; or a flat commission set by the strategy; or a book that held short positions with `short_borrow_bps=0` ("short leg carries no borrow cost") |
+| `solvency` | the NAV reached zero or less (`run_report["ruin"]`, see "Ruin" above): the summary gives the date, the NAV and whether the account was closed there | -- |
 
 The rules and thresholds are in `pwb/backtesting/checks.py`; the look-ahead
 analysis is `pwb/backtesting/lookahead.py` (also `python -m

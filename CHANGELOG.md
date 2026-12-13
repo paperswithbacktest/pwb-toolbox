@@ -3,6 +3,37 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
+## 0.2.13 (unreleased): an account at or below zero is closed
+
+On 13 Dec 2026, 44 published catalogue NAVs went through zero: both engines kept trading
+an account whose NAV was zero or less, and every later return was a ratio of two numbers
+near or below zero (-89 711 % and +187 757 % in a day). Not the cause of those losses --
+a short leg through a squeeze, an unbounded lever, a bad price -- but what turned them into
+meaningless series. A run that never reaches zero is unchanged, bit for bit.
+
+- `run_strategy(ruin_stop=None)`: on (`RUIN_STOP`; `PWB_RUIN_STOP=0` switches it off for a
+  campaign). On the first bar whose NAV (the point the strategy logs, the broker's value at
+  that close) is zero or less, the account is closed, the same way on Tradewind and on
+  backtrader: every open order is cancelled (those sent on that bar too, which both engines'
+  `cancel` would have let fill), nothing sent afterwards is accepted, the strategy's `next`
+  and notifications are no longer called, each position counts at that bar's close (zero
+  without a price), `get_latest_positions()` answers zero, and `log_data` carries that NAV on
+  every later bar. Below zero it is kept as is (the real value; `negative: true`). Every
+  order submitted to the broker afterwards is rejected, the broker's own included
+  (Tradewind's Reg T margin calls are switched off); the same-book cost marks stop too. The
+  NAV read is the logged point, or the broker's value on a bar the strategy logs nothing.
+- The de-leveraging attempts run without the stop, so their search is that of 0.2.12; the
+  run returned, if ruined, is made once more with the stop (same path up to the ruin).
+- `run_report["ruin"]` (`None`, or `date`, `nav`, `nav_before`, `frozen_nav`, `negative`,
+  `reason`, `stopped`, `positions`, `unpriced_positions`, `cancelled_orders`,
+  `refused_orders`, `bars_frozen`), `run_report["ruin_stop"]`, `strategy.ruin`, and a
+  `Ruin: {...}` line. `FundingAudit` and `FillAudit` stop at the ruin bar.
+- A fifth harness check, `solvency`: `pass` while the NAV stays above zero, `fail` with the
+  date and the NAV from the ruin bar (also with `ruin_stop=False`, which records the ruin
+  and keeps trading, as 0.2.12 did). `checks.CHECK_IDS` gains `"solvency"`.
+- Not on the futures path (`futures=`), nor for strategies that build their own `Cerebro`
+  (3 of the 44 published series through zero).
+
 ## Unreleased: `sharpe_excess`, the Sharpe ratio above the 3-month bill
 
 `sharpe_ratio` subtracts no rate unless given a constant one, which flatters a book with

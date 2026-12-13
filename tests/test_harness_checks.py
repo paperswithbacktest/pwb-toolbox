@@ -1,4 +1,4 @@
-"""The four checks ``run_strategy`` attaches to every backtest.
+"""The checks ``run_strategy`` attaches to every backtest.
 
 Offline: the loader, the point-in-time table, the catalogue index and the cost
 tables are all replaced. The strategies are strings run through ``exec``, as
@@ -235,12 +235,12 @@ class FailingRuns(_Harness):
         self.assertEqual(item["summary"], "check could not run — RuntimeError: boom")
         self.assertEqual(_by_id(strategy.checks)["execution"]["status"], "pass")
 
-    def test_a_failure_to_assemble_is_four_warnings(self):
+    def test_a_failure_to_assemble_is_a_warning_per_check(self):
         with mock.patch.object(checks, "compute", side_effect=RuntimeError("down")):
             strategy = self.run_code(["sp500"], _prices())
         result = strategy.checks
         self.assertEqual(set(result), {"computedBy", "toolboxVersion", "computedAt", "items"})
-        self.assertEqual([i["status"] for i in result["items"]], ["warn"] * 4)
+        self.assertEqual([i["status"] for i in result["items"]], ["warn"] * len(checks.CHECK_IDS))
         self.assertEqual(result["items"][0]["summary"], "checks could not run — RuntimeError: down")
 
 
