@@ -427,6 +427,12 @@ limits is the same run under both. `run_report["exposure_cap"]` keeps its meanin
 smallest scale of the funding re-runs, a number). The futures path (`futures=`) is not
 capped: its contracts post their own margins (`"not_applied": "futures"` in the journal).
 
+Known limits (0.2.15): the rule checks the orders a strategy sends in `next`, `prenext` and
+`notify_order`; bracket orders, orders placed in `next_open` under `cheat_on_open` and end-of-session
+timers are not cut, and a stop or limit order of an earlier bar is not counted as filled. One whole
+share per name (at most 1 % of the NAV) is tolerated over a limit, the rounding of a rebalancing.
+`orders_not_cut` in the journal counts the orders the rule could not resize.
+
 ### Cash a strategy books itself: `add_cash`, and the same-book gross
 
 A strategy may book P&L or a cost as cash, `self.broker.add_cash(x)`, without an order
