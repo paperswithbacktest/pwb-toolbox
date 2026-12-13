@@ -236,6 +236,29 @@ class ExposureRuleTest(unittest.TestCase):
         self.assertGreater(journal["bars_capped"], 0)
         self.assertLess(_weights(st)["A"] + _weights(st)["B"], 1.1)
 
+    def test_stop_and_limit_orders_on_the_same_name_are_not_cut(self):
+        class EntryAndStop(_Harnessed):
+            def next(self):
+                super().next()
+                a = self.getdatabyname("A")
+                if len(self) == 3:
+                    size = int(1.5 * self.broker.getvalue() / a.close[0])
+                    self.buy(a, size=size)
+                    self.sell(a, size=size, exectype=be.bt.Order.Stop, price=0.5 * a.close[0])
+
+        st = _run(_prices(names=("A",)), strategy_cls=EntryAndStop, book="long_only",
+                  deleverage=False, margin="reg_t", margin_benchmark=0.0)
+        journal = st.run_report["exposure_rule"]
+        self.assertGreater(journal["orders_reduced"], 0)  # the entry was cut, not the stop
+        self.assertGreaterEqual(journal["orders_not_cut"], 1)
+        if pwb_engine.name() == "tradewind":
+            self.assertLess(_weights(st)["A"], 1.1)
+
+    def test_margin_alias_is_case_insensitive(self):
+        stocks = {"AAPL": "paperswithbacktest/Stocks-Daily-Price"}
+        expected = "reg_t" if pwb_engine.name() == "tradewind" else "cash"
+        self.assertEqual(be._margin_account("Reg_T", stocks), expected)
+
     def test_overlay_without_notional_raises(self):
         with self.assertRaises(ValueError):
             _run(_prices(), book="overlay")

@@ -310,8 +310,7 @@ PIT_EXIT = "hold"
 # ``PWB_MARGIN`` in the environment overrides the default for a whole campaign.
 MARGIN_ACCOUNTS = ("auto", "reg_t", "cash")
 MARGIN = "auto"
-# Spellings accepted for ``margin``, read as the account they name.
-MARGIN_ALIASES = {"regt": "reg_t", "reg-t": "reg_t", "Reg T": "reg_t"}
+# ``margin`` is read case-insensitively; "regt", "reg-t" and "Reg T" name "reg_t".
 
 # The exposure rule of the catalogue (13 Dec 2026, 0.2.15): every run is held to
 # the leverage of the paper it reproduces. "paper" (default): the orders of a bar
@@ -2219,11 +2218,14 @@ def _with_exposure_cap(
                 final = base + k * incr  # weight the name ends at
                 needed = final * value / price - committed  # shares this bar's orders must add
                 direction = 1.0 if incr > 0 else -1.0
-                same = [o for o in mine if _signed(o) * direction > 0]
-                other = sum(_signed(o) for o in mine if _signed(o) * direction <= 0)
+                # only market orders enter the projection (see ``f``), so only they are cut
+                market = [o for o in mine if getattr(o, "exectype", o.Market) == o.Market]
+                log["orders_not_cut"] += len(mine) - len(market)
+                same = [o for o in market if _signed(o) * direction > 0]
+                other = sum(_signed(o) for o in market if _signed(o) * direction <= 0)
                 total = sum(abs(_signed(o)) for o in same)
                 if not total:
-                    log["orders_not_cut"] += len(mine)
+                    log["orders_not_cut"] += len(market)
                     continue
                 ratio = min(1.0, max(0.0, (needed - other) * direction / total))
                 for order in same:
@@ -2582,7 +2584,9 @@ def _margin_account(margin, routes) -> str:
     """The account a run trades in: ``margin`` resolved ("auto" by the panel's datasets)."""
     if margin is None:
         margin = os.getenv("PWB_MARGIN", MARGIN) or MARGIN
-    margin = MARGIN_ALIASES.get(margin, margin)
+    if isinstance(margin, str):
+        key = margin.strip().lower().replace("-", "_").replace(" ", "_")
+        margin = "reg_t" if key == "regt" else (key if key in MARGIN_ACCOUNTS else margin)
     if margin not in MARGIN_ACCOUNTS:
         raise ValueError(f"margin must be one of {MARGIN_ACCOUNTS}, got {margin!r}")
     if bt.__name__ == "backtrader":
