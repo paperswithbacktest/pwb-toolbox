@@ -26,6 +26,13 @@ from .metrics import (
     cumulative_excess_return,
 )
 
+from .short_rate import (
+    build_short_rate,
+    load_short_rate,
+    daily_short_rate,
+    sharpe_excess,
+)
+
 from .plots import (
     plot_equity_curve,
     plot_return_heatmap,
@@ -75,6 +82,10 @@ __all__ = [
     "parametric_expected_shortfall",
     "tail_ratio",
     "sharpe_ratio",
+    "sharpe_excess",
+    "build_short_rate",
+    "load_short_rate",
+    "daily_short_rate",
     "sortino_ratio",
     "calmar_ratio",
     "omega_ratio",
