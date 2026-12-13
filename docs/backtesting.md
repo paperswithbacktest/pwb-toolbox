@@ -284,10 +284,11 @@ the defaults for a whole campaign. Not on the futures path. The journal:
 
 ```python
 strategy.run_report["cash_interest"]
-# {"rate": "tbill", "short_rebate": 1.0, "debit_spread_bps": 0.0, "account": "cash",
-#  "total": 41873.2, "credit_cash": 30544.1, "credit_short": 11329.1, "debit": 0.0,
-#  "start_nav_share": 0.418732, "bars": 8790, "first": "1990-01-03", "last": "2024-12-31",
-#  "mean_annual_rate": 0.0281, "by_year": {"1990": {...}, ...}, ...}
+# {"rate": "tbill", "constant_rate": None, "short_rebate": 1.0, "debit_spread_bps": 0.0,
+#  "account": "cash", "accrual": "...", "total": ..., "credit_cash": ..., "credit_short": ...,
+#  "debit": ..., "start_nav_share": ..., "bars": ..., "first": "YYYY-MM-DD", "last": "...",
+#  "mean_annual_rate": ..., "by_year": {"1990": {"credit_cash": ..., "credit_short": ...,
+#  "debit": ...}, ...}}
 ```
 
 printed on one `Cash interest: {...}` line. With it on, `sharpe_excess(nav)` (the
