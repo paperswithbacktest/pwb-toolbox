@@ -48,13 +48,17 @@ Measured on the final code, prepared cache warm, peak resident size of the proce
 | 16 (post-earnings drift) | 2 942 | 2 904 (-1 %) | 2 318 | 4 257 |
 | 18 (dividend capture) | 2 618 | 2 191 | 2 097 | 2 439 |
 
-Pilot 3 (30 new strategies, 14 Dec. 2026, this code): 24 of 25 complete in both arms (5 are
-strategy failures: four already above 4 GB without `decision_time`, one missing `cvxpy`),
-no `execution` failure, no leak found among the 20 measurable ones (z of the P&L between the
-cut and the official close, at most +2.6), and one 15:50 arm killed above 4 GB (4 237 MB;
-the same strategy without `decision_time` reaches 4 258 MB). Known limit: a strategy that
-loads its own `sp500` panel and already peaks near 4 GB without `decision_time` can pass
-it with; and `get_pricing` builds that panel at ~4.2 GB when the prepared cache is cold.
+Pilot 3 (30 new strategies, 14 Dec. 2026, this code): 24 of the 25 that can run complete in
+both arms (the other 5 are strategy failures: four already above 4 GB without
+`decision_time`, one missing `cvxpy`), no `execution` failure, and no leak found among the 20
+measurable ones: the test is the z-score of the P&L of the fills between the cut and the
+official daily close, whose threshold (5.0) comes from the noise of clean strategies (-3.1 to
++2.1 on nine of them); the largest z of the pilot is +2.6. One of the 50 `decision_time` arms
+that ran was stopped by the pilot's 4 096 MB limit (4 237 MB at the stop, 15:50). Known limit:
+that strategy loads its own `sp500` panel and peaks near 4 GB without `decision_time` too
+(3 672 MB in its graded run, 4 258 MB in a warm-up run of the same code; 3 432 MB at 16:00),
+so a few hundred MB more can pass 4 GB; and `get_pricing` builds that panel at ~4.2 GB when
+the prepared cache is cold.
 The strategies of the parity check (n. 20 at 15:50 and without `decision_time`, n. 24,
 7 and 10 at 15:50, plus a control run twice) give the same NAV and fills, bit for bit.
 

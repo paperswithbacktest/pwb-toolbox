@@ -504,9 +504,11 @@ units of the daily `volume` (shares adjusted for every later split).
   without `decision_time` (1.8 GB; 3.5 GB in 0.2.13; 7.6 GB, then a crash, in 0.2.9).
   Same snapshots and NAV, bit for bit. **Known limit:** the strategy's own loading is on
   top, and `get_pricing` builds the `sp500` panel at ~4.2 GB when the prepared cache is
-  cold, without `decision_time` as well. On 30 strategies (pilot 3, 14 Dec. 2026), 1 arm
-  out of 52 passed 4 GB: a strategy that already peaks at 3.7-4.3 GB without
-  `decision_time` (4 237 MB at 15:50, 3 432 MB at 16:00, 4 258 MB without).
+  cold, without `decision_time` as well. On 30 strategies (pilot 3, 14 Dec. 2026), 1 of
+  the 50 `decision_time` arms that ran was stopped by the pilot's 4 096 MB limit (4 237 MB
+  at the stop, 15:50): a strategy that loads its own `sp500` panel and peaks near 4 GB
+  without `decision_time` (3 672 MB in its graded run, 4 258 MB in a warm-up run of the
+  same code; its 16:00 arm peaked at 3 432 MB).
 
 ### Long-short by quantiles
 
