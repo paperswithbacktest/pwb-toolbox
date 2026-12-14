@@ -727,13 +727,14 @@ def load_snapshots(symbols, start, end, at, max_staleness=MAX_STALENESS, loader=
     return out if out.index.is_monotonic_increasing else out.sort_index()
 
 
-def _snapshot_parts(plan, symbols, at, max_staleness, loader=None) -> list:
+def _snapshot_parts(plan, symbols, at, max_staleness, loader=None, sink=None) -> list:
     """The arrays of :func:`_snapshot_arrays`, one dict per month of ``plan``.
 
     ``plan`` is ``[(sessions, sources), ...]``: a month's ``(09:30, 15:59:59)``
     windows and its shards (local paths), or ``None`` to go through the loader.
     One dict of arrays per month: the sessions' small arrays are joined as
     soon as their month is read, and the frame is built once at the end.
+    ``sink``, when given, receives each month's dict instead of the list.
     """
     from ..datasets import _system_arrow_pool
 
@@ -758,7 +759,11 @@ def _snapshot_parts(plan, symbols, at, max_staleness, loader=None) -> list:
             joined = _concat_arrays(month)
             del month
             if joined is not None:
-                parts.append(joined)
+                if sink is not None:
+                    sink(joined)
+                else:
+                    parts.append(joined)
+            del joined
     return parts
 
 
@@ -796,37 +801,58 @@ def _read_in_child(plan, symbols, at, max_staleness) -> pd.DataFrame:
         if done.returncode != 0:
             raise RuntimeError(f"the child process exited with {done.returncode}")
         with open(os.path.join(folder, "arrays.pkl"), "rb") as fh:
-            meta = pickle.load(fh)
-        if meta is None:
+            months = pickle.load(fh)
+        if not months:
             return _snapshot_frame([])
         names = np.asarray([sys.intern(str(s)) for s in symbols], dtype=object)
         arrays = {"at": at}
         for key in _CHILD_ARRAYS:
-            value = np.load(os.path.join(folder, f"{key}.npy"), allow_pickle=False)
-            arrays[key] = names[value] if key == "symbol" else value
-            del value
+            # what np.concatenate of the months would give, filled a month at a time
+            dtype = np.result_type(*[np.dtype(m[key]) for m in months])
+            total = sum(m["rows"] for m in months)
+            column = np.empty(total, dtype=dtype)
+            at_row = 0
+            for i, m in enumerate(months):
+                piece = np.load(os.path.join(folder, f"{i}-{key}.npy"), allow_pickle=False)
+                column[at_row: at_row + len(piece)] = piece
+                at_row += len(piece)
+                del piece
+            arrays[key] = names[column] if key == "symbol" else column
+            del column
         return _snapshot_frame([arrays])
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
 
 def _child_main(folder: str) -> None:
-    """The child's side of :func:`_read_in_child`: read, reduce, write the arrays."""
+    """The child's side of :func:`_read_in_child`: read and reduce, each month written as it comes.
+
+    A month's arrays go to disk as soon as it is read, so the child never
+    holds more than one month of them, and the parent fills each column once.
+    """
     import os
     import pickle
 
     with open(os.path.join(folder, "plan.pkl"), "rb") as fh:
         job = pickle.load(fh)
     symbols = job["symbols"]
-    joined = _concat_arrays(_snapshot_parts(job["plan"], symbols, job["at"], job["max_staleness"]))
-    if joined is not None:
-        position = {name: i for i, name in enumerate(symbols)}
-        codes = np.fromiter((position[s] for s in joined["symbol"]), dtype=np.int64, count=len(joined["symbol"]))
-        joined["symbol"] = codes
+    position = {name: i for i, name in enumerate(symbols)}
+    months = []
+
+    def write(joined):
+        i = len(months)
+        joined["symbol"] = np.fromiter((position[s] for s in joined["symbol"]), dtype=np.int64,
+                                       count=len(joined["symbol"]))
+        entry = {"rows": len(joined["day_ns"])}
         for key in _CHILD_ARRAYS:
-            np.save(os.path.join(folder, f"{key}.npy"), np.ascontiguousarray(joined.pop(key)), allow_pickle=False)
+            value = np.ascontiguousarray(joined.pop(key))
+            entry[key] = value.dtype.str
+            np.save(os.path.join(folder, f"{i}-{key}.npy"), value, allow_pickle=False)
+        months.append(entry)
+
+    _snapshot_parts(job["plan"], symbols, job["at"], job["max_staleness"], sink=write)
     with open(os.path.join(folder, "arrays.pkl"), "wb") as fh:
-        pickle.dump(None if joined is None else {"rows": True}, fh)
+        pickle.dump(months, fh)
 
 
 def _release_free_memory() -> None:
