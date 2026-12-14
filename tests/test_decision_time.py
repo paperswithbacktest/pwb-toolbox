@@ -347,6 +347,24 @@ class MemoryLayoutTest(unittest.TestCase):
         pd.testing.assert_frame_equal(there, dt.snapshot_bars(full, "15:50"))
         self.assertEqual(there.loc[(pd.Timestamp("2015-11-27"), "B"), "cut"], "12:50")
 
+    def test_one_child_a_month_gives_the_same_frame(self):
+        days, november = _month_of_two_names()
+        october = pd.bdate_range("2015-10-26", "2015-10-30")
+        frames = [_minute(symbol, october, np.full(len(october), 9.0), np.full(len(october), 9.1))
+                  for symbol in ("A", "B")]
+        full = pd.concat(frames + [november], ignore_index=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            shards = {}
+            for month, part in (("2015-10", pd.concat(frames, ignore_index=True)), ("2015-11", november)):
+                shards[month] = os.path.join(tmp, f"train-{month}.parquet")
+                part.to_parquet(shards[month], index=False)
+            sources = lambda path, start, end, **kwargs: [shards[start[:7]]]  # noqa: E731
+            with mock.patch.object(pwb_ds, "shard_sources", sources), mock.patch.object(dt, "CHILD_MONTHS", 1):
+                with mock.patch("subprocess.run", wraps=__import__("subprocess").run) as run:
+                    snaps = dt.load_snapshots(["A", "B"], october[0], days[-1], "15:50")
+        self.assertEqual(run.call_count, 2)
+        pd.testing.assert_frame_equal(snaps, dt.snapshot_bars(full, "15:50"))
+
     def test_a_failed_child_falls_back_to_the_read_in_this_process(self):
         days, full = _month_of_two_names()
         with tempfile.TemporaryDirectory() as tmp:

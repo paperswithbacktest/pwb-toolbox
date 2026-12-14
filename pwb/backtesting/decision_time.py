@@ -767,6 +767,8 @@ def _snapshot_parts(plan, symbols, at, max_staleness, loader=None, sink=None) ->
     return parts
 
 
+#: Months of minute bars one child process reads before it exits (see ``_read_in_child``).
+CHILD_MONTHS = 12
 #: The arrays a child process hands back, in this order (``symbol`` as codes).
 _CHILD_ARRAYS = ("day_ns", "symbol", "m_open", "high", "low", "last", "last_ns", "volume", "day_volume",
                  "early_close", "stale")
@@ -789,19 +791,25 @@ def _read_in_child(plan, symbols, at, max_staleness) -> pd.DataFrame:
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     folder = tempfile.mkdtemp(prefix="pwb-decision-time-")
     try:
-        with open(os.path.join(folder, "plan.pkl"), "wb") as fh:
-            pickle.dump({"plan": plan, "symbols": symbols, "at": at, "max_staleness": max_staleness}, fh,
-                        protocol=pickle.HIGHEST_PROTOCOL)
         code = (
             "import sys; sys.path.insert(0, sys.argv[1]); "
-            "from pwb.backtesting.decision_time import _child_main; _child_main(sys.argv[2])"
+            "from pwb.backtesting.decision_time import _child_main; _child_main(sys.argv[2], int(sys.argv[3]))"
         )
         flags = ["-I"] if sys.flags.isolated else []
-        done = subprocess.run([sys.executable, *flags, "-c", code, root, folder], check=False)
-        if done.returncode != 0:
-            raise RuntimeError(f"the child process exited with {done.returncode}")
-        with open(os.path.join(folder, "arrays.pkl"), "rb") as fh:
-            months = pickle.load(fh)
+        months = []
+        # One child per CHILD_MONTHS months: what a child's allocator keeps grows with
+        # the reads it made (some 0.1 GB a year of S&P 500 sessions, on top of 0.6 GB
+        # within the first months), and dies with it.
+        for first in range(0, len(plan), CHILD_MONTHS):
+            with open(os.path.join(folder, "plan.pkl"), "wb") as fh:
+                pickle.dump({"plan": plan[first:first + CHILD_MONTHS], "symbols": symbols, "at": at,
+                             "max_staleness": max_staleness}, fh, protocol=pickle.HIGHEST_PROTOCOL)
+            done = subprocess.run([sys.executable, *flags, "-c", code, root, folder, str(len(months))],
+                                  check=False)
+            if done.returncode != 0:
+                raise RuntimeError(f"the child process exited with {done.returncode}")
+            with open(os.path.join(folder, "arrays.pkl"), "rb") as fh:
+                months.extend(pickle.load(fh))
         if not months:
             return _snapshot_frame([])
         names = np.asarray([sys.intern(str(s)) for s in symbols], dtype=object)
@@ -824,7 +832,7 @@ def _read_in_child(plan, symbols, at, max_staleness) -> pd.DataFrame:
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def _child_main(folder: str) -> None:
+def _child_main(folder: str, first: int = 0) -> None:
     """The child's side of :func:`_read_in_child`: read and reduce, each month written as it comes.
 
     A month's arrays go to disk as soon as it is read, so the child never
@@ -840,7 +848,7 @@ def _child_main(folder: str) -> None:
     months = []
 
     def write(joined):
-        i = len(months)
+        i = first + len(months)
         joined["symbol"] = np.fromiter((position[s] for s in joined["symbol"]), dtype=np.int64,
                                        count=len(joined["symbol"]))
         entry = {"rows": len(joined["day_ns"])}
