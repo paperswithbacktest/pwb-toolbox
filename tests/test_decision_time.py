@@ -365,6 +365,46 @@ class MemoryLayoutTest(unittest.TestCase):
         self.assertEqual(run.call_count, 2)
         pd.testing.assert_frame_equal(snaps, dt.snapshot_bars(full, "15:50"))
 
+    def test_an_orphaned_child_removes_its_folder_and_stops(self):
+        # the run that started the child was killed: its ``finally`` never ran
+        days, full = _month_of_two_names()
+        with tempfile.TemporaryDirectory() as tmp:
+            shard = os.path.join(tmp, "train-2015-11.parquet")
+            full.to_parquet(shard, index=False)
+            folder = os.path.join(tmp, "pwb-decision-time-x")
+            os.mkdir(folder)
+            import pickle
+            import subprocess
+
+            plan = [([(a, b) for a, b in dt._sessions(days[0], days[-1])], [shard])]
+            with open(os.path.join(folder, "plan.pkl"), "wb") as fh:
+                pickle.dump({"plan": plan, "symbols": ["A", "B"], "at": "15:50", "max_staleness": 30}, fh)
+            root = os.path.dirname(os.path.dirname(os.path.abspath(dt.__file__)))
+            root = os.path.dirname(root)
+            code = ("import sys; sys.path.insert(0, sys.argv[1]); "
+                    "from pwb.backtesting.decision_time import _child_main; "
+                    "_child_main(sys.argv[2], 0, int(sys.argv[3]))")
+            # the "parent" named is not this child's parent: the child sees itself orphaned
+            done = subprocess.run([sys.executable, "-c", code, root, folder, "1"], check=False)
+            self.assertEqual(done.returncode, 0)
+            self.assertFalse(os.path.exists(folder))
+
+    def test_stale_folders_of_a_killed_run_are_removed(self):
+        import time
+
+        old = tempfile.mkdtemp(prefix="pwb-decision-time-")
+        fresh = tempfile.mkdtemp(prefix="pwb-decision-time-")
+        try:
+            os.utime(old, (time.time() - 2 * dt.STALE_FOLDER_SECONDS,) * 2)
+            dt._remove_stale_folders()
+            self.assertFalse(os.path.exists(old))
+            self.assertTrue(os.path.exists(fresh))
+        finally:
+            import shutil
+
+            shutil.rmtree(old, ignore_errors=True)
+            shutil.rmtree(fresh, ignore_errors=True)
+
     def test_a_failed_child_falls_back_to_the_read_in_this_process(self):
         days, full = _month_of_two_names()
         with tempfile.TemporaryDirectory() as tmp:

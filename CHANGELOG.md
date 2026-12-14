@@ -20,12 +20,17 @@ changes in what a run computes: same snapshots, same cut panel, same NAV, bit fo
   (`decision_time.CHILD_MONTHS`) and writes each month's arrays to a temporary folder as
   soon as it is read; the next child starts clean, and the run's process builds the
   frame once. Same function, same sessions, same order. Any failure of a child falls back
-  to the read in the run's process; `PWB_DECISION_TIME_CHILD=0` asks for that read.
+  to the read in the run's process; `PWB_DECISION_TIME_CHILD=0` asks for that read. A child
+  whose run was killed (SIGKILL, a timeout) notices it is orphaned before its next session,
+  removes its folder and stops; folders older than 12 hours are removed at the next run.
   A single child for the whole read still grew to 2.1 GB resident (0.6 GB of footprint);
   reading a week at a time, or the strings as categories, made the residue larger.
 - **Fewer copies of the panel.** A session's rows are kept as arrays and joined once a
   month, the frame built once (no frame and index per session); the cut panel is laid out
-  in columns, so `_reindex_panel` keeps it without a copy; a name without a single cut
+  in columns, so `_reindex_panel` keeps it without a copy when no leading row is dropped
+  (with a leading row dropped the slice is no longer contiguous and `_reindex_panel` makes
+  its one copy, as in 0.2.13; avoiding it would take a second pass over the names to know
+  the first cut before filling); a name without a single cut
   leaves it in place instead of through `drop` (a copy of the whole panel); its index is a
   copy, not a view on the panel `get_pricing` may map from the prepared cache.
 - **The bars without a cut** (some 600 000 on the S&P 500 universe) are kept as a sorted

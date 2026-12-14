@@ -714,7 +714,7 @@ def load_snapshots(symbols, start, end, at, max_staleness=MAX_STALENESS, loader=
             sources = pwb_ds.shard_sources(MINUTE_DATASET, str(m_lo.date()), str(m_hi.date()))
         plan.append((sessions, None if sources is None else list(sources)))
     out = None
-    if loader is None and plan and _child_allowed() and all(
+    if loader is None and plan and symbols and _child_allowed() and all(
         sources is not None and all(isinstance(src, str) for src in sources) for _, sources in plan
     ):
         try:
@@ -729,14 +729,15 @@ def load_snapshots(symbols, start, end, at, max_staleness=MAX_STALENESS, loader=
     return out if out.index.is_monotonic_increasing else out.sort_index()
 
 
-def _snapshot_parts(plan, symbols, at, max_staleness, loader=None, sink=None) -> list:
+def _snapshot_parts(plan, symbols, at, max_staleness, loader=None, sink=None, alive=None) -> list:
     """The arrays of :func:`_snapshot_arrays`, one dict per month of ``plan``.
 
     ``plan`` is ``[(sessions, sources), ...]``: a month's ``(09:30, 15:59:59)``
     windows and its shards (local paths), or ``None`` to go through the loader.
     One dict of arrays per month: the sessions' small arrays are joined as
     soon as their month is read, and the frame is built once at the end.
-    ``sink``, when given, receives each month's dict instead of the list.
+    ``sink``, when given, receives each month's dict instead of the list;
+    ``alive``, when given, is called before each session and may raise to stop.
     """
     from ..datasets import _system_arrow_pool
 
@@ -748,6 +749,8 @@ def _snapshot_parts(plan, symbols, at, max_staleness, loader=None, sink=None) ->
         for sessions, sources in plan:
             month = []
             for a, b in sessions:
+                if alive is not None:
+                    alive()
                 if sources is not None:
                     minute = _read_sources(sources, symbols, a, b)
                 else:
@@ -791,11 +794,13 @@ def _read_in_child(plan, symbols, at, max_staleness) -> pd.DataFrame:
     import tempfile
 
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    _remove_stale_folders()
     folder = tempfile.mkdtemp(prefix="pwb-decision-time-")
     try:
         code = (
             "import sys; sys.path.insert(0, sys.argv[1]); "
-            "from pwb.backtesting.decision_time import _child_main; _child_main(sys.argv[2], int(sys.argv[3]))"
+            "from pwb.backtesting.decision_time import _child_main; "
+            "_child_main(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))"
         )
         flags = ["-I"] if sys.flags.isolated else []
         months = []
@@ -806,8 +811,8 @@ def _read_in_child(plan, symbols, at, max_staleness) -> pd.DataFrame:
             with open(os.path.join(folder, "plan.pkl"), "wb") as fh:
                 pickle.dump({"plan": plan[first:first + CHILD_MONTHS], "symbols": symbols, "at": at,
                              "max_staleness": max_staleness}, fh, protocol=pickle.HIGHEST_PROTOCOL)
-            done = subprocess.run([sys.executable, *flags, "-c", code, root, folder, str(len(months))],
-                                  check=False)
+            done = subprocess.run([sys.executable, *flags, "-c", code, root, folder, str(len(months)),
+                                   str(os.getpid())], check=False)
             if done.returncode != 0:
                 raise RuntimeError(f"the child process exited with {done.returncode}")
             with open(os.path.join(folder, "arrays.pkl"), "rb") as fh:
@@ -834,7 +839,28 @@ def _read_in_child(plan, symbols, at, max_staleness) -> pd.DataFrame:
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def _child_main(folder: str, first: int = 0) -> None:
+#: Folders of a run that was killed are removed once they are this old (seconds).
+STALE_FOLDER_SECONDS = 12 * 3600
+
+
+def _remove_stale_folders() -> None:
+    """Remove the temporary folders a killed run left (its ``finally`` never ran)."""
+    import glob
+    import os
+    import shutil
+    import tempfile
+    import time
+
+    now = time.time()
+    for path in glob.glob(os.path.join(tempfile.gettempdir(), "pwb-decision-time-*")):
+        try:
+            if os.path.isdir(path) and now - os.path.getmtime(path) > STALE_FOLDER_SECONDS:
+                shutil.rmtree(path, ignore_errors=True)
+        except OSError:
+            pass
+
+
+def _child_main(folder: str, first: int = 0, parent: int = 0) -> None:
     """The child's side of :func:`_read_in_child`: read and reduce, each month written as it comes.
 
     A month's arrays go to disk as soon as it is read, so the child never
@@ -860,7 +886,17 @@ def _child_main(folder: str, first: int = 0) -> None:
             np.save(os.path.join(folder, f"{i}-{key}.npy"), value, allow_pickle=False)
         months.append(entry)
 
-    _snapshot_parts(job["plan"], symbols, job["at"], job["max_staleness"], sink=write)
+    def alive():
+        # The run that started this child was killed (SIGKILL, SIGTERM, a timeout): its
+        # ``finally`` never ran, so the child removes the folder and stops, instead of
+        # reading up to twelve months more for nobody.
+        if parent and os.getppid() != parent:
+            import shutil
+
+            shutil.rmtree(folder, ignore_errors=True)
+            os._exit(0)
+
+    _snapshot_parts(job["plan"], symbols, job["at"], job["max_staleness"], sink=write, alive=alive)
     with open(os.path.join(folder, "arrays.pkl"), "wb") as fh:
         pickle.dump(months, fh)
 
@@ -906,6 +942,8 @@ def refuse_uncut(broker, uncut: dict, audit: dict | None = None) -> dict:
     days = {}
     for s, v in uncut.items():
         stamps = pd.DatetimeIndex(sorted(v) if isinstance(v, (set, frozenset)) else v)
+        if stamps.tz is not None:
+            stamps = stamps.tz_localize(None)  # the wall-clock date, as ``Timestamp.date()`` gave
         days[s] = np.unique(stamps.as_unit("ns").normalize().asi8 // _DAY_NS)
     original = broker.submit
 
