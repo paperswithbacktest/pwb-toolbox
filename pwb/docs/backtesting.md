@@ -496,7 +496,7 @@ units of the daily `volume` (shares adjusted for every later split).
   the Hub cache), sorted by day: each month's shard is fetched once, then read one
   regular session (09:30-15:59) at a time, only that day's row groups, and reduced to one
   row per day and name (in whole minutes, without a string per bar) before the next day.
-  Since 0.2.14 the read runs in child processes, twelve months each, which write each
+  Since 0.2.14 the read runs in child processes, three months each, which write each
   month's rows to a temporary folder and exit: the pages the reads freed die with them
   instead of staying in the run's resident memory (`PWB_DECISION_TIME_CHILD=0` reads in
   the run's process; a failed child falls back to it). A 15:50 run of a strategy on the

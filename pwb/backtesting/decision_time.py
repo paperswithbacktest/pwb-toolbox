@@ -76,7 +76,7 @@ Rules, each counted in ``run_report["decision_time"]``:
   2 GB of ``strftime`` and ``groupby``) until 0.2.9. Since 0.2.14 a session's
   rows are kept as plain arrays, joined once a month, and the frame is built
   once at the end (a frame per session left its small objects spread over the
-  allocator's pages), and the sessions are read in child processes, twelve
+  allocator's pages), and the sessions are read in child processes, three
   months each (``load_snapshots``): what the reads freed dies with them; the
   cut panel is laid out in columns, its names without a cut leave it in place
   instead of through a copy, its index is a copy (not a view that kept the
@@ -773,7 +773,7 @@ def _snapshot_parts(plan, symbols, at, max_staleness, loader=None, sink=None, al
 
 
 #: Months of minute bars one child process reads before it exits (see ``_read_in_child``).
-CHILD_MONTHS = 12
+CHILD_MONTHS = 3
 #: The arrays a child process hands back, in this order (``symbol`` as codes).
 _CHILD_ARRAYS = ("day_ns", "symbol", "m_open", "high", "low", "last", "last_ns", "volume", "day_volume",
                  "early_close", "stale")
@@ -889,7 +889,7 @@ def _child_main(folder: str, first: int = 0, parent: int = 0) -> None:
     def alive():
         # The run that started this child was killed (SIGKILL, SIGTERM, a timeout): its
         # ``finally`` never ran, so the child removes the folder and stops, instead of
-        # reading up to twelve months more for nobody.
+        # reading up to three months more for nobody.
         if parent and os.getppid() != parent:
             import shutil
 

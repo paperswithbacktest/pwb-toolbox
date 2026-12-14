@@ -16,7 +16,7 @@ run (the cut, the point-in-time table, the engine) added its own memory on top. 
 changes in what a run computes: same snapshots, same cut panel, same NAV, bit for bit.
 
 - **The minute bars are read by child processes.** When every month's shard is a local
-  file (the default route), a child Python process reads and reduces up to twelve months
+  file (the default route), a child Python process reads and reduces up to three months
   (`decision_time.CHILD_MONTHS`) and writes each month's arrays to a temporary folder as
   soon as it is read; the next child starts clean, and the run's process builds the
   frame once. Same function, same sessions, same order. Any failure of a child falls back
