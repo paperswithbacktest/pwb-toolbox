@@ -76,10 +76,12 @@ Rules, each counted in ``run_report["decision_time"]``:
   2 GB of ``strftime`` and ``groupby``) until 0.2.9. Since 0.2.14 a session's
   rows are kept as plain arrays, joined once a month, and the frame is built
   once at the end (a frame per session left its small objects spread over the
-  allocator's pages); the cut panel is laid out in columns, its names without
-  a cut leave it in place instead of through a copy, its index is a copy (not
-  a view that kept the full-day panel mapped from the prepared cache), and
-  the bars without a cut are kept as dates arrays, not sets of ``Timestamp``.
+  allocator's pages), and the sessions are read in child processes, twelve
+  months each (``load_snapshots``): what the reads freed dies with them; the
+  cut panel is laid out in columns, its names without a cut leave it in place
+  instead of through a copy, its index is a copy (not a view that kept the
+  full-day panel mapped from the prepared cache), and the bars without a cut
+  are kept as dates arrays, not sets of ``Timestamp``.
 """
 
 from __future__ import annotations

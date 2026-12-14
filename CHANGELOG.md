@@ -3,6 +3,40 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
+## 0.2.14 (unreleased): `decision_time` within 15 % of the same run without it
+
+A pilot of 30 strategies on 13 Dec. 2026 (`decision_time` 0.2.12) killed 10 runs above
+4 GB, every one on the S&P 500 or `liquid1000` point-in-time universe; five of them stay
+between 1.8 and 3.5 GB without `decision_time`. Measured stage by stage (resident size of
+the process tree every 0.05 s, and its footprint), most of the difference is not data the
+run keeps: it is memory the minute read had freed. Some 4 000 session reads leave the
+allocator with freed pages that macOS keeps counting as resident (2.0 GB more resident
+than footprint at the end of the read, fiche n. 27 at 15:50), and every later step of the
+run (the cut, the point-in-time table, the engine) added its own memory on top. Nothing
+changes in what a run computes: same snapshots, same cut panel, same NAV, bit for bit.
+
+- **The minute bars are read by child processes.** When every month's shard is a local
+  file (the default route), a child Python process reads and reduces up to twelve months
+  (`decision_time.CHILD_MONTHS`) and writes each month's arrays to a temporary folder as
+  soon as it is read; the next child starts clean, and the run's process builds the
+  frame once. Same function, same sessions, same order. Any failure of a child falls back
+  to the read in the run's process; `PWB_DECISION_TIME_CHILD=0` asks for that read.
+  A single child for the whole read still grew to 2.1 GB resident (0.6 GB of footprint);
+  reading a week at a time, or the strings as categories, made the residue larger.
+- **Fewer copies of the panel.** A session's rows are kept as arrays and joined once a
+  month, the frame built once (no frame and index per session); the cut panel is laid out
+  in columns, so `_reindex_panel` keeps it without a copy; a name without a single cut
+  leaves it in place instead of through `drop` (a copy of the whole panel); its index is a
+  copy, not a view on the panel `get_pricing` may map from the prepared cache.
+- **The bars without a cut** (some 600 000 on the S&P 500 universe) are kept as a sorted
+  dates array per name (`cut_panel(..., compact=True)`, what `apply` asks for) and the
+  order guard looks a day up by its number: no `Timestamp` per hole in a set, no `date`
+  per hole in the broker's copy. `cut_panel` without `compact` still returns sets.
+
+Fiche n. 27 of the pilot (`informational-role-of-social-media-evidence-from-twitter-sentiment`,
+`sp500` 2010-2026, prepared cache warm): 15:50 peaks at 2 014 MB against 3 501 MB with
+0.2.13, and 1 811 MB without `decision_time` (+11 %).
+
 ## 0.2.13 (unreleased): an account at or below zero is closed; interest on the cash, as an option
 
 Two changes in one release. The ruin stop (#152) is on by default: a run whose NAV reaches

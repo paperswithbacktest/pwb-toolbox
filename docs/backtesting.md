@@ -496,8 +496,13 @@ units of the daily `volume` (shares adjusted for every later split).
   the Hub cache), sorted by day: each month's shard is fetched once, then read one
   regular session (09:30-15:59) at a time, only that day's row groups, and reduced to one
   row per day and name (in whole minutes, without a string per bar) before the next day.
-  A 15:50 run on the S&P 500 point-in-time universe 2010-2026 peaks at 3.5 GB (7.6 GB,
-  then a crash, in 0.2.9).
+  Since 0.2.14 the read runs in child processes, twelve months each, which write each
+  month's rows to a temporary folder and exit: the pages the reads freed die with them
+  instead of staying in the run's resident memory (`PWB_DECISION_TIME_CHILD=0` reads in
+  the run's process; a failed child falls back to it). A 15:50 run of a strategy on the
+  S&P 500 point-in-time universe 2010-2026 peaks at 2.0 GB, 11 % above the same run
+  without `decision_time` (3.5 GB in 0.2.13; 7.6 GB, then a crash, in 0.2.9). Same
+  snapshots and NAV, bit for bit.
 
 ### Long-short by quantiles
 
