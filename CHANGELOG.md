@@ -3,6 +3,65 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
+## 0.2.14 (unreleased): `decision_time` memory: the minute read in child processes, fewer copies of the panel
+
+A pilot of 30 strategies on 13 Dec. 2026 (`decision_time` 0.2.12) killed 10 runs above
+4 GB, every one on the S&P 500 or `liquid1000` point-in-time universe; five of them stay
+between 1.8 and 3.5 GB without `decision_time`. Measured stage by stage (resident size of
+the process tree every 0.05 s, and its footprint), most of the difference is not data the
+run keeps: it is memory the minute read had freed. Some 4 000 session reads leave the
+allocator with freed pages that macOS keeps counting as resident (2.0 GB more resident
+than footprint at the end of the read, fiche n. 27 at 15:50), and every later step of the
+run (the cut, the point-in-time table, the engine) added its own memory on top. Nothing
+changes in what a run computes: same snapshots, same cut panel, same NAV, bit for bit.
+
+- **The minute bars are read by child processes.** When every month's shard is a local
+  file (the default route), a child Python process reads and reduces up to three months
+  (`decision_time.CHILD_MONTHS`) and writes each month's arrays to a temporary folder as
+  soon as it is read; the next child starts clean, and the run's process builds the
+  frame once. Same function, same sessions, same order. Any failure of a child falls back
+  to the read in the run's process; `PWB_DECISION_TIME_CHILD=0` asks for that read. A child
+  whose run was killed (SIGKILL, a timeout) notices it is orphaned before its next session
+  (its parent PID changed and that process no longer exists; not checked on Windows),
+  removes its folder and stops; folders older than 12 hours are removed at the next run.
+  A single child for the whole read still grew to 2.1 GB resident (0.6 GB of footprint);
+  reading a week at a time, or the strings as categories, made the residue larger.
+- **Fewer copies of the panel.** A session's rows are kept as arrays and joined once a
+  month, the frame built once (no frame and index per session); the cut panel is laid out
+  in columns, so `_reindex_panel` keeps it without a copy when no leading row is dropped
+  (with a leading row dropped the slice is no longer contiguous and `_reindex_panel` makes
+  its one copy, as in 0.2.13; avoiding it would take a second pass over the names to know
+  the first cut before filling); a name without a single cut
+  leaves it in place instead of through `drop` (a copy of the whole panel); its index is a
+  copy, not a view on the panel `get_pricing` may map from the prepared cache.
+- **The bars without a cut** (some 600 000 on the S&P 500 universe) are kept as a sorted
+  dates array per name (`cut_panel(..., compact=True)`, what `apply` asks for) and the
+  order guard looks a day up by its number: no `Timestamp` per hole in a set, no `date`
+  per hole in the broker's copy. `cut_panel` without `compact` still returns sets.
+
+Measured on the final code, prepared cache warm, peak resident size of the process tree
+(`sp500` 2010-2026, MB; without `decision_time` / 15:50 / 16:00; 15:50 in 0.2.13):
+
+| strategy (pilot 2, n.) | without | 15:50 | 16:00 | 15:50 in 0.2.13 |
+| --- | ---: | ---: | ---: | ---: |
+| 27 (twitter sentiment) | 1 767 | 2 064 (+17 %) | 2 010 (+14 %) | 3 545 |
+| 16 (post-earnings drift) | 2 942 | 2 904 (-1 %) | 2 318 | 4 257 |
+| 18 (dividend capture) | 2 618 | 2 191 | 2 097 | 2 439 |
+
+Pilot 3 (30 new strategies, 14 Dec. 2026, this code): 24 of the 25 that can run complete in
+both arms (the other 5 are strategy failures: four already above 4 GB without
+`decision_time`, one missing `cvxpy`), no `execution` failure, and no leak found among the 20
+measurable ones: the test is the z-score of the P&L of the fills between the cut and the
+official daily close, whose threshold (5.0) comes from the noise of clean strategies (-3.1 to
++2.1 on nine of them); the largest z of the pilot is +2.6. One of the 50 `decision_time` arms
+that ran was stopped by the pilot's 4 096 MB limit (4 237 MB at the stop, 15:50). Known limit:
+that strategy loads its own `sp500` panel and peaks near 4 GB without `decision_time` too
+(3 672 MB in its graded run, 4 258 MB in a warm-up run of the same code; 3 432 MB at 16:00),
+so a few hundred MB more can pass 4 GB; and `get_pricing` builds that panel at ~4.2 GB when
+the prepared cache is cold.
+The strategies of the parity check (n. 20 at 15:50 and without `decision_time`, n. 24,
+7 and 10 at 15:50, plus a control run twice) give the same NAV and fills, bit for bit.
+
 ## 0.2.13 (unreleased): an account at or below zero is closed; interest on the cash, as an option
 
 Two changes in one release. The ruin stop (#152) is on by default: a run whose NAV reaches
