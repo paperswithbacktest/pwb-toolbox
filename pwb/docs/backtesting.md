@@ -291,7 +291,7 @@ default.
 Two cases where the default steps aside, and says so in `run_report["cash_rate"]`
 (`resolved: None`, `reason_off`):
 
-- **A strategy that credits the rate itself with `add_cash`** (59 published cards do,
+- **A strategy that credits the rate itself with `add_cash`** (about 67 published cards credit interest, about 290 call `add_cash` in all,
   GUIDELINES 6 bis). The harness finds the call in the bytecode of the strategy's classes and
   does not pay the rate a second time. The test is static: a strategy that calls `add_cash`
   for something else (a deposit) is also left without the harness's rate, and

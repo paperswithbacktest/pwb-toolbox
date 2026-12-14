@@ -3127,7 +3127,7 @@ def run_strategy(
     the default: ``PWB_CASH_RATE`` in the environment, else ``"tbill"``) -- off (``None``,
     ``0``, ``"none"``, ``False``, or ``PWB_CASH_RATE=none`` with the default): the cash earns
     nothing and pays nothing, the run of 0.2.14 bit for bit, to replay an archive. At the
-    default only, a strategy that credits interest itself with ``add_cash`` (59 published
+    default only, a strategy that credits interest itself with ``add_cash`` (about 67 published
     ones do) is left without the harness's rate (detected in the bytecode of its classes;
     ``run_report["cash_rate"]`` says so), so the rate is not counted twice; passing
     ``cash_rate="tbill"`` pays it anyway, which counts it twice. On the futures path the
@@ -3248,7 +3248,7 @@ def run_strategy(
         cash_rate_setting["resolved"] = None
         cash_rate_setting["reason_off"] = "the strategy credits cash itself with add_cash"
         print(
-            "Cash interest: not paid by the harness, the strategy credits cash itself "
+            "Cash rate: not paid by the harness, the strategy credits cash itself "
             "with add_cash (pass cash_rate=\"tbill\" to pay it anyway)"
         )
     if decision_time is not None:

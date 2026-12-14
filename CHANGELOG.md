@@ -51,7 +51,7 @@ the catalogue is re-measured once. Decided on 14 Dec 2026 (the sample measure is
   `"none"`, `False`), or `PWB_CASH_RATE=none` for a whole campaign. The NAV is then the one
   of 0.2.14 bit for bit; `exposure_rule="legacy"` alone no longer reproduces 0.2.13, since the
   cash earns the bill.
-- A strategy that credits the rate itself with `add_cash` (59 published cards) is not paid
+- A strategy that credits the rate itself with `add_cash` (about 67 published cards credit interest; about 290 call `add_cash`, mostly for costs) is not paid
   a second time: at the default the harness finds `add_cash` in the bytecode of the
   strategy's classes and does not pay the rate. The test is static, so a strategy that
   calls `add_cash` for a deposit is left without the rate too; `cash_rate="tbill"` pays it
@@ -59,7 +59,7 @@ the catalogue is re-measured once. Decided on 14 Dec 2026 (the sample measure is
 - The futures path: off by default (the journal says so); an explicit `cash_rate` is still
   refused there.
 - Journal: `run_report["cash_rate"]` always, with `given` (`default` or `explicit`), `source`
-  (`default`, `environment`, `argument`), `resolved` (`"tbill"`, `"constant"`, `"series"` or
+  (`default`, `environment`, `argument`), `resolved` (`"tbill"`, the constant rate itself, `"series"` or
   `None`) and `reason_off`; `run_report["cash_interest"]` (None when off) carries it as
   `setting`.
 - `tests/conftest.py` sets `PWB_CASH_RATE=none` for the suite (the books assert exact cash);
