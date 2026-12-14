@@ -384,10 +384,38 @@ class MemoryLayoutTest(unittest.TestCase):
             code = ("import sys; sys.path.insert(0, sys.argv[1]); "
                     "from pwb.backtesting.decision_time import _child_main; "
                     "_child_main(sys.argv[2], 0, int(sys.argv[3]))")
-            # the "parent" named is not this child's parent: the child sees itself orphaned
-            done = subprocess.run([sys.executable, "-c", code, root, folder, "1"], check=False)
+            # the "parent" named is a process that has exited (and was reaped): the run that
+            # started the child is gone
+            gone = subprocess.Popen([sys.executable, "-c", "pass"])
+            gone.wait()
+            done = subprocess.run([sys.executable, "-c", code, root, folder, str(gone.pid)], check=False)
             self.assertEqual(done.returncode, 0)
             self.assertFalse(os.path.exists(folder))
+
+    def test_a_launcher_between_the_run_and_the_child_is_not_an_orphan(self):
+        # the named parent is alive (this process) but is not the child's parent, as when a
+        # shell wrapper without ``exec`` sits between them: the child must not stop
+        days, full = _month_of_two_names()
+        with tempfile.TemporaryDirectory() as tmp:
+            shard = os.path.join(tmp, "train-2015-11.parquet")
+            full.to_parquet(shard, index=False)
+            folder = os.path.join(tmp, "pwb-decision-time-y")
+            os.mkdir(folder)
+            import pickle
+            import subprocess
+
+            plan = [([(a, b) for a, b in dt._sessions(days[0], days[-1])], [shard])]
+            with open(os.path.join(folder, "plan.pkl"), "wb") as fh:
+                pickle.dump({"plan": plan, "symbols": ["A", "B"], "at": "15:50", "max_staleness": 30}, fh)
+            root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(dt.__file__))))
+            code = ("import sys; sys.path.insert(0, sys.argv[1]); "
+                    "from pwb.backtesting.decision_time import _child_main; "
+                    "_child_main(sys.argv[2], 0, int(sys.argv[3]))")
+            # a ``sh -c`` without ``exec`` is the child's parent; this process is the named run
+            done = subprocess.run(["/bin/sh", "-c", f'"{sys.executable}" -c "$0" "$1" "$2" "$3"; exit $?',
+                                   code, root, folder, str(os.getpid())], check=False)
+            self.assertEqual(done.returncode, 0)
+            self.assertTrue(os.path.exists(os.path.join(folder, "arrays.pkl")))
 
     def test_stale_folders_of_a_killed_run_are_removed(self):
         import time

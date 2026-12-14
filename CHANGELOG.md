@@ -3,7 +3,7 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
-## 0.2.14 (unreleased): `decision_time` within 15 % of the same run without it
+## 0.2.14 (unreleased): `decision_time` memory: the minute read in child processes, fewer copies of the panel
 
 A pilot of 30 strategies on 13 Dec. 2026 (`decision_time` 0.2.12) killed 10 runs above
 4 GB, every one on the S&P 500 or `liquid1000` point-in-time universe; five of them stay
@@ -21,7 +21,8 @@ changes in what a run computes: same snapshots, same cut panel, same NAV, bit fo
   soon as it is read; the next child starts clean, and the run's process builds the
   frame once. Same function, same sessions, same order. Any failure of a child falls back
   to the read in the run's process; `PWB_DECISION_TIME_CHILD=0` asks for that read. A child
-  whose run was killed (SIGKILL, a timeout) notices it is orphaned before its next session,
+  whose run was killed (SIGKILL, a timeout) notices it is orphaned before its next session
+  (its parent PID changed and that process no longer exists; not checked on Windows),
   removes its folder and stops; folders older than 12 hours are removed at the next run.
   A single child for the whole read still grew to 2.1 GB resident (0.6 GB of footprint);
   reading a week at a time, or the strings as categories, made the residue larger.
@@ -38,9 +39,24 @@ changes in what a run computes: same snapshots, same cut panel, same NAV, bit fo
   order guard looks a day up by its number: no `Timestamp` per hole in a set, no `date`
   per hole in the broker's copy. `cut_panel` without `compact` still returns sets.
 
-Fiche n. 27 of the pilot (`informational-role-of-social-media-evidence-from-twitter-sentiment`,
-`sp500` 2010-2026, prepared cache warm): 15:50 peaks at 2 014 MB against 3 501 MB with
-0.2.13, and 1 811 MB without `decision_time` (+11 %).
+Measured on the final code, prepared cache warm, peak resident size of the process tree
+(`sp500` 2010-2026, MB; without `decision_time` / 15:50 / 16:00; 15:50 in 0.2.13):
+
+| strategy (pilot 2, n.) | without | 15:50 | 16:00 | 15:50 in 0.2.13 |
+| --- | ---: | ---: | ---: | ---: |
+| 27 (twitter sentiment) | 1 767 | 2 064 (+17 %) | 2 010 (+14 %) | 3 545 |
+| 16 (post-earnings drift) | 2 942 | 2 904 (-1 %) | 2 318 | 4 257 |
+| 18 (dividend capture) | 2 618 | 2 191 | 2 097 | 2 439 |
+
+Pilot 3 (30 new strategies, 14 Dec. 2026, this code): 24 of 25 complete in both arms (5 are
+strategy failures: four already above 4 GB without `decision_time`, one missing `cvxpy`),
+no `execution` failure, no leak found among the 20 measurable ones (z of the P&L between the
+cut and the official close, at most +2.6), and one 15:50 arm killed above 4 GB (4 237 MB;
+the same strategy without `decision_time` reaches 4 258 MB). Known limit: a strategy that
+loads its own `sp500` panel and already peaks near 4 GB without `decision_time` can pass
+it with; and `get_pricing` builds that panel at ~4.2 GB when the prepared cache is cold.
+The strategies of the parity check (n. 20 at 15:50 and without `decision_time`, n. 24,
+7 and 10 at 15:50, plus a control run twice) give the same NAV and fills, bit for bit.
 
 ## 0.2.13 (unreleased): an account at or below zero is closed; interest on the cash, as an option
 

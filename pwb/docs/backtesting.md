@@ -500,9 +500,13 @@ units of the daily `volume` (shares adjusted for every later split).
   month's rows to a temporary folder and exit: the pages the reads freed die with them
   instead of staying in the run's resident memory (`PWB_DECISION_TIME_CHILD=0` reads in
   the run's process; a failed child falls back to it). A 15:50 run of a strategy on the
-  S&P 500 point-in-time universe 2010-2026 peaks at 2.0 GB, 11 % above the same run
-  without `decision_time` (3.5 GB in 0.2.13; 7.6 GB, then a crash, in 0.2.9). Same
-  snapshots and NAV, bit for bit.
+  S&P 500 point-in-time universe 2010-2026 peaks at 2.1 GB, 17 % above the same run
+  without `decision_time` (1.8 GB; 3.5 GB in 0.2.13; 7.6 GB, then a crash, in 0.2.9).
+  Same snapshots and NAV, bit for bit. **Known limit:** the strategy's own loading is on
+  top, and `get_pricing` builds the `sp500` panel at ~4.2 GB when the prepared cache is
+  cold, without `decision_time` as well. On 30 strategies (pilot 3, 14 Dec. 2026), 1 arm
+  out of 52 passed 4 GB: a strategy that already peaks at 3.7-4.3 GB without
+  `decision_time` (4 237 MB at 15:50, 3 432 MB at 16:00, 4 258 MB without).
 
 ### Long-short by quantiles
 

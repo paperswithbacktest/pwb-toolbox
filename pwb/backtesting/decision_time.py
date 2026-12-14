@@ -860,6 +860,21 @@ def _remove_stale_folders() -> None:
             pass
 
 
+def _process_exists(pid: int) -> bool:
+    """Whether process ``pid`` exists; ``True`` where that cannot be told (Windows, no permission)."""
+    import os
+
+    if os.name == "nt":
+        return True  # os.kill(pid, 0) is not a test there: the check never concludes an orphan
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
 def _child_main(folder: str, first: int = 0, parent: int = 0) -> None:
     """The child's side of :func:`_read_in_child`: read and reduce, each month written as it comes.
 
@@ -889,8 +904,10 @@ def _child_main(folder: str, first: int = 0, parent: int = 0) -> None:
     def alive():
         # The run that started this child was killed (SIGKILL, SIGTERM, a timeout): its
         # ``finally`` never ran, so the child removes the folder and stops, instead of
-        # reading up to three months more for nobody.
-        if parent and os.getppid() != parent:
+        # reading up to three months more for nobody. A changed parent PID alone is not
+        # enough: a launcher between the run and the child (a shell wrapper without
+        # ``exec``, the Windows venv launcher) is the child's parent while the run lives.
+        if parent and os.getppid() != parent and not _process_exists(parent):
             import shutil
 
             shutil.rmtree(folder, ignore_errors=True)
