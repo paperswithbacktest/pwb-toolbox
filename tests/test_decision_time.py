@@ -312,6 +312,101 @@ class CutTest(unittest.TestCase):
         pd.testing.assert_frame_equal(dt.snapshot_bars(m, "15:50"), dt.snapshot_bars(typed, "15:50"))
 
 
+def _month_of_two_names():
+    """November 2015 (Black Friday, an early close), two names, as one minute frame."""
+    days = pd.bdate_range("2015-11-02", "2015-11-30")
+    opens = np.linspace(10.0, 12.0, len(days))
+    frames = []
+    for symbol, scale in (("A", 1.0), ("B", 2.0)):
+        for day, o in zip(days, opens):
+            friday = day == pd.Timestamp("2015-11-27")
+            frames.append(_minute(symbol, [day], [o * scale], [o * scale + 0.1],
+                                  last_at="12:49" if friday else "15:49",
+                                  close_at="12:59" if friday else "16:00"))
+    return days, pd.concat(frames, ignore_index=True)
+
+
+class MemoryLayoutTest(unittest.TestCase):
+    """0.2.14: the same values, held with fewer copies."""
+
+    def _shard(self, tmp, full):
+        shard = os.path.join(tmp, "train-2015-11.parquet")
+        full.to_parquet(shard, index=False)
+        return lambda path, start, end, **kwargs: [shard]
+
+    def test_the_child_process_reads_what_this_process_reads(self):
+        days, full = _month_of_two_names()
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(pwb_ds, "shard_sources", self._shard(tmp, full)):
+                with mock.patch.dict(os.environ, {"PWB_DECISION_TIME_CHILD": "0"}):
+                    here = dt.load_snapshots(["A", "B"], days[0], days[-1], "15:50")
+                with mock.patch.object(dt, "_read_in_child", wraps=dt._read_in_child) as child:
+                    there = dt.load_snapshots(["A", "B"], days[0], days[-1], "15:50")
+        self.assertEqual(child.call_count, 1)
+        pd.testing.assert_frame_equal(there, here)
+        pd.testing.assert_frame_equal(there, dt.snapshot_bars(full, "15:50"))
+        self.assertEqual(there.loc[(pd.Timestamp("2015-11-27"), "B"), "cut"], "12:50")
+
+    def test_a_failed_child_falls_back_to_the_read_in_this_process(self):
+        days, full = _month_of_two_names()
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(pwb_ds, "shard_sources", self._shard(tmp, full)):
+                with mock.patch.object(dt, "_read_in_child", side_effect=RuntimeError("no child")):
+                    snaps = dt.load_snapshots(["A", "B"], days[0], days[-1], "15:50")
+        pd.testing.assert_frame_equal(snaps, dt.snapshot_bars(full, "15:50"))
+
+    def test_without_local_shards_nothing_goes_to_a_child(self):
+        days = pd.bdate_range("2015-01-26", "2015-01-30")
+        full = _minute("A", days, np.full(len(days), 10.0), np.full(len(days), 10.1))
+        stamps = pd.to_datetime(full["datetime"])
+        with _rows_only(), mock.patch.object(dt, "_read_in_child") as child:
+            snaps = dt.load_snapshots(["A"], days[0], days[-1], "15:50",
+                                      loader=lambda name, symbols, start, end, columns:
+                                      full[_rows(stamps, start, end)])
+        child.assert_not_called()
+        self.assertEqual(len(snaps), len(days))
+
+    def test_the_cut_panel_is_laid_out_in_columns_on_its_own_index(self):
+        days = DAYS[:5]
+        opens = np.array([10.0, 10.0, 10.0, 10.0, 10.0])
+        daily = panel({"A": opens + 1, "GONE": opens + 2, "B": opens + 3}, start=str(days[0].date()))
+        m = pd.concat([_minute("A", days, opens, opens + 0.1), _minute("B", days, opens, opens + 0.2)])
+        cut, info, uncut = dt.cut_panel(daily, dt.snapshot_bars(m, "15:50"))
+        values = cut.to_numpy(copy=False)
+        self.assertTrue(values.flags.f_contiguous)  # _reindex_panel keeps it without a copy
+        self.assertFalse(np.shares_memory(np.asarray(cut.index.asi8), np.asarray(daily.index.asi8)))
+        self.assertEqual(list(cut.columns.levels[0]), ["A", "B"])
+        for name in ("A", "B"):
+            for field in cut[name].columns:
+                np.testing.assert_array_equal(cut[(name, field)].to_numpy(), cut[name][field].to_numpy())
+
+    def test_the_holes_can_be_kept_as_dates_and_refused_the_same(self):
+        days = DAYS[:5]
+        opens = np.array([10.0, 10.0, 10.0, 10.0, 10.0])
+        daily = panel({"A": opens + 1, "B": opens + 2}, start=str(days[0].date()))
+        m = pd.concat([_minute("A", days[1:], opens[1:], opens[1:] + 0.1),
+                       _minute("B", days[2:4], opens[2:4], opens[2:4] + 0.2)])
+        snaps = dt.snapshot_bars(m, "15:50")
+        _, _, as_sets = dt.cut_panel(daily, snaps)
+        _, _, as_dates = dt.cut_panel(daily, snaps, compact=True)
+        self.assertEqual(as_sets, {"B": {days[1], days[4]}})
+        self.assertEqual({k: set(v) for k, v in as_dates.items()}, as_sets)
+        self.assertIsInstance(as_dates["B"], pd.DatetimeIndex)
+        for holes in (as_sets, as_dates):
+            broker = mock.Mock()
+            accepted = []
+            broker.submit = lambda order, check=True: accepted.append(order) or order
+            audit = dt.refuse_uncut(broker, holes)
+            for day in days:
+                order = mock.Mock()
+                order.data._name = "B"
+                order.data.datetime.date.return_value = day.date()
+                broker.submit(order)
+            self.assertEqual(len(accepted), 3)
+            self.assertEqual(audit["B"]["orders"], 2)
+            self.assertEqual((audit["B"]["first"], audit["B"]["last"]), (days[1].date(), days[4].date()))
+
+
 def _daily_and_minute(n=30, stale_day=None):
     rng = np.random.default_rng(3)
     opens = 50.0 * np.cumprod(1.0 + 0.01 * rng.standard_normal(n))

@@ -73,7 +73,13 @@ Rules, each counted in ``run_report["decision_time"]``:
   shard, outside the reader's memo and on Arrow's system allocator -- and
   reduced to one row per day and name in whole minutes and integer keys
   before the next day is read. A month of 1 500 names cost 3.6 GB at once (1.6 GB read,
-  2 GB of ``strftime`` and ``groupby``) until 0.2.9.
+  2 GB of ``strftime`` and ``groupby``) until 0.2.9. Since 0.2.14 a session's
+  rows are kept as plain arrays, joined once a month, and the frame is built
+  once at the end (a frame per session left its small objects spread over the
+  allocator's pages); the cut panel is laid out in columns, its names without
+  a cut leave it in place instead of through a copy, its index is a copy (not
+  a view that kept the full-day panel mapped from the prepared cache), and
+  the bars without a cut are kept as dates arrays, not sets of ``Timestamp``.
 """
 
 from __future__ import annotations
@@ -158,6 +164,7 @@ def check_routes(symbols, routes: dict) -> None:
 
 
 _MINUTE_NS = 60 * 10**9
+_EPOCH_ORDINAL = 719_163  # date(1970, 1, 1).toordinal()
 _DAY_NS = 86_400 * 10**9
 
 
@@ -236,10 +243,26 @@ def snapshot_bars(minute: pd.DataFrame, at: str, max_staleness: int = MAX_STALEN
     at or after 13:00: ``load_snapshots`` reads whole days, never part of a
     day's names, so the frame always holds every name of its days.
     """
-    empty = pd.DataFrame(columns=_SNAP_COLUMNS,
-                         index=pd.MultiIndex.from_tuples([], names=["date", "symbol"]))
+    return _snapshot_frame([_snapshot_arrays(minute, at, max_staleness)])
+
+
+def _empty_snapshots() -> pd.DataFrame:
+    return pd.DataFrame(columns=_SNAP_COLUMNS,
+                        index=pd.MultiIndex.from_tuples([], names=["date", "symbol"]))
+
+
+def _snapshot_arrays(minute: pd.DataFrame, at: str, max_staleness: int = MAX_STALENESS) -> dict | None:
+    """The columns of :func:`snapshot_bars` as arrays, ``None`` when there is no row.
+
+    ``day_ns`` (the date, as ``int64`` nanoseconds), ``symbol`` (the names, one
+    interned string each, as an ``object`` array), then one array per column.
+    ``load_snapshots`` keeps these and builds one frame at the end: a frame per
+    session (its index, its dozen small arrays) left the allocator's pages
+    split between the sessions' freed and kept objects, some 0.6 GB of the
+    S&P 500 universe's 15:50 run still resident after the read (0.2.13).
+    """
     if minute is None or minute.empty:
-        return empty
+        return None
     ns, valid = _stamps_ns(minute["datetime"])
     day_ns = (ns // _DAY_NS) * _DAY_NS
     of_day = (ns - day_ns) // _MINUTE_NS
@@ -252,7 +275,7 @@ def snapshot_bars(minute: pd.DataFrame, at: str, max_staleness: int = MAX_STALEN
     if (sym_code < 0).any():
         reg, sym_code = reg[sym_code >= 0], sym_code[sym_code >= 0]
     if not len(reg):
-        return empty
+        return None
     reg_day = day_ns[reg]
     reg_minute = of_day[reg]
     del day_ns, of_day
@@ -261,8 +284,7 @@ def snapshot_bars(minute: pd.DataFrame, at: str, max_staleness: int = MAX_STALEN
     last_minute = np.full(len(days), -1, dtype=np.int64)
     np.maximum.at(last_minute, day_code, reg_minute)
     early_day = last_minute < _minutes(EARLY_CLOSE)
-    cut_late = cut_on_early_close(at)
-    cut_minute = np.where(early_day, _minutes(cut_late), _minutes(at))
+    cut_minute = np.where(early_day, _minutes(cut_on_early_close(at)), _minutes(at))
     n_sym = max(len(symbols), 1)
     key = day_code.astype(np.int64) * n_sym + sym_code
     del sym_code
@@ -283,7 +305,7 @@ def snapshot_bars(minute: pd.DataFrame, at: str, max_staleness: int = MAX_STALEN
     keep = np.flatnonzero(reg_minute < cut_minute[day_code])
     del reg_minute
     if not len(keep):
-        return empty
+        return None
     order = keep[np.lexsort((ns[reg[keep]], key[keep]))]
     del keep
     keys = key[order]
@@ -304,36 +326,87 @@ def snapshot_bars(minute: pd.DataFrame, at: str, max_staleness: int = MAX_STALEN
     volume = _group_sum(reg_volume[order], starts)
     del rows, order, reg_volume, ns, reg
     group_day = group_keys // n_sym
-    dates = pd.DatetimeIndex(days[group_day].astype("datetime64[ns]"))
     # The names as interned strings: one object per name for the whole run.
     # Those of this read would each keep alive the allocator page they share
     # with the read's other, freed strings -- some 100 MB a month of 2 000 names.
     names = np.asarray([sys.intern(str(name)) for name in symbols], dtype=object)
-    index = pd.MultiIndex.from_arrays(
-        [dates, pd.Index(names[group_keys % n_sym])],
-        names=["date", "symbol"],
-    )
-    out = pd.DataFrame({
+    # a bar stamped hh:mm closes at hh:mm + 1: its age at the cut is cut - (stamp + 1 min)
+    cut_ns = days[group_day] + cut_minute[group_day] * _MINUTE_NS
+    age = (cut_ns - (last_ns + _MINUTE_NS)) / _MINUTE_NS
+    return {
+        "day_ns": days[group_day],
+        "symbol": names[group_keys % n_sym],
         "m_open": m_open,
         "high": high,
         "low": low,
         "last": last,
-        "last_stamp": pd.DatetimeIndex(last_ns.astype("datetime64[ns]")),
+        "last_ns": last_ns,
         "volume": volume,
+        # every group before the cut has its session total (its bars are session bars)
+        "day_volume": session_volume[np.searchsorted(session_keys, group_keys)],
+        "early_close": early_day[group_day],
+        "stale": np.asarray(age) > max_staleness,
+        "at": at,
+    }
+
+
+def _concat_arrays(parts: list) -> dict | None:
+    """One dict of arrays from several (``None`` parts skipped), in their order."""
+    parts = [p for p in parts if p is not None]
+    if not parts:
+        return None
+    if len(parts) == 1:
+        return parts[0]
+    at = parts[0]["at"]
+    # column by column, each part's array dropped once copied: never the
+    # parts and the whole at once
+    out = {}
+    for name in [n for n in parts[0] if n != "at"]:
+        out[name] = np.concatenate([p.pop(name) for p in parts])
+    out["at"] = at
+    return out
+
+
+def _snapshot_frame(parts: list) -> pd.DataFrame:
+    """The frame of :func:`snapshot_bars` from the arrays of one or more reads, in date order.
+
+    The index is built from integer codes on sorted levels (dates, names), not
+    from 5 million ``(date, name)`` values, and the ``cut`` column holds two
+    shared strings (``np.where`` would make 5 million on the S&P 500).
+    """
+    a = _concat_arrays(parts)
+    if a is None:
+        return _empty_snapshots()
+    at = a["at"]
+    dates, date_code = np.unique(a["day_ns"], return_inverse=True)
+    # factorized by hashing, then put in sorted order: no sort of 5 million strings
+    name_code, names = pd.factorize(a["symbol"])
+    rank = np.empty(len(names), dtype=np.intp)
+    by_name = np.argsort(names.astype(str), kind="stable")
+    rank[by_name] = np.arange(len(names))
+    name_code, names = rank[name_code], np.asarray(names, dtype=object)[by_name]
+    index = pd.MultiIndex(
+        levels=[pd.DatetimeIndex(dates.astype("datetime64[ns]")), pd.Index(names, dtype=object)],
+        codes=[date_code.reshape(-1), name_code.reshape(-1)],
+        names=["date", "symbol"],
+        verify_integrity=False,
+    )
+    out = pd.DataFrame({
+        "m_open": a["m_open"],
+        "high": a["high"],
+        "low": a["low"],
+        "last": a["last"],
+        "last_stamp": pd.DatetimeIndex(a["last_ns"].astype("datetime64[ns]")),
+        "volume": a["volume"],
     }, index=index)
-    # every group before the cut has its session total (its bars are session bars)
-    out["day_volume"] = session_volume[np.searchsorted(session_keys, group_keys)]
-    is_early = early_day[group_day]
+    out["day_volume"] = a["day_volume"]
+    is_early = a["early_close"]
     out["early_close"] = is_early
-    # two shared strings, not one per row (np.where would make 5 million on the S&P 500)
     cut = np.empty(len(out), dtype=object)
     cut[:] = at
-    cut[is_early] = cut_late
+    cut[is_early] = cut_on_early_close(at)
     out["cut"] = cut
-    # a bar stamped hh:mm closes at hh:mm + 1: its age at the cut is cut - (stamp + 1 min)
-    cut_ns = days[group_day] + cut_minute[group_day] * _MINUTE_NS
-    age = (cut_ns - (last_ns + _MINUTE_NS)) / _MINUTE_NS
-    out["stale"] = np.asarray(age) > max_staleness
+    out["stale"] = a["stale"]
     return out
 
 
@@ -408,13 +481,16 @@ def _cut_volume(s: pd.DataFrame, factor: pd.Series, daily_volume: pd.Series) -> 
 
 
 def cut_panel(pivot_df: pd.DataFrame, snaps: pd.DataFrame,
-              tolerance: float = FACTOR_TOLERANCE) -> tuple[pd.DataFrame, dict, dict]:
+              tolerance: float = FACTOR_TOLERANCE, compact: bool = False) -> tuple[pd.DataFrame, dict, dict]:
     """The daily ``(symbol, field)`` panel with every bar cut at the decision time.
 
     Returns the panel, the counts for ``run_report["decision_time"]`` and
     ``{symbol: set of dates}``, the daily bars left without a cut (holes the
     harness refuses to fill on). Rows before the first cut of any name are
-    dropped.
+    dropped. ``compact=True`` (what ``apply`` asks for) gives each symbol's
+    dates as a sorted ``DatetimeIndex`` instead of a set: on the S&P 500
+    universe there are some 600 000 of them, a ``Timestamp`` object each in a
+    set (0.2.13).
     """
     # The cut panel is filled into one float array, column by column: a copy
     # of the panel whose columns are then replaced one by one keeps the
@@ -426,7 +502,9 @@ def cut_panel(pivot_df: pd.DataFrame, snaps: pd.DataFrame,
     by_symbol = snaps.groupby(level="symbol", sort=False).indices if len(snaps) else {}
     columns = columns[np.asarray([c[0] in by_symbol for c in columns], dtype=bool)]
     position = {column: i for i, column in enumerate(columns)}
-    cut_values = np.full((len(pivot_df.index), len(columns)), np.nan)
+    # Laid out in columns (Fortran order), as ``_reindex_panel`` wants the
+    # panel: in rows, the harness copied the whole cut panel once more there.
+    cut_values = np.full((len(pivot_df.index), len(columns)), np.nan, order="F")
     counts = {"daily_bars": 0, "cut_bars": 0, "stale": 0, "no_minute_bar": 0, "factor_rejected": 0}
     rejected_days = {}
     uncut = {}
@@ -465,7 +543,7 @@ def cut_panel(pivot_df: pd.DataFrame, snaps: pd.DataFrame,
         counts["factor_rejected"] += len(rejected)
         missing = has_bar & ~ok
         if missing.any():
-            uncut[symbol] = set(missing.index[missing.to_numpy()])
+            uncut[symbol] = missing.index[missing.to_numpy()]
         if ok.any():
             day = ok.index[ok.to_numpy()].min()
             first = day if first is None else min(first, day)
@@ -499,24 +577,35 @@ def cut_panel(pivot_df: pd.DataFrame, snaps: pd.DataFrame,
         )
     head = pivot_df.index < first
     dropped = int(head.sum())
-    if pivot_df.index.is_monotonic_increasing:
-        cut_values, index = cut_values[dropped:], pivot_df.index[dropped:]
-    else:
-        cut_values, index = cut_values[~head], pivot_df.index[~head]
-    out = pd.DataFrame(cut_values, index=index, columns=columns, copy=False)
     # A name with daily bars but no cut on any of them (no minute bar at all,
     # or only stale and rejected ones) leaves the panel: its feed would hold
     # nothing but holes, which the engine refuses ("no close column"), and
     # its daily bars would be full-day prices. Up to 0.2.9 the first such
     # name stopped the run (an S&P 500 member without minute bars).
-    dropped_names = [name for name in without_cut if name in by_symbol]
-    if dropped_names:
-        out = out.drop(columns=dropped_names, level=0)
-    out.columns = out.columns.remove_unused_levels()
+    # The columns kept move left in place, each one contiguous: a
+    # ``drop`` copied the whole panel (0.2.13).
+    gone_names = {name for name in without_cut if name in by_symbol}
+    if gone_names:
+        keep = np.asarray([c[0] not in gone_names for c in columns], dtype=bool)
+        kept = np.flatnonzero(keep)
+        for target, source in enumerate(kept):
+            if target != source:
+                cut_values[:, target] = cut_values[:, source]
+        cut_values = cut_values[:, : len(kept)]
+        columns = columns[keep]
+    # The index is copied, never a view: the panel ``get_pricing`` returned
+    # may be mapped from the prepared cache, and a view on its index kept the
+    # whole mapping -- the full-day panel, every page read by the cut -- in
+    # memory for the run (0.2.13).
+    if pivot_df.index.is_monotonic_increasing:
+        cut_values, index = cut_values[dropped:], pivot_df.index[dropped:].copy(deep=True)
+    else:
+        cut_values, index = cut_values[~head], pivot_df.index[~head].copy(deep=True)
+    out = pd.DataFrame(cut_values, index=index, columns=columns.remove_unused_levels(), copy=False)
     out.attrs = dict(pivot_df.attrs)
     gone = set(without_cut)
-    uncut = {k: {d for d in v if d >= first} for k, v in uncut.items() if k not in gone}
-    uncut = {k: v for k, v in uncut.items() if v}
+    uncut = {k: v[v >= first] for k, v in uncut.items() if k not in gone}
+    uncut = {k: (v if compact else set(v)) for k, v in uncut.items() if len(v)}
     info = {
         "first_bar": str(pd.Timestamp(first).date()),
         **counts,
@@ -593,43 +682,151 @@ def load_snapshots(symbols, start, end, at, max_staleness=MAX_STALENESS, loader=
     and read a day at a time from the local copy; a key that opens filtered
     rows only goes through ``load_dataset`` a day at a time. A window holds
     every name of the panel for its day, which the early-close rule needs.
+
+    **In a child process.** When every month's shard is a local file, the
+    sessions are read and reduced by a child Python process (:func:`_read_in_child`),
+    which hands back the arrays and exits. Some 4 000 session reads leave the
+    allocator of the process that made them holding freed pages: on macOS the
+    process's resident size kept about 0.6 GB of them (measured: +0.55 GB of
+    resident memory against +0.15 GB of footprint over three months of the
+    S&P 500 universe; reading a week at a time or the strings as categories
+    made it worse), and the run's peak came after the read, on top of them
+    (0.2.13). Dying, the child gives them all back. The same function reduces
+    the same sessions in the same order, so the frame is the same, bit for
+    bit; any failure of the child falls back to the read in this process.
+    ``PWB_DECISION_TIME_CHILD=0`` reads in this process.
     """
     from .. import datasets as pwb_ds
-    from ..datasets import _system_arrow_pool
 
     symbols = list(symbols)
     lo, hi = pd.Timestamp(start), pd.Timestamp(end)
+    plan = []
+    for month in _months(lo, hi):
+        m_lo = max(lo, month.start_time.normalize())
+        m_hi = min(hi, month.end_time.normalize())
+        sessions = _sessions(m_lo, m_hi)
+        if not sessions:
+            continue
+        sources = None
+        if loader is None:
+            sources = pwb_ds.shard_sources(MINUTE_DATASET, str(m_lo.date()), str(m_hi.date()))
+        plan.append((sessions, None if sources is None else list(sources)))
+    out = None
+    if loader is None and plan and _child_allowed() and all(
+        sources is not None and all(isinstance(src, str) for src in sources) for _, sources in plan
+    ):
+        try:
+            out = _read_in_child(plan, symbols, at, max_staleness)
+        except Exception as exc:  # noqa: BLE001 -- the read in this process is the same read
+            print(f"Decision time: minute bars read in this process ({type(exc).__name__}: {exc})")
+            out = None
+    if out is None:
+        out = _snapshot_frame(_snapshot_parts(plan, symbols, at, max_staleness, loader))
+        _release_free_memory()
+    # the sessions come in date order, each sorted: already sorted, no second copy
+    return out if out.index.is_monotonic_increasing else out.sort_index()
+
+
+def _snapshot_parts(plan, symbols, at, max_staleness, loader=None) -> list:
+    """The arrays of :func:`_snapshot_arrays`, one dict per month of ``plan``.
+
+    ``plan`` is ``[(sessions, sources), ...]``: a month's ``(09:30, 15:59:59)``
+    windows and its shards (local paths), or ``None`` to go through the loader.
+    One dict of arrays per month: the sessions' small arrays are joined as
+    soon as their month is read, and the frame is built once at the end.
+    """
+    from ..datasets import _system_arrow_pool
+
     parts = []
     # Arrow's default pool (mimalloc) keeps what each read frees in its own
     # segments: on the S&P 500 universe the process grew by some 100 MB a
     # month of bars, 0.4 GB more than on the system allocator after four.
     with _system_arrow_pool():
-        for month in _months(lo, hi):
-            m_lo = max(lo, month.start_time.normalize())
-            m_hi = min(hi, month.end_time.normalize())
-            sessions = _sessions(m_lo, m_hi)
-            if not sessions:
-                continue
-            sources = None
-            if loader is None:
-                sources = pwb_ds.shard_sources(MINUTE_DATASET, str(m_lo.date()), str(m_hi.date()))
+        for sessions, sources in plan:
+            month = []
             for a, b in sessions:
                 if sources is not None:
                     minute = _read_sources(sources, symbols, a, b)
                 else:
                     minute = load_minute(symbols, a, b, loader=loader)
                 if minute is not None and not minute.empty:
-                    part = snapshot_bars(minute, at, max_staleness)
-                    if len(part):
-                        parts.append(part)
+                    part = _snapshot_arrays(minute, at, max_staleness)
+                    if part is not None:
+                        month.append(part)
                 del minute
                 _release_free_memory()
-    if not parts:
-        return snapshot_bars(None, at, max_staleness)
-    out = pd.concat(parts)
-    del parts
-    # the sessions come in date order, each sorted: already sorted, no second copy
-    return out if out.index.is_monotonic_increasing else out.sort_index()
+            joined = _concat_arrays(month)
+            del month
+            if joined is not None:
+                parts.append(joined)
+    return parts
+
+
+#: The arrays a child process hands back, in this order (``symbol`` as codes).
+_CHILD_ARRAYS = ("day_ns", "symbol", "m_open", "high", "low", "last", "last_ns", "volume", "day_volume",
+                 "early_close", "stale")
+
+
+def _child_allowed() -> bool:
+    import os
+
+    return os.getenv("PWB_DECISION_TIME_CHILD", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _read_in_child(plan, symbols, at, max_staleness) -> pd.DataFrame:
+    """:func:`_snapshot_parts` run by a child Python process; the frame built here."""
+    import os
+    import pickle
+    import shutil
+    import subprocess
+    import tempfile
+
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    folder = tempfile.mkdtemp(prefix="pwb-decision-time-")
+    try:
+        with open(os.path.join(folder, "plan.pkl"), "wb") as fh:
+            pickle.dump({"plan": plan, "symbols": symbols, "at": at, "max_staleness": max_staleness}, fh,
+                        protocol=pickle.HIGHEST_PROTOCOL)
+        code = (
+            "import sys; sys.path.insert(0, sys.argv[1]); "
+            "from pwb.backtesting.decision_time import _child_main; _child_main(sys.argv[2])"
+        )
+        flags = ["-I"] if sys.flags.isolated else []
+        done = subprocess.run([sys.executable, *flags, "-c", code, root, folder], check=False)
+        if done.returncode != 0:
+            raise RuntimeError(f"the child process exited with {done.returncode}")
+        with open(os.path.join(folder, "arrays.pkl"), "rb") as fh:
+            meta = pickle.load(fh)
+        if meta is None:
+            return _snapshot_frame([])
+        names = np.asarray([sys.intern(str(s)) for s in symbols], dtype=object)
+        arrays = {"at": at}
+        for key in _CHILD_ARRAYS:
+            value = np.load(os.path.join(folder, f"{key}.npy"), allow_pickle=False)
+            arrays[key] = names[value] if key == "symbol" else value
+            del value
+        return _snapshot_frame([arrays])
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def _child_main(folder: str) -> None:
+    """The child's side of :func:`_read_in_child`: read, reduce, write the arrays."""
+    import os
+    import pickle
+
+    with open(os.path.join(folder, "plan.pkl"), "rb") as fh:
+        job = pickle.load(fh)
+    symbols = job["symbols"]
+    joined = _concat_arrays(_snapshot_parts(job["plan"], symbols, job["at"], job["max_staleness"]))
+    if joined is not None:
+        position = {name: i for i, name in enumerate(symbols)}
+        codes = np.fromiter((position[s] for s in joined["symbol"]), dtype=np.int64, count=len(joined["symbol"]))
+        joined["symbol"] = codes
+        for key in _CHILD_ARRAYS:
+            np.save(os.path.join(folder, f"{key}.npy"), np.ascontiguousarray(joined.pop(key)), allow_pickle=False)
+    with open(os.path.join(folder, "arrays.pkl"), "wb") as fh:
+        pickle.dump(None if joined is None else {"rows": True}, fh)
 
 
 def _release_free_memory() -> None:
@@ -649,7 +846,7 @@ def apply(pivot_df: pd.DataFrame, routes: dict, at: str, max_staleness: int = MA
     # before the minute bars are read
     _release_free_memory()
     snaps = load_snapshots(symbols, start, pivot_df.index.max(), at, max_staleness, loader=loader)
-    panel, info, uncut = cut_panel(pivot_df, snaps)
+    panel, info, uncut = cut_panel(pivot_df, snaps, compact=True)
     del snaps
     _release_free_memory()
     info["time"] = at
@@ -668,15 +865,22 @@ def refuse_uncut(broker, uncut: dict, audit: dict | None = None) -> dict:
     audit = {} if audit is None else audit
     if not uncut:
         return audit
-    days = {s: {pd.Timestamp(d).date() for d in v} for s, v in uncut.items()}
+    # each symbol's holes as sorted day numbers (days since 1970-01-01), one
+    # array, not a ``date`` object per hole
+    days = {}
+    for s, v in uncut.items():
+        stamps = pd.DatetimeIndex(sorted(v) if isinstance(v, (set, frozenset)) else v)
+        days[s] = np.unique(stamps.as_unit("ns").normalize().asi8 // _DAY_NS)
     original = broker.submit
 
     def submit(order, check=True):
         data = order.data
         holes = days.get(getattr(data, "_name", None))
-        if holes:
+        if holes is not None and len(holes):
             today = data.datetime.date(0)
-            if today in holes:
+            number = today.toordinal() - _EPOCH_ORDINAL
+            at = int(np.searchsorted(holes, number))
+            if at < len(holes) and holes[at] == number:
                 entry = audit.setdefault(data._name, {"orders": 0, "first": today, "last": today})
                 entry["orders"] += 1
                 entry["last"] = today
