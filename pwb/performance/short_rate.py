@@ -39,14 +39,16 @@ converts every foreign price), so the US bill is the cash a dollar investor forg
 the markets traded.
 
 **What it assumes.** ``r - rf`` is exact for a book whose whole NAV is at risk, or whose
-cash earns the rate. By default the harness pays no interest on idle cash or short proceeds
+cash earns the rate. Up to 0.2.14 the harness paid no interest on idle cash or short proceeds
 (unless the strategy credits it itself with ``add_cash``), so a dollar-neutral book's NAV
 return is already a return above the rate, and a book half in cash owes the rate on half its
 capital only: pass its mean net exposure as ``exposure`` (``r - exposure * rf``; 0 gives the
 raw Sharpe). Since 0.2.13 ``run_strategy(cash_rate="tbill")`` pays this same rate on the
 cash, on this same accrual (``daily_short_rate``): a book wholly in cash then has an excess
 return of zero, and at the default short rebate (1.0, the short proceeds earn the rate)
-with no debit a NAV run that way takes the default ``exposure=1``.
+with no debit a NAV run that way takes the default ``exposure=1``. Since 0.2.15 that is the
+default of ``run_strategy`` (``cash_rate="default"``): only a NAV run with ``cash_rate=None``
+(the 0.2.14 and earlier runs), or of a strategy that credits the rate itself, needs ``exposure``.
 """
 
 from __future__ import annotations

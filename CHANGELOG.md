@@ -37,6 +37,37 @@ margin calls on a 200 % book; the account now finances what the paper holds, no 
 - `margin="regt"` is read as `"reg_t"`.
 - Not applied on the futures path (`futures=`): the journal says `"not_applied": "futures"`.
 
+### Interest on the cash is on by default (draft, with the margin convention)
+
+One release, one change of NAV: the exposure rule above and the rate on the cash land together, so
+the catalogue is re-measured once. Decided on 14 Dec 2026 (the sample measure is in
+`reading-handoff/reports/cash-rate-sample-2026-12-14.md`).
+
+- `run_strategy(cash_rate="default")` is the new default: `PWB_CASH_RATE` in the environment,
+  else `"tbill"` (`backtest_engine.CASH_RATE`). Every book is paid the 3-month bill on its cash
+  and on its short proceeds (the rebate of 1.0 of #153 is unchanged), so `sharpe_excess` with
+  `exposure=1` is right for a long-short book and a book in cash.
+- The way back, to replay an archive of 0.2.14 or before: `cash_rate=None` (also `0`,
+  `"none"`, `False`), or `PWB_CASH_RATE=none` for a whole campaign. The NAV is then the one
+  of 0.2.14 bit for bit; `exposure_rule="legacy"` alone no longer reproduces 0.2.13, since the
+  cash earns the bill.
+- A strategy that credits the rate itself with `add_cash` (59 published cards) is not paid
+  a second time: at the default the harness finds `add_cash` in the bytecode of the
+  strategy's classes and does not pay the rate. The test is static, so a strategy that
+  calls `add_cash` for a deposit is left without the rate too; `cash_rate="tbill"` pays it
+  anyway (and counts it twice for a card that credits the bill itself).
+- The futures path: off by default (the journal says so); an explicit `cash_rate` is still
+  refused there.
+- Journal: `run_report["cash_rate"]` always, with `given` (`default` or `explicit`), `source`
+  (`default`, `environment`, `argument`), `resolved` (`"tbill"`, `"constant"`, `"series"` or
+  `None`) and `reason_off`; `run_report["cash_interest"]` (None when off) carries it as
+  `setting`.
+- `tests/conftest.py` sets `PWB_CASH_RATE=none` for the suite (the books assert exact cash);
+  `tests/test_cash_rate_default.py` removes it.
+- This changes every catalogue NAV that holds cash (a book in cash gains the bill; see the
+  five cards of #153): a campaign must pin the version or set `PWB_CASH_RATE=none` until the
+  catalogue is re-measured.
+
 ## 0.2.13 (unreleased): an account at or below zero is closed; interest on the cash, as an option
 
 Two changes in one release. The ruin stop (#152) is on by default: a run whose NAV reaches

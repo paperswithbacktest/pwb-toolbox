@@ -1,6 +1,8 @@
 """``run_strategy(cash_rate=...)``: interest on the cash, at the bill rate of ``sharpe_excess``.
 
-Off (the default) the run is the one of 0.2.12, bit for bit. On, every bar is paid, before
+Off (``cash_rate=None``, or ``PWB_CASH_RATE=none``, which ``conftest.py`` sets for the suite:
+the default is on since 0.2.15, see ``test_cash_rate_default.py``) the run is the one of 0.2.12,
+bit for bit. On, every bar is paid, before
 the strategy's ``next``, for the cash held at the previous close: the free cash ``C - S``
 at the rate (plus a spread when negative), the short proceeds ``S`` at ``rebate x rate``.
 The books are hand-computed: a book wholly in cash, and one short a name that never moves.
@@ -92,16 +94,16 @@ def _nav(strategy):
 
 class OffIsBitIdentical(unittest.TestCase):
     def test_default_none_and_zero_strings(self):
-        base = _quiet(lsb.run_book)
+        base = _quiet(lsb.run_book, cash_rate=None)
         self.assertIsNone(base.run_report["cash_interest"])
         for off in (None, "none", "off", "0", False):
             other = _quiet(lsb.run_book, cash_rate=off)
             self.assertEqual(_hex(lsb.nav(other)), _hex(lsb.nav(base)), off)
             self.assertIsNone(other.run_report["cash_interest"])
 
-    def test_environment_unset_or_empty(self):
-        base = _quiet(lsb.run_book)
-        with mock.patch.dict(os.environ, {"PWB_CASH_RATE": ""}):
+    def test_environment_none_is_off_at_the_default(self):
+        base = _quiet(lsb.run_book, cash_rate=None)
+        with mock.patch.dict(os.environ, {"PWB_CASH_RATE": "none"}):
             other = _quiet(lsb.run_book)
         self.assertEqual(_hex(lsb.nav(other)), _hex(lsb.nav(base)))
 
