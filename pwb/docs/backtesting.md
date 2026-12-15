@@ -382,6 +382,57 @@ unchanged. `strategy.run_report["margin"]`, printed on one line when the run bor
 Margin: {"account": "reg_t", "max_debit": 2113.4, "interest": 18.27, "days_in_margin": 41, "financed_orders": 12, "reg_t_refusals": 0, "margin_calls": 0}
 ```
 
+### Exposure: the leverage of the paper
+
+Since 0.2.15 a run is held to the leverage of the paper it reproduces (the catalogue's
+convention of 13 Dec 2026). Declare the kind of book, and the paper's figure when it gives
+one:
+
+```python
+strategy = run_strategy(..., book="long_short")                     # 1 + 1, the table's default
+strategy = run_strategy(..., book="long_only", gross_exposure_cap=1.3)  # the paper says 130 %
+strategy = run_strategy(..., book="overlay", gross_exposure_cap=1.0)    # notional: required
+```
+
+| `book` | long leg | short leg | gross |
+|---|---|---|---|
+| `"long_only"` | 1.0 | -- | 1.0 |
+| `"long_short"` (dollar neutral) | 1.0 | 1.0 | 2.0 |
+| `"market_timing"` | 1.0 | 1.0 | 1.0 |
+| `"overlay"` | -- | -- | `gross_exposure_cap`, required |
+| `None` (undeclared) | 1.0 | 1.0 | 2.0 |
+
+`gross_exposure_cap` replaces the table's gross (each leg may then hold all of it);
+`net_exposure_cap` bounds |long − short| when the paper does. Exposures are shares of the
+NAV, every name valued at the bar's close once the bar's orders fill. At the end of each bar,
+the orders that would take a leg, the gross or the net above its limit are **cut pro rata to
+their increase** -- one factor per leg -- and nothing else: sales of longs, covers of shorts,
+the harness's own closes and the orders of earlier bars are never touched, and a position the
+prices carried above the limit is not sold. An order cut to nothing is cancelled. The limit
+binds whatever the orders were sized on: a strategy that sizes on the buying power of a Reg T
+account (`2 × cash`) is brought back to the NAV. Size on the NAV (`order_target_percent`,
+`broker.getvalue()`), never on the cash or the buying power.
+
+`strategy.run_report["exposure_rule"]` is the journal, printed on one line when a bar was
+capped; `strategy.exposure_series` holds `(date, long, short, long sent, short sent)` of
+each bar with orders:
+
+```
+Exposure rule: {"book": null, "long": 1.0, "short": 1.0, "gross": 2.0, "net": null, "source": "table", "bars_capped": 12, "bars_checked": 444, "orders_reduced": 31, "orders_cancelled": 4, "min_factor": 0.48, "max_requested_gross": 2.07, "first_capped": "2003-02-28"}
+```
+
+`exposure_rule="legacy"` (`PWB_EXPOSURE_RULE=legacy` for a campaign) checks nothing: the run
+of 0.2.14 bit for bit, to replay an archived measure. A book that never goes above its
+limits is the same run under both. `run_report["exposure_cap"]` keeps its meaning (the
+smallest scale of the funding re-runs, a number). The futures path (`futures=`) is not
+capped: its contracts post their own margins (`"not_applied": "futures"` in the journal).
+
+Known limits (0.2.15): the rule checks the orders a strategy sends in `next`, `prenext` and
+`notify_order`; bracket orders, orders placed in `next_open` under `cheat_on_open` and end-of-session
+timers are not cut; neither are `Close` (market-on-close), `Limit` and `Stop` orders, which are not counted as filled (`orders_not_cut` counts those on a name the rule cut), so a book that enters by limit or close order is not held to its limit. The net limit cuts increases only: a sale that widens |net| is never cut, so `net_exposure_cap` is not a hard bound. One whole
+share per name (at most 1 % of the NAV) is tolerated over a limit, the rounding of a rebalancing. The tolerance adds to every limit, `net_exposure_cap` included: with `net_exposure_cap=0.0` (allowed, a dollar-neutral paper) a net of 1 % passes.
+`orders_not_cut` in the journal counts the orders the rule could not resize.
+
 ### Cash a strategy books itself: `add_cash`, and the same-book gross
 
 A strategy may book P&L or a cost as cash, `self.broker.add_cash(x)`, without an order

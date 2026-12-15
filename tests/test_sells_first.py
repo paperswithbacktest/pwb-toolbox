@@ -37,6 +37,8 @@ class _Harnessed(BaseStrategy):
 
 
 def _run(prices, strategy_cls, symbols, commission=0.0, **kwargs):
+    # Books above the account on purpose: the archive's rule, see test_exposure_cap.py.
+    kwargs.setdefault("exposure_rule", "legacy")
     with offline(prices):
         return be.run_strategy(
             indicator_cls=None,

@@ -101,7 +101,9 @@ class MarginAccountTest(unittest.TestCase):
 
     def test_a_leveraged_book_is_financed_within_reg_t(self):
         prices = _gapping()
-        regt = _run(prices, margin="reg_t", margin_benchmark=0.0, strategy_kwargs={"weight": 0.85})
+        # 170 % long on purpose: the archive's rule (the paper rule cuts it to the NAV)
+        regt = _run(prices, margin="reg_t", margin_benchmark=0.0, strategy_kwargs={"weight": 0.85},
+                    exposure_rule="legacy")
         report = regt.run_report
         self.assertEqual(report["margin"]["refusals"], {"reg_t_limit": 0})
         self.assertFalse(report["underfunded"])
@@ -111,7 +113,7 @@ class MarginAccountTest(unittest.TestCase):
     def test_beyond_reg_t_is_refused(self):
         prices = _gapping()
         regt = _run(prices, margin="reg_t", margin_benchmark=0.0, deleverage=False,
-                    strategy_kwargs={"weight": 1.3})
+                    strategy_kwargs={"weight": 1.3}, exposure_rule="legacy")
         self.assertGreater(regt.run_report["margin"]["refusals"]["reg_t_limit"], 0)
 
     def test_a_run_the_cash_never_refuses_is_the_same_run(self):

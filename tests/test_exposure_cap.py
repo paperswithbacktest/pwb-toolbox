@@ -38,6 +38,9 @@ class _Harnessed(BaseStrategy):
 
 
 def _run(prices, strategy_cls, commission=0.0, symbols=("A",), **kwargs):
+    # The funding re-runs of books asking for more than the NAV: the archive's rule
+    # (``exposure_rule="legacy"``); under "paper" such a book is cut before it asks.
+    kwargs.setdefault("exposure_rule", "legacy")
     with offline(prices):
         return be.run_strategy(
             indicator_cls=None,

@@ -310,6 +310,35 @@ PIT_EXIT = "hold"
 # ``PWB_MARGIN`` in the environment overrides the default for a whole campaign.
 MARGIN_ACCOUNTS = ("auto", "reg_t", "cash")
 MARGIN = "auto"
+# ``margin`` is read case-insensitively; "regt", "reg-t" and "Reg T" name "reg_t".
+
+# The exposure rule of the catalogue (13 Dec 2026, 0.2.15): every run is held to
+# the leverage of the paper it reproduces. "paper" (default): the orders of a bar
+# that would take a leg, the gross or the net of the book above its limit are cut
+# pro rata (``_with_exposure_cap``, ``run_report["exposure_rule"]``). "legacy":
+# no limit, the run of 0.2.14 bit for bit (to replay an archived measure).
+# ``PWB_EXPOSURE_RULE`` in the environment overrides the default for a campaign.
+EXPOSURE_RULES = ("paper", "legacy")
+EXPOSURE_RULE = "paper"
+# What each kind of book may hold, as a share of the NAV, when the paper gives no
+# figure: ``(long leg, short leg, gross)``; ``None`` is no limit of its own. An
+# overlay has no default: its notional is the strategy's to declare
+# (``gross_exposure_cap``). A book that declares nothing gets ``None``'s row:
+# each leg at most the NAV, so neither a long-only nor a dollar-neutral book is
+# cut, and a book levered through its buying power is.
+BOOK_LIMITS = {
+    "long_only": (1.0, None, 1.0),
+    "long_short": (1.0, 1.0, 2.0),
+    "market_timing": (1.0, 1.0, 1.0),
+    "overlay": (None, None, None),
+    None: (1.0, 1.0, 2.0),
+}
+BOOKS = tuple(k for k in BOOK_LIMITS if k is not None)
+# Relative slack before a bar counts as over its limit: a book at exactly its
+# limit, re-marked to the bar's close, must not be cut for a rounding.
+EXPOSURE_SLACK = 1e-6
+# Examples of capped bars kept in the journal.
+EXPOSURE_EXAMPLES = 5
 # The reference rate of each account currency, read from ``All-Daily-Rates``:
 # Interactive Brokers' benchmark for a USD margin loan is the effective federal
 # funds rate, for EUR the euro short-term rate (EUR STR; the ECB's deposit
@@ -1320,6 +1349,7 @@ def _with_exposure_cap(
     strategy_cls, cap: float = 1.0, schedule=None, membership=None, guard=None,
     pit_exit="liquidate", real_prices=None, short_borrow_bps=0.0,
     first_bar=None, unlisted=None, cash_interest=None, ruin_stop=False,
+    limits=None, exposure_log=None,
 ):
     """Subclass ``strategy_cls`` to scale, and record, every target it asks for.
 
@@ -1422,6 +1452,30 @@ def _with_exposure_cap(
     logs the ruin bar's NAV again (``log_data`` stays one point per bar,
     frozen). Without ``ruin_stop`` the ruin is only recorded
     (``stopped: False``) and the run goes on as before 0.2.13.
+
+    **Exposure limits** (0.2.15). ``limits`` -- ``None`` (nothing is checked,
+    the run of 0.2.14 bit for bit), or ``{"long", "short", "gross", "net"}``,
+    each a share of the NAV or ``None`` (see ``_exposure_limits``). At the end
+    of each bar on which the strategy sent an order, after the harness's own
+    closes, every name is projected once its open orders fill, at the bar's
+    close (the real one for a non-member held under "hold"); a stop or limit
+    order does not count as filled, and one whole share per name (at most 1 % of
+    the NAV) is tolerated over a limit, the rounding of a rebalancing. Bracket
+    legs, ``next_open`` orders under ``cheat_on_open`` and end-of-session timers
+    are not seen. When a leg, the
+    gross or the absolute net would end above its limit, the orders of that
+    bar that *increase* the exposure of their name are cut pro rata -- one
+    factor per leg, the largest that brings the book to its limit -- and
+    nothing else: a sale of a long, a cover of a short, an order of an earlier
+    bar, a bracket leg, an order the harness sent are never touched, and a
+    position the prices carried above the limit is not sold. A cut order keeps
+    its sign and, when its size was a whole number of units, a whole number
+    (rounded towards zero); one cut to nothing is cancelled. ``exposure_log``
+    (``run_report["exposure_rule"]``) counts the bars checked and capped, the
+    orders reduced and cancelled, the smallest factor, the peaks of what the
+    book asked for, sent and held before each bar's orders, and the first
+    ``EXPOSURE_EXAMPLES`` capped bars; ``strategy.exposure_series`` holds
+    ``(date, long, short, long sent, short sent)`` of each checked bar.
     """
     days, scales = schedule if schedule else ((), ())
     first_bar = first_bar or {}
@@ -1483,6 +1537,8 @@ def _with_exposure_cap(
             self._pwb_ruin = None  # the ruin record, once the NAV is at or below zero
             self._pwb_ruin_seen = 0  # NAV points of log_data already read
             self._pwb_ruin_last = None  # the NAV read on the previous bar
+            self._pwb_xl_bar = []  # orders the strategy sent since the last exposure check
+            self.exposure_series = [] if limits is not None else None
             super().__init__(*args, **kwargs)
 
         # -- targets ----------------------------------------------------------
@@ -1643,6 +1699,8 @@ def _with_exposure_cap(
         def _pwb_track(self, order):
             if order is not None and not guard.get("liquidating"):
                 self._pwb_same_bar(order)
+            if order is not None and limits is not None and not guard.get("liquidating"):
+                self._pwb_xl_bar.append(order)
             if order is not None:
                 name = getattr(order.data, "_name", None) or id(order.data)
                 self._pwb_cap_live[name] = order.data
@@ -2025,10 +2083,164 @@ def _with_exposure_cap(
             self._pwb_cap_close_bar()
             if membership is not None and self.datas:
                 self._pwb_ms_step()
+            if limits is not None and self._pwb_xl_bar:
+                self._pwb_xl_enforce()
             if borrow_rate and self.datas:
                 self._pwb_borrow()
             if cash_interest is not None and self.datas:
                 self._pwb_interest_state()
+
+        # -- exposure limits ------------------------------------------------------
+        def _pwb_xl_enforce(self):
+            """Cut this bar's increasing orders pro rata to bring the book within ``limits``."""
+            sent, self._pwb_xl_bar = self._pwb_xl_bar, []
+            value = float(self.broker.getvalue())
+            if not (np.isfinite(value) and value > 0):
+                return
+            cuttable = {}  # name -> (data, [orders of this bar that may be cut])
+            for order in sent:
+                if not order.alive() or _linked(self.broker, order):
+                    continue
+                executed = getattr(order.executed, "size", 0) or 0
+                if executed:
+                    continue  # partly filled already: not ours to resize
+                name = getattr(order.data, "_name", None) or id(order.data)
+                cuttable.setdefault(name, (order.data, []))[1].append(order)
+            names = dict((name, data) for name, data in self._pwb_cap_live.items())
+            for name, (data, _) in cuttable.items():
+                names.setdefault(name, data)
+            rows = []  # (name, price, committed shares, base, incr, orders)
+            base_long = base_short = incr_long = incr_short = 0.0
+            held_long = held_short = 0.0
+            for name, data in names.items():
+                try:
+                    price = self._pwb_mark_price(name, data)
+                except (IndexError, TypeError, ValueError):
+                    continue
+                if not (np.isfinite(price) and price > 0):
+                    continue
+                position = float(self.getposition(data).size)
+                mine = cuttable.get(name, (None, []))[1]
+                ids = {id(o) for o in mine}
+                # market orders of earlier bars only: a stop, a limit or a bracket leg may never fill
+                older = sum(
+                    _signed(o) for o in self._pwb_cap_orders.get(name, ())
+                    if o.alive() and id(o) not in ids and not _linked(self.broker, o)
+                    and getattr(o, "exectype", o.Market) == o.Market
+                )
+                held = position * price / value
+                held_long += max(held, 0.0)
+                held_short += max(-held, 0.0)
+                c = (position + older) * price / value
+                # a stop or limit sent this bar may never fill: not counted as a sale (nor a buy)
+                f = c + sum(
+                    _signed(o) for o in mine if getattr(o, "exectype", o.Market) == o.Market
+                ) * price / value
+                if f * c >= 0 and abs(f) <= abs(c):
+                    base, incr = f, 0.0
+                elif f * c >= 0:
+                    base, incr = c, f - c
+                else:  # through zero: the close of the old side is never cut
+                    base, incr = 0.0, f
+                if not mine:
+                    base, incr = f, 0.0  # nothing of this bar to cut on it
+                base_long += max(base, 0.0)
+                base_short += max(-base, 0.0)
+                incr_long += max(incr, 0.0)
+                incr_short += max(-incr, 0.0)
+                if incr:
+                    rows.append((name, price, position + older, base, incr, mine))
+            log = exposure_log
+            req_long, req_short = base_long + incr_long, base_short + incr_short
+            log["bars_checked"] += 1
+            peaks = log["max_requested"]
+            peaks["long"] = max(peaks["long"], req_long)
+            peaks["short"] = max(peaks["short"], req_short)
+            peaks["gross"] = max(peaks["gross"], req_long + req_short)
+            peaks["net_abs"] = max(peaks["net_abs"], abs(req_long - req_short))
+            before = log["max_held_before"]
+            before["long"] = max(before["long"], held_long)
+            before["short"] = max(before["short"], held_short)
+            before["gross"] = max(before["gross"], held_long + held_short)
+
+            # whole shares: a sale leaves up to one share per name over the target, so a book
+            # at its limit and rebalanced is not cut for that (never more than 1 % of the NAV)
+            unit = min(0.01, sum(r[1] for r in rows) / value) if rows else 0.0
+
+            def factor(limit, base, incr):
+                if limit is None or incr <= 0 or base + incr <= limit * (1 + EXPOSURE_SLACK) + unit:
+                    return 1.0
+                return max(0.0, (limit - base) / incr)
+
+            k_long = factor(limits["long"], base_long, incr_long)
+            k_short = factor(limits["short"], base_short, incr_short)
+            gross = limits["gross"]
+            if gross is not None:
+                inc = k_long * incr_long + k_short * incr_short
+                if inc > 0 and base_long + base_short + inc > gross * (1 + EXPOSURE_SLACK) + unit:
+                    m = max(0.0, (gross - base_long - base_short) / inc)
+                    k_long, k_short = k_long * m, k_short * m
+            net = limits["net"]
+            if net is not None:
+                long_now = base_long + k_long * incr_long
+                short_now = base_short + k_short * incr_short
+                if long_now - short_now > net * (1 + EXPOSURE_SLACK) + unit and incr_long > 0:
+                    k_long = max(0.0, (net + short_now - base_long) / incr_long)
+                elif short_now - long_now > net * (1 + EXPOSURE_SLACK) + unit and incr_short > 0:
+                    k_short = max(0.0, (net + long_now - base_short) / incr_short)
+            sent_long = base_long + k_long * incr_long
+            sent_short = base_short + k_short * incr_short
+            day = self.datas[0].datetime.date(0)
+            self.exposure_series.append((day, req_long, req_short, sent_long, sent_short))
+            out = log["max_sent"]
+            out["long"] = max(out["long"], sent_long)
+            out["short"] = max(out["short"], sent_short)
+            out["gross"] = max(out["gross"], sent_long + sent_short)
+            if k_long >= 1.0 and k_short >= 1.0:
+                return
+            log["bars_capped"] += 1
+            log["min_factor"] = min(log["min_factor"], k_long, k_short)
+            stamp = day.isoformat()
+            if log["first_capped"] is None:
+                log["first_capped"] = stamp
+            log["last_capped"] = stamp
+            if len(log["examples"]) < EXPOSURE_EXAMPLES:
+                log["examples"].append({
+                    "date": stamp, "requested_long": round(req_long, 6),
+                    "requested_short": round(req_short, 6), "factor_long": round(k_long, 6),
+                    "factor_short": round(k_short, 6), "sent_long": round(sent_long, 6),
+                    "sent_short": round(sent_short, 6),
+                })
+            for name, price, committed, base, incr, mine in rows:
+                k = k_long if incr > 0 else k_short
+                if k >= 1.0:
+                    continue
+                final = base + k * incr  # weight the name ends at
+                needed = final * value / price - committed  # shares this bar's orders must add
+                direction = 1.0 if incr > 0 else -1.0
+                # only market orders enter the projection (see ``f``), so only they are cut
+                market = [o for o in mine if getattr(o, "exectype", o.Market) == o.Market]
+                log["orders_not_cut"] += len(mine) - len(market)
+                same = [o for o in market if _signed(o) * direction > 0]
+                other = sum(_signed(o) for o in market if _signed(o) * direction <= 0)
+                total = sum(abs(_signed(o)) for o in same)
+                if not total:
+                    log["orders_not_cut"] += len(market)
+                    continue
+                ratio = min(1.0, max(0.0, (needed - other) * direction / total))
+                for order in same:
+                    size = float(order.size)
+                    new = size * ratio
+                    if float(size).is_integer():
+                        new = float(np.trunc(new))
+                    if abs(new) >= abs(size):
+                        continue
+                    if isinstance(order.size, (int, np.integer)):
+                        new = int(new)
+                    if _shrink_order(self.broker, order, new):
+                        log["orders_cancelled"] += 1
+                    else:
+                        log["orders_reduced"] += 1
 
         # -- ruin --------------------------------------------------------------------
         def _pwb_ruin_refuses(self) -> bool:
@@ -2372,6 +2584,9 @@ def _margin_account(margin, routes) -> str:
     """The account a run trades in: ``margin`` resolved ("auto" by the panel's datasets)."""
     if margin is None:
         margin = os.getenv("PWB_MARGIN", MARGIN) or MARGIN
+    if isinstance(margin, str):
+        key = margin.strip().lower().replace("-", "_").replace(" ", "_")
+        margin = "reg_t" if key == "regt" else (key if key in MARGIN_ACCOUNTS else margin)
     if margin not in MARGIN_ACCOUNTS:
         raise ValueError(f"margin must be one of {MARGIN_ACCOUNTS}, got {margin!r}")
     if bt.__name__ == "backtrader":
@@ -2384,6 +2599,88 @@ def _margin_account(margin, routes) -> str:
     if repos and all(("Stocks-" in repo or "ETFs-" in repo) for repo in repos):
         return "reg_t"
     return "cash"
+
+
+def _exposure_limits(rule, book, gross_exposure_cap, net_exposure_cap):
+    """``(rule, limits)``: the exposure rule in force and what the book may hold.
+
+    ``limits`` is ``None`` under "legacy", else ``{"book", "long", "short",
+    "gross", "net", "source"}``, each a share of the NAV or ``None`` for no
+    limit; ``source`` says where the gross came from ("declared" or "table").
+    """
+    if rule is None:
+        rule = os.getenv("PWB_EXPOSURE_RULE", EXPOSURE_RULE) or EXPOSURE_RULE
+    if rule not in EXPOSURE_RULES:
+        raise ValueError(f"exposure_rule={rule!r}: one of {EXPOSURE_RULES}")
+    if book is not None and book not in BOOKS:
+        raise ValueError(f"book={book!r}: one of {BOOKS} (or None, undeclared)")
+    for label, value in (("gross_exposure_cap", gross_exposure_cap),
+                         ("net_exposure_cap", net_exposure_cap)):
+        if value is None:
+            continue
+        floor_ok = label == "net_exposure_cap"  # 0 is a dollar-neutral paper's net
+        if isinstance(value, bool) or not np.isfinite(float(value)) or not (
+                float(value) >= 0 if floor_ok else float(value) > 0):
+            raise ValueError(
+                f"{label}={value!r}: a {'non-negative' if floor_ok else 'positive'} share of the NAV"
+            )
+    if rule == "legacy":
+        return rule, None
+    if book == "overlay" and gross_exposure_cap is None:
+        raise ValueError(
+            "book='overlay' has no default limit: declare the notional the paper "
+            "holds with gross_exposure_cap= (1.0 for futures at 100 % of the capital)"
+        )
+    long, short, gross = BOOK_LIMITS[book]
+    source = "table"
+    if gross_exposure_cap is not None:
+        gross = float(gross_exposure_cap)
+        source = "declared"
+        # the paper's figure replaces the table's: a leg may then hold all of it
+        long = None if long is None else gross
+        short = None if short is None else gross
+    return rule, {
+        "book": book, "long": long, "short": short, "gross": gross,
+        "net": None if net_exposure_cap is None else float(net_exposure_cap),
+        "source": source,
+    }
+
+
+def _exposure_journal(limits) -> dict:
+    return {
+        "rule": "paper", **{k: limits[k] for k in ("book", "long", "short", "gross", "net", "source")},
+        "bars_checked": 0, "bars_capped": 0, "orders_reduced": 0, "orders_cancelled": 0,
+        "orders_not_cut": 0, "min_factor": 1.0,
+        "max_requested": {"long": 0.0, "short": 0.0, "gross": 0.0, "net_abs": 0.0},
+        "max_sent": {"long": 0.0, "short": 0.0, "gross": 0.0},
+        "max_held_before": {"long": 0.0, "short": 0.0, "gross": 0.0},
+        "first_capped": None, "last_capped": None, "examples": [],
+    }
+
+
+def _shrink_order(broker, order, size) -> bool:
+    """Set a submitted, unfilled order to ``size`` (same sign, smaller); 0 cancels it.
+
+    The engines check a bar's orders at the next bar, from ``created.size`` and
+    ``executed.remsize`` (Tradewind rescales them the same way for a split), and
+    neither cancels an order that has not been accepted yet: an order cut to
+    nothing is taken out of the broker's queue and notified ``Canceled``.
+    Returns ``True`` when it was cancelled.
+    """
+    if size == 0:
+        for queue in ("submitted", "pending"):
+            q = getattr(broker, queue, None)
+            if q is not None and order in q:
+                q.remove(order)
+        order.cancel()
+        broker.notify(order)
+        return True
+    order.size = size
+    for part in (order.created, order.executed):
+        if hasattr(part, "remsize"):
+            part.remsize = size
+    order.created.size = size
+    return False
 
 
 def _with_dataset_pins(fn):
@@ -2449,8 +2746,44 @@ def run_strategy(
     cash_rate_short_rebate=None,
     cash_rate_debit_spread_bps=None,
     ruin_stop=None,
+    book=None,
+    gross_exposure_cap=None,
+    net_exposure_cap=None,
+    exposure_rule=None,
 ):
     """Run a tactical asset allocation strategy with Backtrader (or Tradewind).
+
+    **Exposure rule** (0.2.15; the convention of the catalogue decided on
+    13 Dec 2026). A run is held to the leverage of the paper it reproduces.
+    ``book`` declares the kind of book -- "long_only", "long_short" (dollar
+    neutral), "market_timing", "overlay" -- or ``None`` (undeclared), and
+    ``BOOK_LIMITS`` gives what each may hold when the paper gives no figure,
+    as a share of the NAV: long only 1.0 gross; long-short 1.0 a leg, 2.0
+    gross; market timing 1.0 gross; undeclared 1.0 a leg, 2.0 gross. An
+    overlay has no default: ``gross_exposure_cap`` (its notional) is required.
+    ``gross_exposure_cap`` replaces the table's gross with the paper's figure
+    (each leg may then hold all of it); ``net_exposure_cap`` bounds
+    |long - short| when the paper does. At the end of each bar the orders that
+    would take the book above a limit -- once filled, at the bar's close --
+    are cut pro rata to their increase; orders that reduce a position are
+    never touched, and the drift of the prices between two rebalancings is
+    not sold (see ``_with_exposure_cap``). The limit binds whatever the
+    strategy sized its orders on, the buying power of a Reg T account
+    included. ``run_report["exposure_rule"]`` is the journal (``rule``,
+    ``book``, the limits and their ``source``, ``bars_checked``,
+    ``bars_capped``, ``orders_reduced``, ``orders_cancelled``,
+    ``orders_not_cut`` (orders the rule could not resize), ``min_factor``,
+    ``max_requested``, ``max_sent``, ``max_held_before``,
+    ``first_capped``, ``last_capped``, ``examples``), printed on one
+    ``Exposure rule:`` line when a bar was capped. ``exposure_rule``
+    (default ``EXPOSURE_RULE``, "paper"; ``PWB_EXPOSURE_RULE`` in the
+    environment): "legacy" checks nothing -- the run of 0.2.14 bit for bit,
+    to replay an archived measure -- and the journal is ``{"rule":
+    "legacy"}``. A book that never goes above its limits is the same run
+    under both, bit for bit. ``run_report["exposure_cap"]`` is unchanged: the
+    smallest scale of the funding re-runs below, a number, as since 0.1.31.
+    Not applied on the futures path (``futures=``), whose contracts post their
+    own margins; there the journal says ``"not_applied": "futures"``.
 
     **Margin.** ``margin`` (default ``MARGIN``, "auto"; ``PWB_MARGIN`` in the
     environment) is the account: "reg_t" a Reg T margin account, "cash" a cash
@@ -2836,6 +3169,9 @@ def run_strategy(
     used (``unused``: a mistyped name) -- a warning is printed for them.
     """
     _check_engine(engine)
+    exposure_rule, exposure_limits = _exposure_limits(
+        exposure_rule, book, gross_exposure_cap, net_exposure_cap
+    )
     cash_rate_asked = cash_rate is not None
     cash_rate, cash_rate_short_rebate, cash_rate_debit_spread_bps = _cash_rate_setting(
         cash_rate, cash_rate_short_rebate, cash_rate_debit_spread_bps
@@ -2855,11 +3191,23 @@ def run_strategy(
                 raise ValueError("cash_rate is not applied on the futures path (futures=...)")
             print("Cash interest: PWB_CASH_RATE is not applied on the futures path")
 
-        return run_futures_strategy(
+        strategy = run_futures_strategy(
             indicator_cls, indicator_kwargs, strategy_cls, strategy_kwargs, symbols, start_date,
             cash, futures, futures_options=futures_options, cerebro_kwargs=cerebro_kwargs,
             enable_impact=enable_impact, **({} if extend else {"extend": False}),
         )
+        # the contracts post their own margins; the exposure rule is not applied here
+        journal = {"rule": exposure_rule}
+        if exposure_limits is not None:
+            journal.update(
+                {k: exposure_limits[k] for k in ("book", "long", "short", "gross", "net", "source")},
+                not_applied="futures",
+            )
+        strategy.exposure_rule = journal
+        report = getattr(strategy, "run_report", None)
+        if isinstance(report, dict):
+            report["exposure_rule"] = journal
+        return strategy
     if not 0 < max_leverage <= 1:
         raise ValueError(
             f"max_leverage={max_leverage}: it must be in (0, 1]. backtrader refuses "
@@ -3130,6 +3478,7 @@ def run_strategy(
     def attempt(cap, schedule, stop=False):
         # Engine configuration
         cerebro = bt.Cerebro(**cerebro_kwargs)
+        exposure_log = _exposure_journal(exposure_limits) if exposure_limits else None
         # Keyed by feed name, because that is what ``addcommissioninfo(name=...)``
         # matches on, and what the scheme reads the bar date from.
         feeds = {}
@@ -3152,7 +3501,7 @@ def run_strategy(
                 pit_exit=pit_exit, real_prices=real_prices,
                 short_borrow_bps=short_borrow_bps,
                 first_bar=first_bar, unlisted=listing_audit, cash_interest=cash_interest,
-                ruin_stop=stop,
+                ruin_stop=stop, limits=exposure_limits, exposure_log=exposure_log,
             ),
             total_days=len(trading_days),
             indicator_cls=indicator_cls,
@@ -3264,6 +3613,7 @@ def run_strategy(
                 strategy.order_journal = None
                 strategy.order_journal_error = f"{type(exc).__name__}: {exc}"
         strategy.listing_audit = listing_audit
+        strategy.exposure_rule = exposure_log if exposure_log is not None else {"rule": exposure_rule}
         strategy.sells_first_audit = sells_first
         if listing_audit:
             worst = max(listing_audit.items(), key=lambda kv: kv[1]["orders"])
@@ -3417,6 +3767,7 @@ def run_strategy(
         report["extend"] = bool(extend)
         report["same_bar_orders"] = _same_bar_report(strategy._pwb_same_bar_rec)
         report["ruin_stop"] = ruin_stop
+        report["exposure_rule"] = strategy.exposure_rule
         report["ruin"] = dict(strategy._pwb_ruin) if strategy._pwb_ruin is not None else None
         strategy.ruin = report["ruin"]
         report["decision_time"] = None if decision_info is None else dict(
@@ -3474,6 +3825,18 @@ def run_strategy(
                 " -- account closed at that bar, NAV held there" if ruin["stopped"]
                 else " -- ruin_stop=False: the run kept trading the account"
             ))
+        rule_log = report["exposure_rule"]
+        if rule_log.get("bars_capped"):
+            print("Exposure rule: " + json.dumps({
+                "book": rule_log["book"], "long": rule_log["long"], "short": rule_log["short"],
+                "gross": rule_log["gross"], "net": rule_log["net"], "source": rule_log["source"],
+                "bars_capped": rule_log["bars_capped"], "bars_checked": rule_log["bars_checked"],
+                "orders_reduced": rule_log["orders_reduced"],
+                "orders_cancelled": rule_log["orders_cancelled"],
+                "min_factor": round(rule_log["min_factor"], 6),
+                "max_requested_gross": round(rule_log["max_requested"]["gross"], 6),
+                "first_capped": rule_log["first_capped"],
+            }))
         stacked = report["same_bar_orders"]
         if stacked["orders"]:
             example = stacked["examples"][0] if stacked["examples"] else {}
