@@ -316,7 +316,7 @@ MARGIN = "auto"
 # the leverage of the paper it reproduces. "paper" (default): the orders of a bar
 # that would take a leg, the gross or the net of the book above its limit are cut
 # pro rata (``_with_exposure_cap``, ``run_report["exposure_rule"]``). "legacy":
-# no limit, the run of 0.2.13 bit for bit (to replay an archived measure).
+# no limit, the run of 0.2.14 bit for bit (to replay an archived measure).
 # ``PWB_EXPOSURE_RULE`` in the environment overrides the default for a campaign.
 EXPOSURE_RULES = ("paper", "legacy")
 EXPOSURE_RULE = "paper"
@@ -1454,7 +1454,7 @@ def _with_exposure_cap(
     (``stopped: False``) and the run goes on as before 0.2.13.
 
     **Exposure limits** (0.2.15). ``limits`` -- ``None`` (nothing is checked,
-    the run of 0.2.13 bit for bit), or ``{"long", "short", "gross", "net"}``,
+    the run of 0.2.14 bit for bit), or ``{"long", "short", "gross", "net"}``,
     each a share of the NAV or ``None`` (see ``_exposure_limits``). At the end
     of each bar on which the strategy sent an order, after the harness's own
     closes, every name is projected once its open orders fill, at the bar's
@@ -2777,7 +2777,7 @@ def run_strategy(
     ``first_capped``, ``last_capped``, ``examples``), printed on one
     ``Exposure rule:`` line when a bar was capped. ``exposure_rule``
     (default ``EXPOSURE_RULE``, "paper"; ``PWB_EXPOSURE_RULE`` in the
-    environment): "legacy" checks nothing -- the run of 0.2.13 bit for bit,
+    environment): "legacy" checks nothing -- the run of 0.2.14 bit for bit,
     to replay an archived measure -- and the journal is ``{"rule":
     "legacy"}``. A book that never goes above its limits is the same run
     under both, bit for bit. ``run_report["exposure_cap"]`` is unchanged: the

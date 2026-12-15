@@ -25,7 +25,7 @@ margin calls on a 200 % book; the account now finances what the paper holds, no 
   `Exposure rule:` line; `strategy.exposure_series`. `run_report["exposure_cap"]` (the
   funding re-runs' scale, a number) is unchanged.
 - `exposure_rule="legacy"` (`PWB_EXPOSURE_RULE=legacy`): nothing is checked, the run of
-  0.2.13 bit for bit, to replay an archive. A book within its limits is the same run under
+  0.2.14 bit for bit, to replay an archive. A book within its limits is the same run under
   both rules. The tests of the funding re-runs of books above the NAV run under "legacy".
 - Tolerance: one whole share per name, at most 1 % of the NAV, is accepted over a limit (the
   rounding of a rebalancing). A stop or limit order is not counted as filled. Known limits:

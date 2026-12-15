@@ -422,7 +422,7 @@ Exposure rule: {"book": null, "long": 1.0, "short": 1.0, "gross": 2.0, "net": nu
 ```
 
 `exposure_rule="legacy"` (`PWB_EXPOSURE_RULE=legacy` for a campaign) checks nothing: the run
-of 0.2.13 bit for bit, to replay an archived measure. A book that never goes above its
+of 0.2.14 bit for bit, to replay an archived measure. A book that never goes above its
 limits is the same run under both. `run_report["exposure_cap"]` keeps its meaning (the
 smallest scale of the funding re-runs, a number). The futures path (`futures=`) is not
 capped: its contracts post their own margins (`"not_applied": "futures"` in the journal).
