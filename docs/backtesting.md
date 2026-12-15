@@ -437,7 +437,7 @@ Exposure rule: {"book": null, "long": 1.0, "short": 1.0, "gross": 2.0, "net": nu
 ```
 
 `exposure_rule="legacy"` (`PWB_EXPOSURE_RULE=legacy` for a campaign) checks nothing: the run
-of 0.2.13 bit for bit, to replay an archived measure. A book that never goes above its
+of 0.2.14 bit for bit, to replay an archived measure. A book that never goes above its
 limits is the same run under both. `run_report["exposure_cap"]` keeps its meaning (the
 smallest scale of the funding re-runs, a number). The futures path (`futures=`) is not
 capped: its contracts post their own margins (`"not_applied": "futures"` in the journal).
@@ -562,8 +562,19 @@ units of the daily `volume` (shares adjusted for every later split).
   the Hub cache), sorted by day: each month's shard is fetched once, then read one
   regular session (09:30-15:59) at a time, only that day's row groups, and reduced to one
   row per day and name (in whole minutes, without a string per bar) before the next day.
-  A 15:50 run on the S&P 500 point-in-time universe 2010-2026 peaks at 3.5 GB (7.6 GB,
-  then a crash, in 0.2.9).
+  Since 0.2.14 the read runs in child processes, three months each, which write each
+  month's rows to a temporary folder and exit: the pages the reads freed die with them
+  instead of staying in the run's resident memory (`PWB_DECISION_TIME_CHILD=0` reads in
+  the run's process; a failed child falls back to it). A 15:50 run of a strategy on the
+  S&P 500 point-in-time universe 2010-2026 peaks at 2.1 GB, 17 % above the same run
+  without `decision_time` (1.8 GB; 3.5 GB in 0.2.13; 7.6 GB, then a crash, in 0.2.9).
+  Same snapshots and NAV, bit for bit. **Known limit:** the strategy's own loading is on
+  top, and `get_pricing` builds the `sp500` panel at ~4.2 GB when the prepared cache is
+  cold, without `decision_time` as well. On 30 strategies (pilot 3, 14 Dec. 2026), 1 of
+  the 50 `decision_time` arms that ran was stopped by the pilot's 4 096 MB limit (4 237 MB
+  at the stop, 15:50): a strategy that loads its own `sp500` panel and peaks near 4 GB
+  without `decision_time` (3 672 MB in its graded run, 4 258 MB in a warm-up run of the
+  same code; its 16:00 arm peaked at 3 432 MB).
 
 ### Long-short by quantiles
 
