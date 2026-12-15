@@ -156,6 +156,12 @@ class TheWayBack(unittest.TestCase):
         np.testing.assert_allclose(nav[1:] / nav[:-1] - 1, 0.03 / 252, rtol=1e-9, atol=0)
         self.assertEqual(strategy.run_report["cash_rate"]["source"], "environment")
 
+    def test_an_explicit_none_ignores_the_environment(self):
+        with _no_env(), mock.patch.dict(os.environ, {"PWB_CASH_RATE": "0.03"}):
+            strategy = _run(Idle, cash_rate=None)
+        self.assertTrue(np.all(_nav(strategy) == 100_000.0))
+        self.assertIsNone(strategy.run_report["cash_interest"])
+
     def test_an_explicit_value_beats_the_environment(self):
         with _no_env(), mock.patch.dict(os.environ, {"PWB_CASH_RATE": "none"}):
             strategy = _run(Idle, cash_rate="tbill")

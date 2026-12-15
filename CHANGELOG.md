@@ -56,6 +56,9 @@ the catalogue is re-measured once. Decided on 14 Dec 2026 (the sample measure is
   strategy's classes and does not pay the rate. The test is static, so a strategy that
   calls `add_cash` for a deposit is left without the rate too; `cash_rate="tbill"` pays it
   anyway (and counts it twice for a card that credits the bill itself).
+- An explicit `cash_rate=None` ignores `PWB_CASH_RATE` (until 0.2.14 `None` read it): it is the
+  way back, whatever the environment says. The genetic search of `optimization_engine` passes
+  `cash_rate=None` (no bill series loaded per evaluation, no reward for idle cash in the Calmar).
 - The futures path: off by default (the journal says so); an explicit `cash_rate` is still
   refused there.
 - Journal: `run_report["cash_rate"]` always, with `given` (`default` or `explicit`), `source`
