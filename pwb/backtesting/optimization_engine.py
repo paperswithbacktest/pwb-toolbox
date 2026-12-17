@@ -44,6 +44,9 @@ def _evaluate(
         cash=cash,
         cerebro_kwargs=cerebro_kwargs,
         broker_kwargs=broker_kwargs,
+        # The search ranks parameter sets by Calmar thousands of times: no bill series to load
+        # per evaluation, and no reward for idle cash (0.2.14 and earlier behaviour).
+        cash_rate=None,
     )
 
     # Get strategy NAV

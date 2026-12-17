@@ -29,6 +29,10 @@ _os.environ["PWB_CACHE"] = "0"
 # The margin account's reference rate (``All-Daily-Rates``) is a Hub dataset: a constant
 # here, so a test whose panel reports stock routes runs offline under margin="auto".
 _os.environ.setdefault("PWB_MARGIN_BENCHMARK", "0.04")
+# The harness pays the 3-month bill on the cash by default (0.2.15), a Hub series. Off for the
+# suite, whose books assert exact cash; ``tests/test_cash_rate_default.py`` and the tests of
+# ``test_cash_rate.py`` that read the default remove it and patch the series.
+_os.environ["PWB_CASH_RATE"] = "none"
 
 
 def pytest_configure(config):

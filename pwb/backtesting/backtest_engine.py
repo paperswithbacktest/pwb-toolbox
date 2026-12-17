@@ -359,11 +359,15 @@ SHORT_BORROW_BPS = 0.0
 # rate per year.
 SHORT_BORROW_DAYS_PER_YEAR = 365.0
 
-# Interest on the cash; see ``run_strategy``. None (default): the cash earns
-# nothing, as in every release up to 0.2.12. "tbill": the 3-month Treasury bill
-# of ``sharpe_excess`` (``pwb.performance.load_short_rate``). ``PWB_CASH_RATE``
-# in the environment overrides the default for a whole campaign.
-CASH_RATE = None
+# Interest on the cash; see ``run_strategy``. "tbill" (the default since 0.2.15): the
+# 3-month Treasury bill of ``sharpe_excess`` (``pwb.performance.load_short_rate``) is
+# paid on the cash. ``None``: the cash earns nothing, as in every release up to 0.2.14
+# (the way back, to replay an archive). ``PWB_CASH_RATE`` in the environment overrides
+# the default for a whole campaign (``PWB_CASH_RATE=none`` is the way back).
+CASH_RATE = "tbill"
+# What ``run_strategy(cash_rate=...)`` holds when nothing is passed: read the default
+# above (or the environment), and step aside for a strategy that credits the rate itself.
+CASH_RATE_DEFAULT = "default"
 # Share of the bill rate the proceeds of a short sale earn (the rebate): 1.0,
 # the bill rate, the convention of a long-short return in the papers (long
 # minus short, each leg above the bill); 0.0 for a retail account that pays
@@ -2466,9 +2470,45 @@ def _interest_book(ledger, day, rf, credit_cash, credit_short, debit) -> None:
     year["debit"] += debit
 
 
+def _credits_cash_itself(strategy_cls):
+    """True when the strategy's own code calls ``add_cash``.
+
+    A strategy that credits the bill with ``add_cash`` (a published card does it with
+    ``broker.add_cash(interest)``) already carries the rate in its NAV: the harness must not
+    pay it a second time. The test reads the names the code of the strategy's classes and
+    functions refers to (the bytecode, not the text: a comment or a string does not count),
+    leaving the classes of the engines and of this package aside. It is a static test: a
+    strategy that uses ``add_cash`` for something else (a monthly deposit) is also left
+    without the default rate; pass ``cash_rate="tbill"`` to pay it anyway.
+    """
+    import types
+
+    def names(code):
+        found = set(code.co_names)
+        for const in code.co_consts:
+            if isinstance(const, types.CodeType):
+                found |= names(const)
+        return found
+
+    seen = set()
+    for cls in getattr(strategy_cls, "__mro__", ()):
+        module = getattr(cls, "__module__", "") or ""
+        if module.split(".")[0] in ("backtrader", "tradewind", "pwb", "builtins"):
+            continue
+        for value in vars(cls).values():
+            func = getattr(value, "__func__", value)
+            code = getattr(func, "__code__", None)
+            if code is None or id(code) in seen:
+                continue
+            seen.add(id(code))
+            if "add_cash" in names(code):
+                return True
+    return False
+
+
 def _cash_rate_setting(cash_rate, short_rebate, debit_spread_bps):
     """The three settings, read from the environment when not given, and checked."""
-    if cash_rate is None:
+    if isinstance(cash_rate, str) and cash_rate.strip().lower() == CASH_RATE_DEFAULT:
         cash_rate = os.getenv("PWB_CASH_RATE", "") or CASH_RATE
     if isinstance(cash_rate, pd.Series):
         pass
@@ -2742,7 +2782,7 @@ def run_strategy(
     margin_benchmark=None,
     dataset_revisions=None,
     extend=True,
-    cash_rate=None,
+    cash_rate=CASH_RATE_DEFAULT,
     cash_rate_short_rebate=None,
     cash_rate_debit_spread_bps=None,
     ruin_stop=None,
@@ -3083,12 +3123,17 @@ def run_strategy(
     ``pwb.datasets.lagged_daily_data()``). ``None`` (default): the daily bar
     and the next open, as before.
 
-    **Interest on the cash** (0.2.13). ``cash_rate`` (``None``, the default:
-    ``PWB_CASH_RATE`` in the environment, else off) -- off (``0``, ``"none"``,
-    ``False``, or ``None`` with nothing in the environment): the cash earns
-    nothing and pays nothing, the run of 0.2.12 bit for bit. A strategy that
-    credits interest itself with ``add_cash`` (59 published ones do) must not
-    also run with it: the cash would be paid twice. ``"tbill"``: the
+    **Interest on the cash** (0.2.13; on by default since 0.2.15). ``cash_rate`` (``"default"``,
+    the default: ``PWB_CASH_RATE`` in the environment, else ``"tbill"``) -- off (``None``,
+    ``0``, ``"none"``, ``False``, or ``PWB_CASH_RATE=none`` with the default): the cash earns
+    nothing and pays nothing, the run of 0.2.14 bit for bit, to replay an archive. At the
+    default only, a strategy that credits interest itself with ``add_cash`` (about 67 published
+    ones do) is left without the harness's rate (detected in the bytecode of its classes;
+    ``run_report["cash_rate"]`` says so), so the rate is not counted twice; passing
+    ``cash_rate="tbill"`` pays it anyway, which counts it twice. On the futures path the
+    default is off (the journal says so); an explicit value is refused there.
+    ``run_report["cash_rate"]`` journals what was asked (``given``, ``source``), what ran
+    (``resolved``) and why not (``reason_off``). ``"tbill"``: the
     3-month Treasury bill of ``sharpe_excess`` (``load_short_rate``: the
     3-month constant-maturity yield from 1981-09, the FRED-MD bill rate before),
     a constant annual rate in decimal (``0.04``), or a dated series in decimal.
@@ -3172,10 +3217,40 @@ def run_strategy(
     exposure_rule, exposure_limits = _exposure_limits(
         exposure_rule, book, gross_exposure_cap, net_exposure_cap
     )
-    cash_rate_asked = cash_rate is not None
+    # ``cash_rate`` left at its default: the rate of the environment or of ``CASH_RATE``, and
+    # the harness steps aside where it would be wrong (a strategy that credits the rate
+    # itself, the futures path). Passed explicitly, the value is obeyed.
+    cash_rate_defaulted = isinstance(cash_rate, str) and cash_rate.strip().lower() == CASH_RATE_DEFAULT
+    cash_rate_asked = not cash_rate_defaulted
     cash_rate, cash_rate_short_rebate, cash_rate_debit_spread_bps = _cash_rate_setting(
         cash_rate, cash_rate_short_rebate, cash_rate_debit_spread_bps
     )
+    cash_rate_setting = {
+        "given": "default" if cash_rate_defaulted else "explicit",
+        "source": (
+            "environment" if cash_rate_defaulted and os.getenv("PWB_CASH_RATE", "")
+            else "default" if cash_rate_defaulted else "argument"
+        ),
+        "resolved": (
+            None if cash_rate is None
+            else "series" if isinstance(cash_rate, pd.Series)
+            else cash_rate
+        ),
+        "reason_off": (
+            None if cash_rate is not None
+            else "cash_rate passed as off" if cash_rate_asked
+            else "PWB_CASH_RATE says off" if os.getenv("PWB_CASH_RATE", "")
+            else "the default is off"
+        ),
+    }
+    if cash_rate is not None and cash_rate_defaulted and _credits_cash_itself(strategy_cls):
+        cash_rate = None
+        cash_rate_setting["resolved"] = None
+        cash_rate_setting["reason_off"] = "the strategy credits cash itself with add_cash"
+        print(
+            "Cash rate: not paid by the harness, the strategy credits cash itself "
+            "with add_cash (pass cash_rate=\"tbill\" to pay it anyway)"
+        )
     if decision_time is not None:
         decision_time = _decision_time.parse_decision_time(decision_time)
         decision_max_staleness = _decision_time.parse_max_staleness(
@@ -3189,7 +3264,11 @@ def run_strategy(
         if cash_rate is not None:
             if cash_rate_asked:
                 raise ValueError("cash_rate is not applied on the futures path (futures=...)")
-            print("Cash interest: PWB_CASH_RATE is not applied on the futures path")
+            # the default (or PWB_CASH_RATE): off here, said once in the journal
+            cash_rate_setting.update(resolved=None, reason_off="futures path")
+            if cash_rate_setting["source"] == "environment":
+                print("Cash interest: PWB_CASH_RATE is not applied on the futures path")
+            cash_rate = None
 
         strategy = run_futures_strategy(
             indicator_cls, indicator_kwargs, strategy_cls, strategy_kwargs, symbols, start_date,
@@ -3207,6 +3286,7 @@ def run_strategy(
         report = getattr(strategy, "run_report", None)
         if isinstance(report, dict):
             report["exposure_rule"] = journal
+            report["cash_rate"] = cash_rate_setting
         return strategy
     if not 0 < max_leverage <= 1:
         raise ValueError(
@@ -3720,6 +3800,7 @@ def run_strategy(
             "short_names": len(short_names),
             "day_count": "ACT/365",
         }
+        report["cash_rate"] = cash_rate_setting
         if cash_interest is None:
             report["cash_interest"] = None
         else:
@@ -3730,6 +3811,7 @@ def run_strategy(
                     else "tbill" if isinstance(cash_rate, str) else "constant"
                 ),
                 "constant_rate": cash_rate if isinstance(cash_rate, float) else None,
+                "setting": cash_rate_setting,
                 "short_rebate": cash_rate_short_rebate,
                 "debit_spread_bps": cash_rate_debit_spread_bps,
                 "account": account,

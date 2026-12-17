@@ -252,13 +252,18 @@ per-symbol schemes replace a strategy's scheme), so this is the only borrow cost
 
 ### Interest on the cash: `cash_rate`
 
-By default the cash earns nothing, so a book partly in cash, or long-short, returns less
-than it would at a broker, and its Sharpe ratio above the bill (`sharpe_excess`) is
-measured too harshly: the rate is subtracted from a return that never earned it.
-`run_strategy(..., cash_rate="tbill")` (0.2.13) pays it, at the 3-month Treasury bill of
-`sharpe_excess` (`pwb.performance.load_short_rate`), on the same accrual: the annual rate
-of the bar's date / 252 per weekday bar. A book wholly in cash then returns the bill on
-every bar and its `sharpe_excess` is exactly zero.
+Until 0.2.14 the harness paid nothing on the cash, so a book partly in cash, or long-short,
+returned less than it would at a broker, and its Sharpe ratio above the bill
+(`sharpe_excess`) was measured too harshly: the rate was subtracted from a return that
+never earned it. Since 0.2.15 `run_strategy(..., cash_rate="default")` pays it, at the
+3-month Treasury bill of `sharpe_excess` (`pwb.performance.load_short_rate`), on the same
+accrual: the annual rate of the bar's date / 252 per weekday bar. A book wholly in cash
+returns the bill on every bar and its `sharpe_excess` is exactly zero. `cash_rate="tbill"`
+asks for the same thing explicitly (0.2.13).
+
+The way back, to replay an archive of 0.2.14 or before: `run_strategy(..., cash_rate=None)`,
+or `PWB_CASH_RATE=none` in the environment for a whole campaign. The NAV is then the one of
+0.2.14 bit for bit.
 
 Each bar, before the strategy's `next`, the cash held at the previous close is paid,
 with `C` the broker's cash (short proceeds included) and `S` the value of the shorts:
@@ -278,19 +283,29 @@ proceeds funded is charged here. The interest lands in the NAV of the bar; it is
 neither a cost nor a flow of the strategy, so the same-book gross keeps it.
 
 `cash_rate` also takes a constant annual rate in decimal (`0.04`) or a dated series.
-Off (`0`, `"none"`, `False`, or the default `None` with no `PWB_CASH_RATE` in the
-environment) leaves the NAV of 0.2.12 bit for bit. `PWB_CASH_RATE`,
-`PWB_CASH_RATE_SHORT_REBATE` and `PWB_CASH_RATE_DEBIT_SPREAD_BPS` set the defaults
-for a whole campaign. Not on the futures path (refused there when passed, ignored with a
-notice when set in the environment). A strategy that already credits interest itself
-with `add_cash` must not also run with `cash_rate`: the cash would be paid twice. The
-accrual is per session bar (rate / 252), as `sharpe_excess` charges it: a calendar with
+Off (`None`, `0`, `"none"`, `False`) leaves the NAV of 0.2.14 bit for bit.
+`PWB_CASH_RATE`, `PWB_CASH_RATE_SHORT_REBATE` and `PWB_CASH_RATE_DEBIT_SPREAD_BPS` set the
+defaults for a whole campaign; the environment is read only when `cash_rate` is left at its
+default.
+
+Two cases where the default steps aside, and says so in `run_report["cash_rate"]`
+(`resolved: None`, `reason_off`):
+
+- **A strategy that credits the rate itself with `add_cash`** (about 67 published cards credit interest, about 290 call `add_cash` in all,
+  GUIDELINES 6 bis). The harness finds the call in the bytecode of the strategy's classes and
+  does not pay the rate a second time. The test is static: a strategy that calls `add_cash`
+  for something else (a deposit) is also left without the harness's rate, and
+  `cash_rate="tbill"` pays it anyway. Passing `"tbill"` on a strategy that credits the rate
+  itself counts it twice.
+- **The futures path** (`futures=`): off by default; an explicit `cash_rate` is refused.
+
+The accrual is per session bar (rate / 252), as `sharpe_excess` charges it: a calendar with
 more sessions than the US one earns a little more than the annual rate, a sparser one
 less; the excess return over the bill is zero either way. The journal:
 
 ```python
 strategy.run_report["cash_interest"]
-# {"rate": "tbill", "constant_rate": None, "short_rebate": 1.0, "debit_spread_bps": 0.0,
+# {"rate": "tbill", "constant_rate": None, "setting": {...}, "short_rebate": 1.0, "debit_spread_bps": 0.0,
 #  "account": "cash", "accrual": "...", "total": ..., "credit_cash": ..., "credit_short": ...,
 #  "debit": ..., "start_nav_share": ..., "bars": ..., "first": "YYYY-MM-DD", "last": "...",
 #  "mean_annual_rate": ..., "by_year": {"1990": {"credit_cash": ..., "credit_short": ...,
