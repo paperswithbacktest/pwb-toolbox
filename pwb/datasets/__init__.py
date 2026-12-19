@@ -11,7 +11,7 @@ import time
 from urllib.parse import parse_qsl, urlparse
 import warnings
 
-from huggingface_hub import HfApi, hf_hub_download
+from huggingface_hub import HfApi, get_token, hf_hub_download
 from huggingface_hub.constants import HF_HUB_CACHE
 import numpy as np
 import pandas as pd
@@ -1260,32 +1260,69 @@ def _load_rows_from_pwb(dataset_name: str, split: str, pwb_api_key: str, symbols
                                memo=_UNMEMOISED_DATASET.get() != dataset_name)
 
 
+def _hub_token():
+    """The token the Hub is read with when the API fails: ``HF_ACCESS_TOKEN``,
+    else ``HF_TOKEN`` or the cached login, as ``huggingface_hub`` finds them."""
+    return os.getenv("HF_ACCESS_TOKEN") or get_token()
+
+
+class _StaleSnapshotRefused(RuntimeError):
+    """The API failed and the Hub cannot name the current commit."""
+
+
+#: Set while the Hub stands in for the API: a local snapshot of unknown age
+#: must not replace an unpinned read.
+_CURRENT_HUB_ONLY: ContextVar = ContextVar("pwb_current_hub_only", default=False)
+
+
+def _read_from_hub(dataset_name: str, exc: Exception, via_hub):
+    """``via_hub()`` in place of the API read that raised ``exc``."""
+    mode = _CURRENT_HUB_ONLY.set(True)
+    try:
+        return via_hub()
+    except _StaleSnapshotRefused as refused:
+        raise _StaleSnapshotRefused(
+            f"{dataset_name}: the PWB API could not serve this read ({type(exc).__name__}: "
+            f"{_redact_key(exc)}), and {refused}"
+        ) from None
+    except Exception as hub_exc:  # noqa: BLE001 - the API's error says more
+        raise exc from hub_exc
+    finally:
+        _CURRENT_HUB_ONLY.reset(mode)
+
+
 def _hub_after_api(dataset_name: str, via_api, via_hub):
-    """``via_api()``; when it fails and ``HF_ACCESS_TOKEN`` is set, ``via_hub(token)``.
+    """``via_api()``; when it fails and there is a Hub token, ``via_hub(token)``.
 
     ``PWB_API_KEY`` is also the key of ``pwb.registry``: setting it must not
     break a read that works from the Hub. The API cannot serve every pinned
-    commit (its converted index is the latest one only), the Hub can. When the
-    Hub fails too, or there is no token, the API's error is raised.
+    commit (its converted index is the latest one only), the Hub can. Without a
+    token, or when the Hub fails too, the API's error is raised.
     """
     try:
         return via_api()
     except (ValueError, ShowcaseOnlyError, requests.exceptions.RequestException, _CorruptDownload) as exc:
-        hf_token = os.getenv("HF_ACCESS_TOKEN")
+        hf_token = _hub_token()
         if not hf_token:
             raise
-        try:
-            result = via_hub(hf_token)
-        except Exception as hub_exc:  # noqa: BLE001 - the API's error says more
-            raise exc from hub_exc
-        _warn_hub_after_api(dataset_name, exc)
+        result = _read_from_hub(dataset_name, exc, lambda: via_hub(hf_token))
+        _warn_hub_after_api(dataset_name, exc, hf_token)
         return result
 
 
-def _warn_hub_after_api(dataset_name: str, exc: Exception) -> None:
+def _hub_source(dataset_name: str, hf_token) -> str:
+    """Where the read that stood in for the API came from."""
+    repo_id = f"paperswithbacktest/{dataset_name}"
+    pin = _pinned_sha(repo_id, hf_token)  # memoised by the read itself
+    if pin is not None and (repo_id, "pin", pin) in _LOCAL_PINS:
+        return "the pinned commit in the local Hub cache"
+    return "the Hugging Face Hub"
+
+
+def _warn_hub_after_api(dataset_name: str, exc: Exception, hf_token) -> None:
     warnings.warn(
         f"{dataset_name}: the PWB API could not serve this read ({type(exc).__name__}: "
-        f"{_redact_key(exc)}); read from the Hugging Face Hub with HF_ACCESS_TOKEN instead.",
+        f"{_redact_key(exc)}); read from {_hub_source(dataset_name, hf_token)} instead.",
         stacklevel=3,
     )
 
@@ -1382,6 +1419,8 @@ _PIN_SHAS: dict = {}
 #: Repos whose revision came from a local snapshot (offline, or the Hub
 #: unreachable): the option byte cache stays off for them (option_cache).
 _HUB_LOCAL_FALLBACK: set = set()
+#: Keys of ``_HUB_SNAPSHOTS`` whose pinned files are the cached snapshot's.
+_LOCAL_PINS: set = set()
 
 
 def _local_snapshot(repo_id: str):
@@ -1512,6 +1551,7 @@ def _pinned_hub_snapshot(repo_id: str, hf_token, sha: str):
                 "was not consulted or did not answer"
             ) from failure
         _HUB_LOCAL_FALLBACK.add(repo_id)
+        _LOCAL_PINS.add(key)
         snapshot = (sha, files)
     if not snapshot[0].startswith(sha[:7]):
         raise DatasetRevisionError(f"{name}: asked for {sha[:12]}, the Hub answered {snapshot[0][:12]}")
@@ -1541,7 +1581,8 @@ def _hub_snapshot(repo_id: str, hf_token: str):
     pinned = _pinned_sha(repo_id, hf_token)
     if pinned is not None:
         return _pinned_hub_snapshot(repo_id, hf_token, pinned)
-    if repo_id in _HUB_SNAPSHOTS:
+    current_only = _CURRENT_HUB_ONLY.get()
+    if repo_id in _HUB_SNAPSHOTS and not (current_only and repo_id in _HUB_LOCAL_FALLBACK):
         snapshot = _HUB_SNAPSHOTS[repo_id]
         _prepared.note_revision("hub", repo_id, snapshot[0])
         return snapshot
@@ -1556,7 +1597,14 @@ def _hub_snapshot(repo_id: str, hf_token: str):
             return snapshot
         except Exception as exc:  # noqa: BLE001 - the local copy is the fallback
             failure = exc
-            print(f"[datasets] Hub unreachable for {repo_id} ({type(exc).__name__}); using the local snapshot")
+            if not current_only:
+                print(f"[datasets] Hub unreachable for {repo_id} ({type(exc).__name__}); using the local snapshot")
+    if current_only:
+        raise _StaleSnapshotRefused(
+            "the Hugging Face Hub did not give the current revision "
+            f"({type(failure).__name__ if failure else 'offline'}): the local snapshot may be out of "
+            "date and was not used"
+        ) from failure
     snapshot = _local_snapshot(repo_id)
     _HUB_LOCAL_FALLBACK.add(repo_id)
     if snapshot is None:

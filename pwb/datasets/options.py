@@ -502,7 +502,9 @@ def load_option_chain(underlyings, start, end, columns=None, use_hf: bool = Fals
     except (ValueError, RangeNotSupportedError, requests.exceptions.RequestException) as exc:
         if not from_api:
             raise
-        hf_token = os.getenv("HF_ACCESS_TOKEN")
+        from . import _hub_source, _hub_token, _read_from_hub, _warn_hub_after_api
+
+        hf_token = _hub_token()
         ranges = isinstance(exc, RangeNotSupportedError)
         if not hf_token:
             if not ranges:
@@ -510,25 +512,21 @@ def load_option_chain(underlyings, start, end, columns=None, use_hf: bool = Fals
             raise RangeNotSupportedError(
                 f"The PWB data API served a whole file to a byte-range request ({exc}). "
                 f"{OPTIONS_DAILY_DATASET} is read by range only, so nothing was loaded. Until the "
-                "API serves byte ranges, set HF_ACCESS_TOKEN (once your gated access to "
-                f"paperswithbacktest/{OPTIONS_DAILY_DATASET} is approved on the Hub) and the "
-                "loader will read from the Hub instead."
+                "API serves byte ranges, set HF_ACCESS_TOKEN or HF_TOKEN, or log in to the Hub "
+                f"(once your gated access to paperswithbacktest/{OPTIONS_DAILY_DATASET} is "
+                "approved), and the loader will read from the Hub instead."
             ) from None
-        try:
-            tables, shards, covered = _read_window(_hf_sources(hf_token), names, start_d, end_d,
-                                                   columns, verbose)
-        except Exception as hub_exc:  # noqa: BLE001 - the API's error says more
-            raise exc from hub_exc
+        tables, shards, covered = _read_from_hub(
+            OPTIONS_DAILY_DATASET, exc,
+            lambda: _read_window(_hf_sources(hf_token), names, start_d, end_d, columns, verbose))
         if ranges:
             warnings.warn(
-                f"The PWB data API does not serve byte ranges yet ({exc}); reading "
-                f"{OPTIONS_DAILY_DATASET} from the Hub with HF_ACCESS_TOKEN instead.",
+                f"The PWB data API does not serve byte ranges yet ({exc}); read "
+                f"{OPTIONS_DAILY_DATASET} from {_hub_source(OPTIONS_DAILY_DATASET, hf_token)} instead.",
                 stacklevel=2,
             )
         else:
-            from . import _warn_hub_after_api
-
-            _warn_hub_after_api(OPTIONS_DAILY_DATASET, exc)
+            _warn_hub_after_api(OPTIONS_DAILY_DATASET, exc, hf_token)
 
     if not tables:
         if not shards:

@@ -15,8 +15,8 @@ def _now() -> str:
 
 
 def _split(entries):
-    declarations = {e["run_id"]: e for e in entries if e["type"] == "declaration"}
-    results = {e["run_id"]: e for e in entries if e["type"] == "result"}
+    declarations = {e["run_id"]: e for e in entries if e.get("type") == "declaration"}
+    results = {e["run_id"]: e for e in entries if e.get("type") == "result"}
     return declarations, results
 
 
@@ -39,11 +39,11 @@ def _dispersion(entries):
     peaks = dict.fromkeys(points, 0.0)
 
     for e in entries:
-        if e["type"] == "declaration":
+        if e.get("type") == "declaration":
             declarations[e["run_id"]] = e
             order[e["run_id"]] = len(declarations)
             continue
-        if e["type"] != "result":
+        if e.get("type") != "result":  # a verdict, or a type of a later version
             continue
         trials = max(trials, order[e["run_id"]])
         if e["moments"]:
@@ -267,7 +267,7 @@ class Run:
             if self.id not in results:
                 raise RegistryError(f"run {self.id} has no results: give the verdict to log")
             entry = next((e for e in entries
-                          if e["type"] == "verdict" and e["run_id"] == self.id), None)
+                          if e.get("type") == "verdict" and e["run_id"] == self.id), None)
             declared_one = results[self.id].get("verdict") or (entry or {}).get("verdict")
             # The same value again only rewrites the outbox file (an interrupted call).
             if declared_one and (entry is None or declared_one != verdict):
@@ -307,7 +307,7 @@ def history(project=None) -> dict:
     declarations, results = _split(entries)
     trials = len(declarations)
     points, peaks = _dispersion(entries)
-    added = {e["run_id"]: e["verdict"] for e in entries if e["type"] == "verdict"}
+    added = {e["run_id"]: e["verdict"] for e in entries if e.get("type") == "verdict"}
     runs = []
     for run_id, d in declarations.items():
         if project is not None and d["project"] != project:

@@ -42,9 +42,18 @@ class Fallback(unittest.TestCase):
         self.assertEqual(hub.call_args[0][:3], (NAME, "train", "hf_x"))
         self.assertNotIn(KEY, str(caught.warning))
 
+    def test_the_cached_login_or_hf_token_stands_in_for_hf_access_token(self):
+        os.environ["HF_ACCESS_TOKEN"] = ""
+        with mock.patch.object(ds, "get_token", return_value="hf_cached"), \
+                mock.patch.object(ds, "_load_dataset_from_hf", return_value=FRAME) as hub, \
+                self.assertWarns(UserWarning):
+            self.load()
+        self.assertEqual(hub.call_args[0][2], "hf_cached")
+
     def test_without_a_token_the_api_error_stands(self):
         os.environ["HF_ACCESS_TOKEN"] = ""
-        with mock.patch.object(ds, "_load_dataset_from_hf") as hub, \
+        with mock.patch.object(ds, "get_token", return_value=None), \
+                mock.patch.object(ds, "_load_dataset_from_hf") as hub, \
                 self.assertRaises(ds.DatasetRevisionError) as raised:
             self.load()
         hub.assert_not_called()
@@ -54,6 +63,35 @@ class Fallback(unittest.TestCase):
         with mock.patch.object(ds, "_load_dataset_from_hf", side_effect=RuntimeError("no access")), \
                 self.assertRaises(ds.DatasetRevisionError):
             self.load()
+
+    def test_an_unpinned_read_never_gets_an_old_local_snapshot(self):
+        os.environ["PWB_DATASET_REVISIONS"] = ""
+        repo = f"paperswithbacktest/{NAME}"
+        down = mock.Mock(**{"return_value.dataset_info.side_effect": ConnectionError("down")})
+        refused = requests.exceptions.HTTPError("503")
+        old = ("b" * 40, ["data/train-00000-of-00001.parquet"])
+        with mock.patch.dict(ds._HUB_SNAPSHOTS, {repo: old}), \
+                mock.patch.object(ds, "_HUB_LOCAL_FALLBACK", {repo}), \
+                mock.patch.object(ds, "_local_snapshot", return_value=old), \
+                mock.patch.object(ds, "HfApi", down), \
+                mock.patch.object(ds, "hf_hub_download") as download, \
+                mock.patch.object(ds, "_load_from_api", side_effect=refused), \
+                warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with self.assertRaisesRegex(RuntimeError, "may be out of date and was not used"):
+                self.load()
+            # Without the API in play, the local snapshot serves as before.
+            self.assertEqual(ds._hub_snapshot(repo, "hf_x"), old)
+        download.assert_not_called()
+        self.assertEqual(caught, [])
+
+    def test_the_warning_says_when_the_pinned_commit_came_from_the_cache(self):
+        key = (f"paperswithbacktest/{NAME}", "pin", PIN)
+        with mock.patch.object(ds, "_LOCAL_PINS", {key}), \
+                mock.patch.object(ds, "_load_dataset_from_hf", return_value=FRAME), \
+                self.assertWarns(UserWarning) as caught:
+            self.load()
+        self.assertIn("local Hub cache", str(caught.warning))
 
     def test_shard_sources_and_a_refused_key_fall_back_too(self):
         refused = requests.exceptions.HTTPError("401 Client Error")

@@ -7,7 +7,10 @@ keeps that fallback offline; a test that needs one sets
 ``checks._INDEX_ROUTES`` itself.
 """
 
+import pytest
+
 import pwb.backtesting.checks as _checks
+import pwb.datasets as _datasets
 
 _checks._INDEX_ROUTES = {}
 
@@ -33,6 +36,12 @@ _os.environ.setdefault("PWB_MARGIN_BENCHMARK", "0.04")
 # suite, whose books assert exact cash; ``tests/test_cash_rate_default.py`` and the tests of
 # ``test_cash_rate.py`` that read the default remove it and patch the series.
 _os.environ["PWB_CASH_RATE"] = "none"
+
+
+@pytest.fixture(autouse=True)
+def _no_cached_hub_token(monkeypatch):
+    """The machine's Hub login never sends a test to the Hub."""
+    monkeypatch.setattr(_datasets, "get_token", lambda: None)
 
 
 def pytest_configure(config):

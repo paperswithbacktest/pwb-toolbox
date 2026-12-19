@@ -717,6 +717,18 @@ class Verdicts(Base):
         second.log(returns(1))
         self.assertEqual(registry.history()["logged"], 2)
 
+class UnknownEvents(Base):
+    def test_an_event_of_a_later_version_is_ignored(self):
+        first = self.declare()
+        first.log(returns())
+        with journal.lock():
+            journal.read()
+            journal.append({"type": "something-new", "run_id": first.id})
+        second = self.declare({"a": 1})
+        second.log(returns(1))
+        history = registry.history()
+        self.assertEqual((history["trials"], history["logged"]), (2, 2))
+
 
 if __name__ == "__main__":
     unittest.main()
