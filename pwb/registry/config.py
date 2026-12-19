@@ -49,7 +49,8 @@ def load(path) -> dict:
         raise ConfigError(f"invalid YAML in {path}: {error}") from None
     if not isinstance(raw, dict):
         raise ConfigError(f"{path} must be a mapping")
-    unknown = set(raw) - {"project", "send", "book", "on_duplicate", "selection", "fingerprint"}
+    unknown = set(raw) - {"project", "send", "book", "on_duplicate", "selection", "fingerprint",
+                      "sync"}
     if unknown:
         raise ConfigError(f"unknown keys in {path}: {sorted(map(str, unknown))}")
     send = raw.get("send") or {}
@@ -60,6 +61,9 @@ def load(path) -> dict:
     on_duplicate = raw.get("on_duplicate", "warn")
     if on_duplicate not in ("warn", "block"):
         raise ConfigError("on_duplicate must be warn or block")
+    sync = raw.get("sync", False)
+    if not isinstance(sync, bool):
+        raise ConfigError("sync must be yes or no")
     selection = raw.get("selection")
     if selection is not None:
         ok = (isinstance(selection, dict) and set(selection) == {"trials", "sharpe_std"}
@@ -79,6 +83,7 @@ def load(path) -> dict:
         "send": {key: send.get(key, default) for key, default in SEND.items()},
         "book": None if book is None else name(book, "book"),
         "on_duplicate": on_duplicate,
+        "sync": sync,
         "selection": selection,
         "fingerprint": {key: fingerprint.get(key, []) for key in ("include", "exclude")},
     }

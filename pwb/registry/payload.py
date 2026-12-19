@@ -1,4 +1,4 @@
-"""What would be sent to the site, written to ``outbox/``. Nothing is sent.
+"""What is sent to the site, written to ``outbox/`` (``sync`` does the sending).
 
 Payloads are built field by field from a whitelist: a journal entry is never copied, so local
 paths, settings and series cannot slip in. Free text (``why``, ``fails_if``, run names) is not

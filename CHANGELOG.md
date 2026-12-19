@@ -9,8 +9,12 @@ with 0.1.56.
   failure criterion, config, data revisions, commit) before computing it, then log its excess
   returns: duplicate detection, alpha and correlation against a local book and the nearest run,
   and deflated Sharpe ratios at the account's trial count. CLI: `python -m pwb.registry`.
-  Active only where a `.pwb/registry.yml` file exists; `run_strategy` records nothing. Nothing
-  is sent over the network. See `docs/registry.md`.
+  Active only where a `.pwb/registry.yml` file exists; `run_strategy` records nothing. See
+  `docs/registry.md`.
+- `pwb.registry`: send the outbox to "My experiments" on the site with
+  `python -m pwb.registry push`, or at each declaration and result with `sync: yes` in
+  `registry.yml` (off by default). The key is read in `PWB_API_KEY`; HTTPS only; the body is the
+  outbox file, unchanged; what could not be sent is kept and retried.
 - `PyYAML` is now a declared dependency.
 
 ## 0.2.15 (unreleased): a book is held to the leverage of its paper

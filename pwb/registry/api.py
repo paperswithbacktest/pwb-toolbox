@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import config as cfg
-from . import gitinfo, journal, payload, stats
+from . import gitinfo, journal, payload, stats, sync
 from .errors import ConfigError, DuplicateRun, DuplicateRunWarning, RegistryError
 
 
@@ -122,6 +122,8 @@ def init(config, why, fails_if, *, data=None, name=None, path=None) -> "Run":
         entry["declared_at"] = _now()
         journal.append(entry)
     payload.write(payload.declaration(entry))
+    if settings["sync"]:  # now, so that the site dates the declaration before any result
+        sync.auto(run_id, {**declarations, run_id: entry})
     return Run(entry)
 
 
@@ -244,6 +246,8 @@ class Run:
         named = bool(other and other["settings"]["send"].get("notes", False))
         payload.write(payload.result(declared, entry, named))
         self.result = entry
+        if declared["settings"].get("sync"):
+            sync.auto(self.id, declarations)
         return entry
 
     def _nearest(self, series, others, declarations) -> dict:
