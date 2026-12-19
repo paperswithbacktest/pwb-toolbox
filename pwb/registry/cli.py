@@ -1,0 +1,134 @@
+"""``python -m pwb.registry``: init, declare, log, history, book."""
+
+import argparse
+import json
+import sys
+import uuid
+import warnings
+from pathlib import Path
+
+import pandas as pd
+
+from . import api
+from . import config as cfg
+from .errors import RegistryError
+
+TEMPLATE = """project: {project}
+# What the payload may contain. Code, data, positions and return series are never included.
+# notes (why, fails_if, run names) are sent as written; config sends scalar parameters only.
+send: {{config: no, notes: no, metrics: yes, repo_name: yes, subfolder: yes}}
+# book: my-book           # a local series: python -m pwb.registry book my-book returns.csv
+on_duplicate: warn        # warn | block
+# selection: {{trials: 1000, sharpe_std: 0.5}}   # catalogue the strategy was picked from
+"""
+
+
+def read_csv(path) -> pd.Series:
+    """Two columns with a header: date, return."""
+    try:
+        frame = pd.read_csv(path)
+        if frame.shape[1] != 2:
+            raise ValueError("expected two columns: date, return")
+        return pd.Series(frame.iloc[:, 1].to_numpy(dtype=float),
+                         index=pd.to_datetime(frame.iloc[:, 0]))
+    except (OSError, ValueError) as error:
+        raise RegistryError(f"cannot read {path}: {error}") from None
+
+
+def pairs(values):
+    if values is None:
+        return None
+    if not all("=" in v for v in values):
+        raise RegistryError("--data takes name=revision")
+    return dict(v.split("=", 1) for v in values if v)
+
+
+def cell(block, key="value") -> str:
+    value = (block or {}).get(key)
+    return "-" if value is None else f"{value:.2f}"
+
+
+def show(history) -> None:
+    print(f"{history['trials']} trials on this account (all projects), {history['logged']} logged")
+    header = ("run", "project", "name", "declared (local)", "sharpe", "alpha_t", "corr_book",
+              "nearest", "dsr_account", "dsr_sel", "duplicate_of")
+    rows = [header]
+    for run in history["runs"]:
+        r = run["result"] or {}
+        rows.append((
+            run["run_id"], run["project"], run["name"], run["declared_at"],
+            cell(r.get("metrics"), "sharpe") if r else "no result",
+            cell(r.get("book"), "alpha_t"), cell(r.get("book"), "correlation"),
+            cell(r.get("nearest"), "correlation"), cell(run.get("dsr_account_now")),
+            cell(run.get("dsr_selection_now")), run["duplicate_of"] or "-",
+        ))
+    widths = [max(len(str(row[i])) for row in rows) for i in range(len(header))]
+    for row in rows:
+        print("  ".join(str(v).ljust(w) for v, w in zip(row, widths)).rstrip())
+
+
+def parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="python -m pwb.registry", description="Local registry of experiments.")
+    sub = ap.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("init", help="create .pwb/registry.yml in the current folder")
+    p.add_argument("--project", help="sent with every run; default: a neutral random name")
+    p = sub.add_parser("declare", help="declare a run before computing it; prints its id")
+    p.add_argument("--config", required=True, help="JSON object of the run parameters")
+    p.add_argument("--why", required=True)
+    p.add_argument("--fails-if", required=True)
+    p.add_argument("--name")
+    p.add_argument("--data", action="append", metavar="NAME=REVISION")
+    p = sub.add_parser("log", help="log the excess returns of a declared run")
+    p.add_argument("run_id")
+    p.add_argument("returns", help="CSV: date,return")
+    p.add_argument("--rf", help="CSV of cash returns, if returns are total returns")
+    p.add_argument("--data", action="append", metavar="NAME=REVISION")
+    p = sub.add_parser("history", help="list runs and trial counts")
+    p.add_argument("--project")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("book", help="register a local book series")
+    p.add_argument("name")
+    p.add_argument("returns", help="CSV: date,return (excess)")
+    return ap
+
+
+def main(argv=None) -> int:
+    args = parser().parse_args(argv)
+    with warnings.catch_warnings():  # restores showwarning for in-process callers
+        warnings.showwarning = lambda message, *a, **k: print(f"warning: {message}", file=sys.stderr)
+        return run(args)
+
+
+def run(args) -> int:
+    try:
+        if args.command == "init":
+            target = Path.cwd() / cfg.RELATIVE
+            # Not the folder name: the project is sent even when folders are masked.
+            project = cfg.name(args.project or f"project-{uuid.uuid4().hex[:6]}", "project")
+            if target.exists():
+                raise RegistryError(f"{cfg.RELATIVE} already exists")
+            target.parent.mkdir(exist_ok=True)
+            target.write_text(TEMPLATE.format(project=json.dumps(project)), encoding="utf-8")
+            print(f"created {cfg.RELATIVE}; commit it before declaring a run")
+        elif args.command == "declare":
+            try:
+                config = json.loads(args.config)
+            except ValueError:
+                raise RegistryError("--config must be a JSON object") from None
+            run = api.init(config, args.why, args.fails_if, name=args.name, data=pairs(args.data))
+            print(run.id)
+        elif args.command == "log":
+            rf = read_csv(args.rf) if args.rf else None
+            out = api.resume(args.run_id).log(read_csv(args.returns), rf=rf, data=pairs(args.data))
+            print(json.dumps({k: out[k] for k in ("metrics", "book", "nearest", "dsr", "trials",
+                                                  "duplicate_of")}, indent=2))
+        elif args.command == "history":
+            history = api.history(args.project)
+            print(json.dumps(history, indent=2)) if args.json else show(history)
+        else:
+            api.save_book(args.name, read_csv(args.returns))
+            print(f"book {args.name} saved")
+    except RegistryError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    return 0

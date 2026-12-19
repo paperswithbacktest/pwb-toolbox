@@ -12,6 +12,7 @@ numpy
 pandas>=2.2,<3
 pyarrow
 python-dateutil
+PyYAML
 requests
 scikit-learn
 scipy

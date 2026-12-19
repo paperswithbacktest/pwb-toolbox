@@ -191,6 +191,16 @@ To explore more, you can find over **140 strategy examples** at [https://papersw
 For more about backtesting, see [docs/backtesting.md](/docs/backtesting.md).
 
 
+### Experiment registry
+
+`pwb.registry` records each backtest before it is computed (question, failure criterion, config, commit), then compares
+its returns with what you already tried and deflates its Sharpe ratio by the number of trials. It runs locally, only
+where a `.pwb/registry.yml` file exists. See [docs/registry.md](docs/registry.md).
+
+```bash
+python -m pwb.registry init --project allocation
+```
+
 ### Execution
 
 The execution helpers in `pwb.execution` can connect to brokers to run

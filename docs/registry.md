@@ -1,0 +1,112 @@
+# Experiment registry
+
+`pwb.registry` keeps track of every backtest you try: declare first, compute, then log.
+Everything stays on your machine. This version sends nothing: what a future site would receive is
+written to `~/.pwb/outbox/`, so you can read it.
+
+Nothing happens without a `.pwb/registry.yml` file: importing the module has no effect, and
+`run_strategy` does not record anything by itself.
+
+## Set up
+
+In a git repository, in the folder of a project:
+
+```bash
+python -m pwb.registry init --project allocation
+git add .pwb/registry.yml && git commit -m "Add experiment registry"
+```
+
+The nearest `.pwb/registry.yml` above the current folder is used, so one repository can hold
+several projects in several sub-folders, and several repositories share one account journal.
+
+```yaml
+project: allocation
+send: {config: no, notes: no, metrics: yes, repo_name: yes, subfolder: yes}   # the defaults
+book: my-book             # optional, registered with `python -m pwb.registry book`
+on_duplicate: warn        # warn | block (block needs data= at init)
+selection: {trials: 1000, sharpe_std: 0.5}   # optional: annualised Sharpe dispersion
+fingerprint: {include: ["params.json"], exclude: ["results/*"]}   # optional
+```
+
+## Declare, then log
+
+```python
+from pwb import registry
+
+run = registry.init(config={"lookback": 252}, why="Does momentum survive after 2016?",
+                    fails_if="deflated Sharpe < 0.95", data={"ETFs-Daily-Price": "bd76588"})
+returns = backtest(lookback=252)   # your code: returns in excess of cash, indexed by date
+run.log(returns)                   # pass rf= instead if the returns are total returns
+```
+
+`registry.resume(run_id)` picks up a declared run, `registry.history()` lists runs and recomputes
+the deflated Sharpe ratios at today's trial count, and `registry.save_book(name, returns)`
+registers the series new runs are compared with.
+
+The same from the command line:
+
+```bash
+python -m pwb.registry declare --config '{"lookback": 252}' --why "..." --fails-if "..."
+python -m pwb.registry log RUN_ID returns.csv      # CSV columns: date, return
+python -m pwb.registry history
+python -m pwb.registry book my-book book.csv
+```
+
+## Rules
+
+- A modified or untracked file refuses the declaration. At `log` time, new files that are not
+  code or configuration (outputs) are accepted, but the committed code must be the declared one.
+- The code fingerprint covers, in the project's sub-folder (`.pwb/` excluded), committed files
+  ending in `.py .pyi .pyx .pxd .ipynb .r .jl .sql .sh .rs .c .cc .cpp .h .hpp .java .scala
+  .js .m .yml .yaml .toml .ini .cfg`, `Makefile`, `requirements*.txt` and submodules. For a notebook, only its code
+  cells. Anything else, JSON and CSV included, does not count: pass such parameters in `config=` or add the
+  file to `fingerprint.include`. A result committed as YAML would make a rerun look new: list it
+  in `fingerprint.exclude`. Patterns are relative to the project's sub-folder, `*` also matches
+  `/`, and `exclude` wins.
+- Config values are compared as numbers (`1` and `1.0` are the same config). Dataset names start
+  with a letter, revisions are identifiers without spaces, 20 datasets at most.
+- Same code, data revisions and config is a duplicate. With `block`, it is refused at `init` and
+  again at `log`, when the revisions given there make it one.
+- Returns are daily or monthly, with no month missing. Other frequencies are refused.
+- Every declared run counts as one trial, across all projects, with or without results.
+- Alpha, beta and t: OLS on monthly returns against the book, on the common window, 36 months at
+  least, else `not compared`. A missing series gives `not compared`, never a partial figure.
+- [Deflated Sharpe ratios](research-statistics.md) use monthly returns: `account` (every trial of
+  the account), `selection` (those trials plus the catalogue the strategy was picked from) and
+  `alpha` (returns hedged of the book). The bar is 0.95. `selection` and `alpha` are never above
+  `account`, and are not computed when it is not.
+- The dispersion across trials takes one point per distinct code and config (and per distinct
+  series): its first result. A rerun adds a trial, never a point.
+- Near-copies (a dummy parameter, a tiny change in the data) do add points and narrow the
+  dispersion. So the dispersion is never under the sampling error of a null Sharpe ratio of the
+  same length, `1/sqrt(T)` (months; also for `selection` and `alpha`), and the Sharpe ratio to
+  beat never goes down: the highest one held after any logged run stays. Logging more runs can
+  only lower a run's deflated ratios. An early pair of very different runs therefore weighs on
+  what follows, mostly while there are few trials.
+
+## What is in a payload
+
+Project, run id, dates, commit, code fingerprint, data revisions, duplicate flag and, unless
+masked, metrics (with alpha, correlation and deflated Sharpe ratios), repository and sub-folder.
+Never code, data, positions or return series.
+
+- `notes: yes` adds `why`, `fails_if` and run names, **exactly as written**: no cleaning is
+  attempted. The name of the nearest run is sent only if that run allowed notes too.
+- `config: yes` adds scalar parameters (numbers, booleans, one-line strings of 100 characters at
+  most), 32 keys at most; lists and dicts are masked. These strings are not cleaned either.
+- The project name is always sent. `init` picks a neutral one unless you pass `--project`.
+
+## Limits
+
+- Dates come from your local clock and results are declared by your machine: nothing here proves
+  them to a third party.
+- The journal is hash-chained and its head is kept in a second file, `journal.head`: edits and
+  truncations are detected. Someone who rewrites both files (or deletes both) is not.
+- An incomplete last line, left by an interrupted write, is moved to `journal.partial-*` with a
+  warning. If writing the head fails, it catches up later; until then, removing the entries it
+  does not yet cover goes unnoticed.
+- A commit that changes a code comment and the data at once makes a rerun look like a new point.
+- Git-ignored files are not fingerprinted.
+- Linux and macOS only.
+- The journal and series live in `~/.pwb` (or `$PWB_HOME`); they are not synchronised between
+  machines.
