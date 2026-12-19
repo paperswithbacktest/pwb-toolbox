@@ -3,6 +3,16 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
+## Unreleased
+
+- `pwb.registry` (new): a local registry of backtest experiments. Declare a run (question,
+  failure criterion, config, data revisions, commit) before computing it, then log its excess
+  returns: duplicate detection, alpha and correlation against a local book and the nearest run,
+  and deflated Sharpe ratios at the account's trial count. CLI: `python -m pwb.registry`.
+  Active only where a `.pwb/registry.yml` file exists; `run_strategy` records nothing. Nothing
+  is sent over the network. See `docs/registry.md`.
+- `PyYAML` is now a declared dependency.
+
 ## 0.2.15 (unreleased): a book is held to the leverage of its paper
 
 The catalogue's margin convention, decided on 13 Dec 2026: Reg T where it is defined (US

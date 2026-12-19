@@ -47,6 +47,7 @@ world_model
 world_model_shock
 backtesting
 execution
+registry
 ```
 
 ## Quantitative research
