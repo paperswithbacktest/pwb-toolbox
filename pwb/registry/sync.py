@@ -18,8 +18,10 @@ from .errors import RegistryError, SyncWarning
 
 DEFAULT_URL = "https://paperswithbacktest.com"
 ENDPOINT = "/api/v1/me/registry/runs"
-NAME = re.compile(r"([0-9a-f]{12})\.(declaration|result)\.json\Z")
+NAME = re.compile(r"([0-9a-f]{12})\.(declaration|result|verdict)\.json\Z")
 KEY = re.compile(r"[\x21-\x7e]{1,200}\Z")
+# The site accepts a result after its declaration, a verdict after its result.
+ORDER = ("declaration", "result", "verdict")
 # A refusal of this file alone: the others can still go. Any other failure stops the push.
 FILE_REFUSALS = (400, 409, 413, 422)
 TIMEOUT = 20
@@ -93,7 +95,7 @@ def _noted(name, kind, digest, url) -> bool:
 
 
 def _pending(url, run_ids):
-    """(name, run id, type, body) of the files not sent yet, declarations first."""
+    """(name, run id, type, body) of the files not sent yet: declarations, results, verdicts."""
     outbox = journal.location() / "outbox"
     found = []
     for path in outbox.glob("*.json") if outbox.is_dir() else ():
@@ -105,10 +107,11 @@ def _pending(url, run_ids):
             continue
         try:
             payload = json.loads(body)
-            date = str(payload.get("declared_at") or payload.get("logged_at"))
+            date = str(payload.get("declared_at") or payload.get("logged_at")
+                       or payload.get("recorded_at"))
         except (ValueError, AttributeError):
             date = ""
-        found.append((match[2] != "declaration", date, path.name, match[1], match[2], body))
+        found.append((ORDER.index(match[2]), date, path.name, match[1], match[2], body))
     return [item[2:] for item in sorted(found)]
 
 
@@ -123,11 +126,12 @@ def push(run_ids=None, *, timeout=TIMEOUT, limit=None, retry_refused=True) -> di
     files = _pending(url, None if run_ids is None else set(run_ids))
     if not retry_refused:
         refused = [f for f in files if _noted(f[0], "refused", journal.sha256(f[3]), url)]
-        blocked = {run_id for _, run_id, kind, _ in refused if kind == "declaration"}
+        # A refused file holds back the ones of its run that come after it.
+        blocked = {run_id for _, run_id, _, _ in refused}
         files = [f for f in files if f not in refused]
     attempts = 0
     for name, run_id, kind, body in files:
-        if run_id in blocked:  # a result is only accepted after its declaration
+        if run_id in blocked:
             continue
         if limit is not None and attempts >= limit:
             break

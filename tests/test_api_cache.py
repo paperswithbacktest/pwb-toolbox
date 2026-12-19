@@ -133,7 +133,8 @@ class ApiCacheTest(unittest.TestCase):
             ds._READ_MEMO.clear()
         self.api.downloads.clear()
         self.api.probes.clear()
-        environ = {"PWB_CACHE_DIR": self.cache, "PWB_API_HUB_INDEX": "1", **(env or {})}
+        environ = {"PWB_CACHE_DIR": self.cache, "PWB_API_HUB_INDEX": "1", "HF_ACCESS_TOKEN": "",
+                   **(env or {})}
         with mock.patch.dict(os.environ, environ), \
              mock.patch.object(ds, "_get_pwb_api_key", return_value=KEY), \
              mock.patch.object(ds, "_api_listing", side_effect=self.api.listing), \

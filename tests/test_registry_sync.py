@@ -29,7 +29,7 @@ from pwb.registry import cli, sync
 from test_registry import Base, returns
 
 FIXTURE = Path(__file__).parent / "fixtures" / "registry_payloads.json"
-FIXTURE_SHA256 = "c82fcad496b50aabb53815e616639e26ae649c5dbdc0aac66f34a97f8352eff5"
+FIXTURE_SHA256 = "841616a44c0c87dd79e70f9070746ecc302193eab92e552d0b9271bfb9ec22b1"
 KEY = "SENTINEL-key-0123456789"
 URL = "https://paperswithbacktest.com/api/v1/me/registry/runs"
 
@@ -54,7 +54,7 @@ class Scenarios(Base):
                            "selection: {trials: 1000, sharpe_std: 0.5}\n")
             for seed, config in ((0, {"lookback": 252, "weights": [1, 2]}), (1, {"lookback": 126})):
                 run = self.declare(config, name=f"full-{seed}")
-                run.log(returns(seed))
+                run.log(returns(seed), verdict="rejected" if seed else None)
                 runs.append(run)
             duplicate = self.declare({"lookback": 126}, name="again")
             duplicate.log(returns(1))
@@ -63,10 +63,14 @@ class Scenarios(Base):
             masked.log(returns(2, months=24))  # too short for a Deflated Sharpe ratio
             self.configure("send: {metrics: no}\n")
             hidden = self.declare({"b": 1})
-            hidden.log(returns(3))
+            hidden.log(returns(3), verdict="inconclusive")
+            late = self.declare({"d": 1})
+            late.log(returns(4))
+            late.set_verdict("passed")
             waiting = registry.init({"c": 1}, "why", "fails", path=self.project)
-        runs += [duplicate, masked, hidden]
+        runs += [duplicate, masked, hidden, late]
         found = [self.outbox(r.id, kind) for r in runs for kind in ("declaration", "result")]
+        found.append(self.outbox(late.id, "verdict"))
         return found + [self.outbox(waiting.id, "declaration")]
 
 
@@ -133,6 +137,12 @@ class Push(Base):
             self.assertEqual(request.get_header("X-api-key"), KEY)
         self.assertEqual(registry.push()["sent"], [])
         self.assertEqual(len(self.requests), 2)
+
+    def test_a_verdict_is_sent_after_its_result(self):
+        run = self.logged()
+        run.set_verdict("rejected")
+        registry.push()
+        self.assertEqual(self.sent_types(), ["declaration", "result", "verdict"])
 
     def test_only_outbox_payloads_are_sent(self):
         self.logged()

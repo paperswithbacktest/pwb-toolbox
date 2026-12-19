@@ -25,6 +25,16 @@ REVISION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:+-]{0,99}\Z")
 MAX_DATASETS = 20
 
 
+#: What a run's author may conclude: a closed list, never free text.
+VERDICTS = ("rejected", "passed", "inconclusive")
+
+
+def verdict(value) -> str:
+    if value not in VERDICTS:
+        raise ConfigError(f"verdict must be one of {', '.join(VERDICTS)}: {value!r}")
+    return value
+
+
 def find(start=None) -> Path:
     """Nearest ``.pwb/registry.yml`` from ``start`` upwards, never above the git repository."""
     here = Path(start or Path.cwd()).resolve()

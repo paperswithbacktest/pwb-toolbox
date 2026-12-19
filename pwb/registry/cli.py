@@ -1,4 +1,4 @@
-"""``python -m pwb.registry``: init, declare, log, history, book, push."""
+"""``python -m pwb.registry``: init, declare, log, verdict, history, book, push."""
 
 import argparse
 import json
@@ -51,13 +51,13 @@ def cell(block, key="value") -> str:
 
 def show(history) -> None:
     print(f"{history['trials']} trials on this account (all projects), {history['logged']} logged")
-    header = ("run", "project", "name", "declared (local)", "sharpe", "alpha_t", "corr_book",
+    header = ("run", "project", "name", "declared (local)", "verdict", "sharpe", "alpha_t", "corr_book",
               "nearest", "dsr_account", "dsr_sel", "duplicate_of")
     rows = [header]
     for run in history["runs"]:
         r = run["result"] or {}
         rows.append((
-            run["run_id"], run["project"], run["name"], run["declared_at"],
+            run["run_id"], run["project"], run["name"], run["declared_at"], run["verdict"] or "-",
             cell(r.get("metrics"), "sharpe") if r else "no result",
             cell(r.get("book"), "alpha_t"), cell(r.get("book"), "correlation"),
             cell(r.get("nearest"), "correlation"), cell(run.get("dsr_account_now")),
@@ -84,6 +84,10 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("returns", help="CSV: date,return")
     p.add_argument("--rf", help="CSV of cash returns, if returns are total returns")
     p.add_argument("--data", action="append", metavar="NAME=REVISION")
+    p.add_argument("--verdict", choices=cfg.VERDICTS, help="what you conclude against fails_if")
+    p = sub.add_parser("verdict", help="add the verdict of a logged run that has none, once")
+    p.add_argument("run_id")
+    p.add_argument("verdict", choices=cfg.VERDICTS)
     p = sub.add_parser("history", help="list runs and trial counts")
     p.add_argument("--project")
     p.add_argument("--json", action="store_true")
@@ -133,9 +137,14 @@ def run(args) -> int:
             print(run.id)
         elif args.command == "log":
             rf = read_csv(args.rf) if args.rf else None
-            out = api.resume(args.run_id).log(read_csv(args.returns), rf=rf, data=pairs(args.data))
+            out = api.resume(args.run_id).log(read_csv(args.returns), rf=rf, data=pairs(args.data),
+                                               verdict=args.verdict)
             print(json.dumps({k: out[k] for k in ("metrics", "book", "nearest", "dsr", "trials",
                                                   "duplicate_of")}, indent=2))
+        elif args.command == "verdict":
+            api.resume(args.run_id).set_verdict(args.verdict)
+            print(f"verdict {args.verdict} recorded for run {args.run_id}; "
+                  f"`python -m pwb.registry push` sends what was not sent")
         elif args.command == "history":
             history = api.history(args.project)
             print(json.dumps(history, indent=2)) if args.json else show(history)

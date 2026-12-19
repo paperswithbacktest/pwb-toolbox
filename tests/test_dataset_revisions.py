@@ -516,8 +516,15 @@ class ApiPathTest(_Case):
         self.assertEqual(rv.read_log(), {"Fund-Quarterly": OLD})
 
     def test_an_api_that_answers_another_commit_is_an_error(self):
-        with self.assertRaises(rv.DatasetRevisionError):
+        with mock.patch.dict(os.environ, {"HF_ACCESS_TOKEN": ""}), \
+                self.assertRaises(rv.DatasetRevisionError):
             self.read(NEW)
+
+    def test_with_a_hub_token_the_pinned_commit_is_then_read_from_the_hub(self):
+        with self.assertWarns(UserWarning):
+            frame, _ = self.read(NEW)
+        self.assertEqual(float(frame["value"].iloc[0]), 0.2)
+        self.assertEqual(rv.read_log(), {"Fund-Quarterly": OLD})
 
     def test_an_api_that_cannot_serve_the_commit_does_not_fall_back_to_the_latest(self):
         with self.assertRaises(RuntimeError):

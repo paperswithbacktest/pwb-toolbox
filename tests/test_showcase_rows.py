@@ -74,7 +74,7 @@ class ShowcaseRowsTest(unittest.TestCase):
         ds._API_INDEXES.pop("ETFs-Daily-Price", None)
         self.api = _FakeApi()
         self.patches = [
-            mock.patch.dict("os.environ", {"PWB_API_KEY": KEY}),
+            mock.patch.dict("os.environ", {"PWB_API_KEY": KEY, "HF_ACCESS_TOKEN": ""}),
             mock.patch.object(ds.requests, "get", side_effect=self.api.get),
             mock.patch.object(ds, "_api_file_index", return_value=None),
         ]

@@ -15,8 +15,8 @@ def _now() -> str:
 
 
 def _split(entries):
-    declarations = {e["run_id"]: e for e in entries if e["type"] == "declaration"}
-    results = {e["run_id"]: e for e in entries if e["type"] == "result"}
+    declarations = {e["run_id"]: e for e in entries if e.get("type") == "declaration"}
+    results = {e["run_id"]: e for e in entries if e.get("type") == "result"}
     return declarations, results
 
 
@@ -39,9 +39,11 @@ def _dispersion(entries):
     peaks = dict.fromkeys(points, 0.0)
 
     for e in entries:
-        if e["type"] == "declaration":
+        if e.get("type") == "declaration":
             declarations[e["run_id"]] = e
             order[e["run_id"]] = len(declarations)
+            continue
+        if e.get("type") != "result":  # a verdict, or a type of a later version
             continue
         trials = max(trials, order[e["run_id"]])
         if e["moments"]:
@@ -140,14 +142,18 @@ class Run:
         self.id = declaration["run_id"]
         self.result = None
 
-    def log(self, returns, *, rf=None, data=None) -> dict:
+    def log(self, returns, *, rf=None, data=None, verdict=None) -> dict:
         """Record the results of this run, once.
 
         ``returns``: simple returns in excess of cash, indexed by date. Pass ``rf`` (cash return
         of each period, same dates) if ``returns`` are total returns. ``data``: revisions
-        actually read, when unknown or different at ``init``.
+        actually read, when unknown or different at ``init``. ``verdict``: what you conclude
+        against ``fails_if`` ("rejected", "passed" or "inconclusive"); the site shows no
+        verdict you did not declare.
         """
         declared = self.declaration
+        if verdict is not None:
+            cfg.verdict(verdict)
         series = stats.clean(returns)
         if rf is not None:
             cash = rf.copy()
@@ -240,6 +246,8 @@ class Run:
                 "alpha_moments": alpha_moments, "book": book, "nearest": nearest,
                 "dsr": dsr, "trials": counts,
             }
+            if verdict is not None:
+                entry["verdict"] = verdict
             journal.write_atomic(_series_path(self.id), encoded)
             journal.append(entry)
         other = declarations.get(nearest.get("run_id"))
@@ -247,6 +255,30 @@ class Run:
         payload.write(payload.result(declared, entry, named))
         self.result = entry
         if declared["settings"].get("sync"):
+            sync.auto(self.id, declarations)
+        return entry
+
+    def set_verdict(self, verdict) -> dict:
+        """Add the verdict of a logged run that has none. Once: it cannot be changed."""
+        cfg.verdict(verdict)
+        with journal.lock():
+            entries = journal.read()
+            declarations, results = _split(entries)
+            if self.id not in results:
+                raise RegistryError(f"run {self.id} has no results: give the verdict to log")
+            entry = next((e for e in entries
+                          if e.get("type") == "verdict" and e["run_id"] == self.id), None)
+            declared_one = results[self.id].get("verdict") or (entry or {}).get("verdict")
+            # The same value again only rewrites the outbox file (an interrupted call).
+            if declared_one and (entry is None or declared_one != verdict):
+                raise RegistryError(f"run {self.id} already has the verdict {declared_one}: "
+                                    f"it cannot be changed")
+            if entry is None:
+                entry = {"type": "verdict", "run_id": self.id, "verdict": verdict,
+                         "recorded_at": _now(), "clock": "local"}
+                journal.append(entry)
+        payload.write(payload.verdict(entry))
+        if declarations[self.id]["settings"].get("sync"):
             sync.auto(self.id, declarations)
         return entry
 
@@ -275,6 +307,7 @@ def history(project=None) -> dict:
     declarations, results = _split(entries)
     trials = len(declarations)
     points, peaks = _dispersion(entries)
+    added = {e["run_id"]: e["verdict"] for e in entries if e.get("type") == "verdict"}
     runs = []
     for run_id, d in declarations.items():
         if project is not None and d["project"] != project:
@@ -282,7 +315,8 @@ def history(project=None) -> dict:
         r = results.get(run_id)
         row = {"run_id": run_id, "name": d["name"], "project": d["project"],
                "declared_at": d["declared_at"], "clock": d["clock"], "why": d["why"],
-               "fails_if": d["fails_if"], "duplicate_of": d["duplicate_of"], "result": r}
+               "fails_if": d["fails_if"], "duplicate_of": d["duplicate_of"], "result": r,
+               "verdict": (r or {}).get("verdict") or added.get(run_id)}
         if r:
             row["duplicate_of"] = r["duplicate_of"]
             selection = d["settings"]["selection"]

@@ -57,6 +57,8 @@ def result(declared: dict, entry: dict, nearest_notes=False) -> dict:
     send = declared["settings"]["send"]
     out = {"type": "result", "run_id": entry["run_id"], "logged_at": entry["logged_at"],
            "clock": entry["clock"], "data": entry["data"], "duplicate_of": entry["duplicate_of"]}
+    if entry.get("verdict"):  # a value of a closed list: sent whatever ``send`` says
+        out["verdict"] = entry["verdict"]
     if not send["metrics"]:
         return dict(out, metrics=MASKED)
     book = {k: entry["book"][k] for k in
@@ -70,6 +72,12 @@ def result(declared: dict, entry: dict, nearest_notes=False) -> dict:
         book["reason"] = book["reason"].split(":")[0]  # the book's name stays local
     return dict(out, metrics=entry["metrics"], book=book, nearest=nearest,
                 dsr=entry["dsr"], trials=entry["trials"])
+
+
+def verdict(entry: dict) -> dict:
+    """A verdict added after the results: it cannot carry anything else."""
+    return {"type": "verdict", "run_id": entry["run_id"], "verdict": entry["verdict"],
+            "recorded_at": entry["recorded_at"], "clock": entry["clock"]}
 
 
 def write(payload: dict) -> Path:

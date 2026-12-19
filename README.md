@@ -20,7 +20,8 @@ To use PWB datasets, you can supply a Papers With Backtest API key via the `PWB_
 `load_dataset` will download parquet shards directly from the PWB API, four at a time, into a local cache
 (`~/.cache/pwb_toolbox/api`, or `$PWB_CACHE_DIR/api`; capped at `PWB_API_CACHE_MAX_GB`, 10 GB by default, least recently
 used files evicted first; `PWB_API_CACHE=0` turns it off). A file is kept under its content hash, so a second call, or a
-new version of a dataset that leaves a month unchanged, downloads nothing for it. If no API key is available, you can
+new version of a dataset that leaves a month unchanged, downloads nothing for it. When the API cannot serve a read and
+there is a Hugging Face token (`HF_ACCESS_TOKEN`, `HF_TOKEN` or a login), it is read from the Hub, with a warning. If no API key is available, you can
 instead login to the Huggingface Hub (where public PWB datasets are hosted) with an access token:
 
 ```bash
