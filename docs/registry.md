@@ -1,8 +1,8 @@
 # Experiment registry
 
 `pwb.registry` keeps track of every backtest you try: declare first, compute, then log.
-Everything stays on your machine. This version sends nothing: what a future site would receive is
-written to `~/.pwb/outbox/`, so you can read it.
+Everything stays on your machine unless you send it: what the site receives is written to
+`~/.pwb/outbox/`, so you can read it first. See [Send to the site](#send-to-the-site).
 
 Nothing happens without a `.pwb/registry.yml` file: importing the module has no effect, and
 `run_strategy` does not record anything by itself.
@@ -24,6 +24,7 @@ project: allocation
 send: {config: no, notes: no, metrics: yes, repo_name: yes, subfolder: yes}   # the defaults
 book: my-book             # optional, registered with `python -m pwb.registry book`
 on_duplicate: warn        # warn | block (block needs data= at init)
+sync: no                  # yes: send at each declaration and result
 selection: {trials: 1000, sharpe_std: 0.5}   # optional: annualised Sharpe dispersion
 fingerprint: {include: ["params.json"], exclude: ["results/*"]}   # optional
 ```
@@ -51,6 +52,25 @@ python -m pwb.registry log RUN_ID returns.csv      # CSV columns: date, return
 python -m pwb.registry history
 python -m pwb.registry book my-book book.csv
 ```
+
+## Send to the site
+
+Your runs then appear in "My experiments" on paperswithbacktest.com, visible to you only.
+
+```bash
+export PWB_API_KEY=...             # your account's API key (never put it in registry.yml)
+python -m pwb.registry push        # everything not sent yet; --project NAME to restrict
+```
+
+With `sync: yes` in `registry.yml`, a run is also sent when it is declared and when its results
+are logged, so the site dates the declaration before the results exist. `push` sends the whole
+outbox, projects without `sync` included.
+
+- The request body is the outbox file, unchanged. HTTPS only, redirects are not followed.
+- Offline or refused: nothing is lost, the file is sent by a later `push` (or, with `sync: yes`,
+  at a later declaration). `log` and `init` never fail because of the network; they warn.
+- What the site received is not replaced or deleted by a later push.
+- `PWB_API_URL` changes the address (HTTPS).
 
 ## Rules
 

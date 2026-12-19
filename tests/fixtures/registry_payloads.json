@@ -1,0 +1,360 @@
+[
+ {
+  "clock": "local",
+  "code_fingerprint": "7936f064585cfaabfabdc885f0234ed0cdc67e2fe9c8fcc8151628161e788d08",
+  "commit": "1ba4ce84c37a0df4da6de3545012dc2db13d1ea1",
+  "config": {
+   "lookback": 252,
+   "weights": "masked"
+  },
+  "data": {
+   "ETF": "r1"
+  },
+  "declared_at": "2026-12-19T17:58:15Z",
+  "duplicate_of": null,
+  "fails_if": "fails",
+  "name": "full-0",
+  "project": "allocation",
+  "repo": "secretrepo",
+  "run_id": "4bdf9941dfe2",
+  "subfolder": "strategies/alloc",
+  "type": "declaration",
+  "why": "why"
+ },
+ {
+  "book": {
+   "alpha_annual": 0.12218477899422855,
+   "alpha_t": 2.8370425822802123,
+   "beta": 0.026185085938029894,
+   "correlation": 0.02864442096849134,
+   "months": 60,
+   "status": "compared"
+  },
+  "clock": "local",
+  "data": {
+   "ETF": "r1"
+  },
+  "dsr": {
+   "account": {
+    "passes": true,
+    "status": "computed",
+    "trials": 1,
+    "value": 0.9975485015334158
+   },
+   "alpha": {
+    "passes": true,
+    "status": "computed",
+    "trials": 1,
+    "value": 0.9972506064757953
+   },
+   "selection": {
+    "passes": false,
+    "status": "computed",
+    "trials": 1001,
+    "value": 0.25306156018951287
+   },
+   "threshold": 0.95
+  },
+  "duplicate_of": null,
+  "logged_at": "2026-12-19T17:58:15Z",
+  "metrics": {
+   "annual_return": 0.12628386154877091,
+   "annual_volatility": 0.0940533335413014,
+   "end": "2019-12-31",
+   "max_drawdown": 0.14889462051239755,
+   "months": 60,
+   "sharpe": 1.3165563722954188,
+   "start": "2015-01-31"
+  },
+  "nearest": {
+   "reason": "no other logged run",
+   "status": "not compared"
+  },
+  "run_id": "4bdf9941dfe2",
+  "trials": {
+   "account": 1,
+   "clusters": 1,
+   "project": 1
+  },
+  "type": "result"
+ },
+ {
+  "clock": "local",
+  "code_fingerprint": "7936f064585cfaabfabdc885f0234ed0cdc67e2fe9c8fcc8151628161e788d08",
+  "commit": "1ba4ce84c37a0df4da6de3545012dc2db13d1ea1",
+  "config": {
+   "lookback": 126
+  },
+  "data": {
+   "ETF": "r1"
+  },
+  "declared_at": "2026-12-19T17:58:15Z",
+  "duplicate_of": null,
+  "fails_if": "fails",
+  "name": "full-1",
+  "project": "allocation",
+  "repo": "secretrepo",
+  "run_id": "589b529fb4e7",
+  "subfolder": "strategies/alloc",
+  "type": "declaration",
+  "why": "why"
+ },
+ {
+  "book": {
+   "alpha_annual": 0.08056086836817075,
+   "alpha_t": 1.9452660907724253,
+   "beta": -0.034332177531398646,
+   "correlation": -0.03904275984807849,
+   "months": 60,
+   "status": "compared"
+  },
+  "clock": "local",
+  "data": {
+   "ETF": "r1"
+  },
+  "dsr": {
+   "account": {
+    "passes": false,
+    "status": "computed",
+    "trials": 2,
+    "value": 0.909007079094891
+   },
+   "alpha": {
+    "capped": "account",
+    "passes": false,
+    "status": "computed",
+    "trials": 2,
+    "value": 0.909007079094891
+   },
+   "selection": {
+    "passes": false,
+    "status": "computed",
+    "trials": 1002,
+    "value": 0.054585817947170996
+   },
+   "threshold": 0.95
+  },
+  "duplicate_of": null,
+  "logged_at": "2026-12-19T17:58:15Z",
+  "metrics": {
+   "annual_return": 0.07697696285419364,
+   "annual_volatility": 0.09047343451809091,
+   "end": "2019-12-31",
+   "max_drawdown": 0.12013016899493156,
+   "months": 60,
+   "sharpe": 0.8666447866144901,
+   "start": "2015-01-31"
+  },
+  "nearest": {
+   "compared_runs": 1,
+   "correlation": 0.0035825013349344015,
+   "months": 60,
+   "name": "full-0",
+   "other_runs": 1,
+   "status": "compared"
+  },
+  "run_id": "589b529fb4e7",
+  "trials": {
+   "account": 2,
+   "clusters": 2,
+   "project": 2
+  },
+  "type": "result"
+ },
+ {
+  "clock": "local",
+  "code_fingerprint": "7936f064585cfaabfabdc885f0234ed0cdc67e2fe9c8fcc8151628161e788d08",
+  "commit": "1ba4ce84c37a0df4da6de3545012dc2db13d1ea1",
+  "config": {
+   "lookback": 126
+  },
+  "data": {
+   "ETF": "r1"
+  },
+  "declared_at": "2026-12-19T17:58:15Z",
+  "duplicate_of": "589b529fb4e7",
+  "fails_if": "fails",
+  "name": "again",
+  "project": "allocation",
+  "repo": "secretrepo",
+  "run_id": "b2b06f7e8c0a",
+  "subfolder": "strategies/alloc",
+  "type": "declaration",
+  "why": "why"
+ },
+ {
+  "book": {
+   "alpha_annual": 0.08056086836817075,
+   "alpha_t": 1.9452660907724253,
+   "beta": -0.034332177531398646,
+   "correlation": -0.03904275984807849,
+   "months": 60,
+   "status": "compared"
+  },
+  "clock": "local",
+  "data": {
+   "ETF": "r1"
+  },
+  "dsr": {
+   "account": {
+    "passes": false,
+    "status": "computed",
+    "trials": 3,
+    "value": 0.8464239816616189
+   },
+   "alpha": {
+    "capped": "account",
+    "passes": false,
+    "status": "computed",
+    "trials": 3,
+    "value": 0.8464239816616189
+   },
+   "selection": {
+    "passes": false,
+    "status": "computed",
+    "trials": 1003,
+    "value": 0.05455282568866792
+   },
+   "threshold": 0.95
+  },
+  "duplicate_of": "589b529fb4e7",
+  "logged_at": "2026-12-19T17:58:15Z",
+  "metrics": {
+   "annual_return": 0.07697696285419364,
+   "annual_volatility": 0.09047343451809091,
+   "end": "2019-12-31",
+   "max_drawdown": 0.12013016899493156,
+   "months": 60,
+   "sharpe": 0.8666447866144901,
+   "start": "2015-01-31"
+  },
+  "nearest": {
+   "compared_runs": 2,
+   "correlation": 1.0,
+   "months": 60,
+   "name": "full-1",
+   "other_runs": 2,
+   "status": "compared"
+  },
+  "run_id": "b2b06f7e8c0a",
+  "trials": {
+   "account": 3,
+   "clusters": 2,
+   "project": 3
+  },
+  "type": "result"
+ },
+ {
+  "clock": "local",
+  "code_fingerprint": "7936f064585cfaabfabdc885f0234ed0cdc67e2fe9c8fcc8151628161e788d08",
+  "commit": "aa988f8b2fe89e5bd62606e3f33510d8861ce271",
+  "config": "masked",
+  "data": {
+   "ETF": "r1"
+  },
+  "declared_at": "2026-12-19T17:58:15Z",
+  "duplicate_of": null,
+  "fails_if": "masked",
+  "name": "masked",
+  "project": "allocation",
+  "repo": "secretrepo",
+  "run_id": "02181f48d810",
+  "subfolder": "strategies/alloc",
+  "type": "declaration",
+  "why": "masked"
+ },
+ {
+  "book": {
+   "reason": "no book configured",
+   "status": "not compared"
+  },
+  "clock": "local",
+  "data": {
+   "ETF": "r1"
+  },
+  "dsr": {
+   "account": {
+    "reason": "needs 36 months of non-constant returns",
+    "status": "not computed"
+   },
+   "alpha": {
+    "reason": "no alpha",
+    "status": "not computed"
+   },
+   "selection": {
+    "reason": "no selection declared in registry.yml",
+    "status": "not computed"
+   },
+   "threshold": 0.95
+  },
+  "duplicate_of": null,
+  "logged_at": "2026-12-19T17:58:16Z",
+  "metrics": {
+   "annual_return": 0.109007383837461,
+   "annual_volatility": 0.08817578823587657,
+   "end": "2016-12-31",
+   "max_drawdown": 0.07649906201037704,
+   "months": 24,
+   "sharpe": 1.2208199765474934,
+   "start": "2015-01-31"
+  },
+  "nearest": {
+   "reason": "no run with 36 common months",
+   "status": "not compared"
+  },
+  "run_id": "02181f48d810",
+  "trials": {
+   "account": 4,
+   "clusters": 3,
+   "project": 4
+  },
+  "type": "result"
+ },
+ {
+  "clock": "local",
+  "code_fingerprint": "7936f064585cfaabfabdc885f0234ed0cdc67e2fe9c8fcc8151628161e788d08",
+  "commit": "db2fbe793c8dc19dd9fe47f724c639830c5cebfc",
+  "config": "masked",
+  "data": {
+   "ETF": "r1"
+  },
+  "declared_at": "2026-12-19T17:58:16Z",
+  "duplicate_of": null,
+  "fails_if": "masked",
+  "name": "masked",
+  "project": "allocation",
+  "repo": "secretrepo",
+  "run_id": "6b7f91b97aa3",
+  "subfolder": "strategies/alloc",
+  "type": "declaration",
+  "why": "masked"
+ },
+ {
+  "clock": "local",
+  "data": {
+   "ETF": "r1"
+  },
+  "duplicate_of": null,
+  "logged_at": "2026-12-19T17:58:16Z",
+  "metrics": "masked",
+  "run_id": "6b7f91b97aa3",
+  "type": "result"
+ },
+ {
+  "clock": "local",
+  "code_fingerprint": "7936f064585cfaabfabdc885f0234ed0cdc67e2fe9c8fcc8151628161e788d08",
+  "commit": "db2fbe793c8dc19dd9fe47f724c639830c5cebfc",
+  "config": "masked",
+  "data": null,
+  "declared_at": "2026-12-19T17:58:16Z",
+  "duplicate_of": null,
+  "fails_if": "masked",
+  "name": "masked",
+  "project": "allocation",
+  "repo": "secretrepo",
+  "run_id": "c4f530182360",
+  "subfolder": "strategies/alloc",
+  "type": "declaration",
+  "why": "masked"
+ }
+]

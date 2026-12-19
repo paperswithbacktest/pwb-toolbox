@@ -1,4 +1,4 @@
-"""``python -m pwb.registry``: init, declare, log, history, book."""
+"""``python -m pwb.registry``: init, declare, log, history, book, push."""
 
 import argparse
 import json
@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import api
+from . import api, sync
 from . import config as cfg
 from .errors import RegistryError
 
@@ -19,6 +19,7 @@ TEMPLATE = """project: {project}
 send: {{config: no, notes: no, metrics: yes, repo_name: yes, subfolder: yes}}
 # book: my-book           # a local series: python -m pwb.registry book my-book returns.csv
 on_duplicate: warn        # warn | block
+sync: no                  # yes: send to "My experiments" at declare and log (PWB_API_KEY)
 # selection: {{trials: 1000, sharpe_std: 0.5}}   # catalogue the strategy was picked from
 """
 
@@ -89,6 +90,8 @@ def parser() -> argparse.ArgumentParser:
     p = sub.add_parser("book", help="register a local book series")
     p.add_argument("name")
     p.add_argument("returns", help="CSV: date,return (excess)")
+    p = sub.add_parser("push", help="send the outbox to the site (key read in PWB_API_KEY)")
+    p.add_argument("--project")
     return ap
 
 
@@ -97,6 +100,17 @@ def main(argv=None) -> int:
     with warnings.catch_warnings():  # restores showwarning for in-process callers
         warnings.showwarning = lambda message, *a, **k: print(f"warning: {message}", file=sys.stderr)
         return run(args)
+
+
+def push(project=None) -> int:
+    runs = None
+    if project is not None:
+        runs = [r["run_id"] for r in api.history(project)["runs"]]
+    report = sync.push(runs)
+    for name, reason in report["failed"].items():
+        print(f"error: {name}: {reason}", file=sys.stderr)
+    print(f"{len(report['sent'])} sent, {report['pending']} waiting")
+    return 1 if report["failed"] else 0
 
 
 def run(args) -> int:
@@ -125,6 +139,8 @@ def run(args) -> int:
         elif args.command == "history":
             history = api.history(args.project)
             print(json.dumps(history, indent=2)) if args.json else show(history)
+        elif args.command == "push":
+            return push(args.project)
         else:
             api.save_book(args.name, read_csv(args.returns))
             print(f"book {args.name} saved")

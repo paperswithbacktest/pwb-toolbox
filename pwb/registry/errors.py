@@ -24,3 +24,7 @@ class JournalWarning(UserWarning):
 
 class DuplicateRunWarning(UserWarning):
     pass
+
+
+class SyncWarning(UserWarning):
+    pass
