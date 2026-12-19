@@ -15,6 +15,13 @@ with 0.1.56.
   `python -m pwb.registry push`, or at each declaration and result with `sync: yes` in
   `registry.yml` (off by default). The key is read in `PWB_API_KEY`; HTTPS only; the body is the
   outbox file, unchanged; what could not be sent is kept and retried.
+- `pwb.registry`: a declared verdict (`rejected`, `passed`, `inconclusive`) with
+  `run.log(returns, verdict=...)` or `log --verdict`, and added once to a logged run that has
+  none with `python -m pwb.registry verdict RUN_ID VERDICT`. The site must know the field to
+  accept it.
+- `PWB_API_KEY` no longer makes a read fail that works without it: when the API cannot serve
+  it (a pinned revision, a refused key, an error) and `HF_ACCESS_TOKEN` is set, the loaders
+  read from the Hub and warn. Download errors no longer quote the key.
 - `PyYAML` is now a declared dependency.
 
 ## 0.2.15 (unreleased): a book is held to the leverage of its paper

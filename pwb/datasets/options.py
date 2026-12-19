@@ -246,7 +246,10 @@ class RangeFile(io.RawIOBase):
                 last_exc = exc
             if attempt < _RANGE_ATTEMPTS - 1:
                 time.sleep(_RANGE_BACKOFF_SECONDS * 2**attempt)
-        raise last_exc
+        # The message of ``requests`` holds the URL, key included.
+        from . import _redact_key
+
+        raise type(last_exc)(_redact_key(last_exc), response=getattr(last_exc, "response", None)) from None
 
 
 _CachedRangeFile = option_cache.make_cached_file(RangeFile)
@@ -288,11 +291,17 @@ def _pwb_sources(pwb_api_key: str) -> list[tuple[str, str, dict]]:
     pin = _api_pinned_sha(OPTIONS_DAILY_DATASET)
     if pin is not None:
         params["revision"] = pin
-    resp = requests.get(f"{API_BASE_URL}/{OPTIONS_DAILY_DATASET}", params=params,
-                        headers={"pwb-api-key": pwb_api_key}, timeout=30)
+    from . import _redact_key
+
+    try:
+        resp = requests.get(f"{API_BASE_URL}/{OPTIONS_DAILY_DATASET}", params=params,
+                            headers={"pwb-api-key": pwb_api_key}, timeout=30)
+    except requests.exceptions.RequestException as exc:
+        raise type(exc)(_redact_key(exc).replace(pwb_api_key, "***")) from None
     if not resp.ok:
         raise requests.exceptions.HTTPError(
-            f"{resp.status_code} listing {OPTIONS_DAILY_DATASET} on the PWB data API: {resp.text[:200]}",
+            f"{resp.status_code} listing {OPTIONS_DAILY_DATASET} on the PWB data API: "
+            f"{_redact_key(resp.text).replace(pwb_api_key, '***')[:200]}",
             response=resp,
         )
     urls = resp.json().get("files", [])
@@ -486,14 +495,18 @@ def load_option_chain(underlyings, start, end, columns=None, use_hf: bool = Fals
     if start_d > end_d:
         raise ValueError(f"start {start_d} is after end {end_d}")
 
-    sources, origin = _sources(use_hf)
+    from_api = bool(os.getenv("PWB_API_KEY")) and not use_hf
     try:
+        sources, _ = _sources(use_hf)
         tables, shards, covered = _read_window(sources, names, start_d, end_d, columns, verbose)
-    except RangeNotSupportedError as exc:
-        if origin != "api":
+    except (ValueError, RangeNotSupportedError, requests.exceptions.RequestException) as exc:
+        if not from_api:
             raise
         hf_token = os.getenv("HF_ACCESS_TOKEN")
+        ranges = isinstance(exc, RangeNotSupportedError)
         if not hf_token:
+            if not ranges:
+                raise
             raise RangeNotSupportedError(
                 f"The PWB data API served a whole file to a byte-range request ({exc}). "
                 f"{OPTIONS_DAILY_DATASET} is read by range only, so nothing was loaded. Until the "
@@ -501,12 +514,21 @@ def load_option_chain(underlyings, start, end, columns=None, use_hf: bool = Fals
                 f"paperswithbacktest/{OPTIONS_DAILY_DATASET} is approved on the Hub) and the "
                 "loader will read from the Hub instead."
             ) from None
-        warnings.warn(
-            f"The PWB data API does not serve byte ranges yet ({exc}); reading "
-            f"{OPTIONS_DAILY_DATASET} from the Hub with HF_ACCESS_TOKEN instead.",
-            stacklevel=2,
-        )
-        tables, shards, covered = _read_window(_hf_sources(hf_token), names, start_d, end_d, columns, verbose)
+        try:
+            tables, shards, covered = _read_window(_hf_sources(hf_token), names, start_d, end_d,
+                                                   columns, verbose)
+        except Exception as hub_exc:  # noqa: BLE001 - the API's error says more
+            raise exc from hub_exc
+        if ranges:
+            warnings.warn(
+                f"The PWB data API does not serve byte ranges yet ({exc}); reading "
+                f"{OPTIONS_DAILY_DATASET} from the Hub with HF_ACCESS_TOKEN instead.",
+                stacklevel=2,
+            )
+        else:
+            from . import _warn_hub_after_api
+
+            _warn_hub_after_api(OPTIONS_DAILY_DATASET, exc)
 
     if not tables:
         if not shards:

@@ -37,7 +37,7 @@ from pwb import registry
 run = registry.init(config={"lookback": 252}, why="Does momentum survive after 2016?",
                     fails_if="deflated Sharpe < 0.95", data={"ETFs-Daily-Price": "bd76588"})
 returns = backtest(lookback=252)   # your code: returns in excess of cash, indexed by date
-run.log(returns)                   # pass rf= instead if the returns are total returns
+run.log(returns, verdict="rejected")   # pass rf= too if the returns are total returns
 ```
 
 `registry.resume(run_id)` picks up a declared run, `registry.history()` lists runs and recomputes
@@ -48,10 +48,32 @@ The same from the command line:
 
 ```bash
 python -m pwb.registry declare --config '{"lookback": 252}' --why "..." --fails-if "..."
-python -m pwb.registry log RUN_ID returns.csv      # CSV columns: date, return
+python -m pwb.registry log RUN_ID returns.csv --verdict inconclusive   # CSV columns: date, return
+python -m pwb.registry verdict RUN_ID rejected     # a logged run that has no verdict yet
 python -m pwb.registry history
 python -m pwb.registry book my-book book.csv
 ```
+
+## Verdict
+
+`verdict` is what you conclude against `fails_if`: `rejected`, `passed` or `inconclusive`.
+The registry never deduces it: a Deflated Sharpe ratio above the bar is not a pass when your
+criterion says otherwise. Without a declared verdict the site only says whether that ratio is
+above or below the bar.
+
+Give it to `log`, or add it later, once, with `python -m pwb.registry verdict RUN_ID rejected`
+(`registry.resume(run_id).set_verdict("rejected")`). A verdict cannot be changed or removed,
+and adding one does not touch the results. It is a value of a closed list, so it is sent
+whatever `send` says, `metrics: no` included.
+
+## Instruction for your agent
+
+> Set up pwb.registry in this repository (`python -m pwb.registry init`, `sync: yes`). Declare
+> every backtest with `registry.init` before you compute it, with a `fails_if` you can check.
+> Then log its excess returns with `run.log(returns, verdict=...)`: `rejected` when `fails_if`
+> is met, `passed` when it was checked and is not met, `inconclusive` when it could not be
+> checked. Do not judge from the Deflated Sharpe ratio alone unless `fails_if` says so.
+> Read `PWB_API_KEY` from the environment and never write it to a file.
 
 ## Send to the site
 
@@ -106,7 +128,8 @@ outbox, projects without `sync` included.
 
 ## What is in a payload
 
-Project, run id, dates, commit, code fingerprint, data revisions, duplicate flag and, unless
+Project, run id, dates, commit, code fingerprint, data revisions, duplicate flag, the verdict
+if you declared one and, unless
 masked, metrics (with alpha, correlation and deflated Sharpe ratios), repository and sub-folder.
 Never code, data, positions or return series.
 

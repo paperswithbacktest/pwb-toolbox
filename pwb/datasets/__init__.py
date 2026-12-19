@@ -286,13 +286,14 @@ def _http_get(url: str) -> bytes:
         except requests.exceptions.HTTPError as exc:
             status = exc.response.status_code if exc.response is not None else None
             if status is not None and status != 429 and status < 500:
-                raise
+                # The message of ``requests`` holds the URL, key included.
+                raise requests.exceptions.HTTPError(_redact_key(exc), response=exc.response) from None
             last_exc = exc
         except requests.exceptions.RequestException as exc:
             last_exc = exc
         if attempt < _HTTP_ATTEMPTS - 1:
             time.sleep(_HTTP_BACKOFF_SECONDS * 2**attempt)
-    raise last_exc
+    raise type(last_exc)(_redact_key(last_exc), response=getattr(last_exc, "response", None)) from None
 
 
 # --------------------------------------------------------------------------- #
@@ -859,7 +860,15 @@ def _api_gate_close(resp, throttled: int) -> None:
 
 
 def _redact_key(text: str) -> str:
-    return re.sub(r"(pwb_api_key=)[^&\s]+", r"\1***", str(text))
+    """``text`` without the API key: the query parameter of the file URLs, and
+    the value itself (``requests`` quotes a malformed header value)."""
+    text = re.sub(r"(pwb_api_key=)[^&\s'\"]+", r"\1***", str(text))
+    key = os.getenv("PWB_API_KEY")
+    if key:
+        for form in (key, repr(key)[1:-1], key.strip()):
+            if form:
+                text = text.replace(form, "***")
+    return text
 
 
 def _http_download(url: str, fh) -> tuple[int, str]:
@@ -1251,8 +1260,47 @@ def _load_rows_from_pwb(dataset_name: str, split: str, pwb_api_key: str, symbols
                                memo=_UNMEMOISED_DATASET.get() != dataset_name)
 
 
+def _hub_after_api(dataset_name: str, via_api, via_hub):
+    """``via_api()``; when it fails and ``HF_ACCESS_TOKEN`` is set, ``via_hub(token)``.
+
+    ``PWB_API_KEY`` is also the key of ``pwb.registry``: setting it must not
+    break a read that works from the Hub. The API cannot serve every pinned
+    commit (its converted index is the latest one only), the Hub can. When the
+    Hub fails too, or there is no token, the API's error is raised.
+    """
+    try:
+        return via_api()
+    except (ValueError, ShowcaseOnlyError, requests.exceptions.RequestException, _CorruptDownload) as exc:
+        hf_token = os.getenv("HF_ACCESS_TOKEN")
+        if not hf_token:
+            raise
+        try:
+            result = via_hub(hf_token)
+        except Exception as hub_exc:  # noqa: BLE001 - the API's error says more
+            raise exc from hub_exc
+        _warn_hub_after_api(dataset_name, exc)
+        return result
+
+
+def _warn_hub_after_api(dataset_name: str, exc: Exception) -> None:
+    warnings.warn(
+        f"{dataset_name}: the PWB API could not serve this read ({type(exc).__name__}: "
+        f"{_redact_key(exc)}); read from the Hugging Face Hub with HF_ACCESS_TOKEN instead.",
+        stacklevel=3,
+    )
+
+
 def _load_dataset_from_pwb(dataset_name: str, split: str, pwb_api_key: str, symbols=None,
                            columns=None, window=None) -> pd.DataFrame:
+    return _hub_after_api(
+        dataset_name,
+        lambda: _load_from_api(dataset_name, split, pwb_api_key, symbols, columns, window),
+        lambda token: _load_dataset_from_hf(dataset_name, split, token, symbols, columns, window),
+    )
+
+
+def _load_from_api(dataset_name: str, split: str, pwb_api_key: str, symbols=None,
+                   columns=None, window=None) -> pd.DataFrame:
     # A free account's showcase key reads filtered rows, never shards (see
     # ``_load_rows_from_pwb``). Learnt from the API's first refusal, then
     # remembered for the process.
@@ -1575,11 +1623,15 @@ def shard_sources(path, start=None, end=None, *, split="train", use_hf=False):
     if pwb_api_key and not use_hf:
         if _API_ACCESS.get(_key_id(pwb_api_key)) == "showcase":
             return None
-        try:
-            return _pwb_shard_sources(name, split, pwb_api_key, window)
-        except ShowcaseOnlyError:
-            _API_ACCESS[_key_id(pwb_api_key)] = "showcase"
-            return None
+
+        def via_api():
+            try:
+                return _pwb_shard_sources(name, split, pwb_api_key, window)
+            except ShowcaseOnlyError:
+                _API_ACCESS[_key_id(pwb_api_key)] = "showcase"
+                return None
+
+        return _hub_after_api(name, via_api, lambda token: _hf_shard_sources(name, split, token, window))
     hf_token = os.getenv("HF_ACCESS_TOKEN")
     if not hf_token:
         raise ValueError("Set PWB_API_KEY or HF_ACCESS_TOKEN to load datasets.")

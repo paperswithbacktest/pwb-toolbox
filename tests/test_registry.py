@@ -679,5 +679,44 @@ class Cli(Base):
             self.assertIn(run_id, call("history", "--json"))
 
 
+class Verdicts(Base):
+    def test_declared_at_log(self):
+        run = self.declare()
+        with self.assertRaises(registry.ConfigError):
+            run.log(returns(), verdict="great")
+        run.log(returns(), verdict="rejected")
+        self.assertEqual(self.outbox(run.id, "result")["verdict"], "rejected")
+        self.assertEqual(registry.history()["runs"][0]["verdict"], "rejected")
+        for other in ("rejected", "passed"):
+            with self.assertRaises(registry.RegistryError):
+                registry.resume(run.id).set_verdict(other)
+
+    def test_none_is_deduced(self):
+        run = self.declare()
+        run.log(returns())
+        self.assertNotIn("verdict", self.outbox(run.id, "result"))
+        self.assertIsNone(registry.history()["runs"][0]["verdict"])
+
+    def test_added_once_without_touching_the_results(self):
+        run = self.declare()
+        with self.assertRaises(registry.RegistryError):
+            registry.resume(run.id).set_verdict("rejected")  # no results yet
+        run.log(returns())
+        path = self.tmp / f"home/outbox/{run.id}.result.json"
+        before, result = path.read_bytes(), journal.snapshot()[-1]
+        self.assertEqual(cli.main(["verdict", run.id, "rejected"]), 0)
+        self.assertEqual((path.read_bytes(), journal.snapshot()[1]), (before, result))
+        sent = self.outbox(run.id, "verdict")
+        self.assertEqual(sorted(sent), ["clock", "recorded_at", "run_id", "type", "verdict"])
+        registry.resume(run.id).set_verdict("rejected")  # same again: nothing new
+        self.assertEqual(len(journal.snapshot()), 3)
+        self.assertEqual(cli.main(["verdict", run.id, "passed"]), 1)
+        self.assertEqual(registry.history()["runs"][0]["verdict"], "rejected")
+        # A journal holding a verdict still takes new runs.
+        second = self.declare({"a": 1})
+        second.log(returns(1))
+        self.assertEqual(registry.history()["logged"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()
