@@ -3,7 +3,10 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
-## Unreleased
+## 0.2.16 (2026-12-19)
+
+The local experiment registry (#158, #159, #160). `pwb.backtesting` is unchanged since 0.2.15: the
+same run on the same data gives the same result.
 
 - `pwb.registry` (new): a local registry of backtest experiments. Declare a run (question,
   failure criterion, config, data revisions, commit) before computing it, then log its excess
@@ -25,7 +28,7 @@ with 0.1.56.
   unpinned read is refused rather than served from an old local snapshot. Download errors no longer quote the key.
 - `PyYAML` is now a declared dependency.
 
-## 0.2.15 (unreleased): a book is held to the leverage of its paper
+## 0.2.15 (2026-12-17): a book is held to the leverage of its paper
 
 The catalogue's margin convention, decided on 13 Dec 2026: Reg T where it is defined (US
 stocks and ETFs, as `margin="auto"` already chose since 0.2.8), sizing on the NAV, and the
