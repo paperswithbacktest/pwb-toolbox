@@ -9,7 +9,8 @@ import yaml
 from .errors import ConfigError
 
 RELATIVE = Path(".pwb") / "registry.yml"
-SEND_KEYS = ("config", "metrics", "repo_name", "subfolder")
+# What may be sent, and the default. Free text and the config stay on the machine unless asked.
+SEND = {"config": False, "notes": False, "metrics": True, "repo_name": True, "subfolder": True}
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,79}\Z")
 
 # Limits that keep a return series, a dataset or a source file out of a declared config.
@@ -19,6 +20,9 @@ MAX_NUMBER_LIST = 24
 MAX_NUMBERS = 64
 MAX_LIST = 500
 MAX_DEPTH = 6
+DATASET = re.compile(r"[A-Za-z][A-Za-z0-9._/-]{0,99}\Z")
+REVISION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:+-]{0,99}\Z")
+MAX_DATASETS = 20
 
 
 def find(start=None) -> Path:
@@ -50,9 +54,9 @@ def load(path) -> dict:
         raise ConfigError(f"unknown keys in {path}: {sorted(map(str, unknown))}")
     send = raw.get("send") or {}
     # A typo here would silently send what the user meant to hide.
-    if not isinstance(send, dict) or set(send) - set(SEND_KEYS) \
+    if not isinstance(send, dict) or set(send) - set(SEND) \
             or not all(isinstance(v, bool) for v in send.values()):
-        raise ConfigError(f"send accepts {', '.join(SEND_KEYS)}, each yes or no")
+        raise ConfigError(f"send accepts {', '.join(SEND)}, each yes or no")
     on_duplicate = raw.get("on_duplicate", "warn")
     if on_duplicate not in ("warn", "block"):
         raise ConfigError("on_duplicate must be warn or block")
@@ -67,7 +71,7 @@ def load(path) -> dict:
     book = raw.get("book")
     return {
         "project": name(raw.get("project"), "project"),
-        "send": {key: send.get(key, True) for key in SEND_KEYS},
+        "send": {key: send.get(key, default) for key, default in SEND.items()},
         "book": None if book is None else name(book, "book"),
         "on_duplicate": on_duplicate,
         "selection": selection,
@@ -101,7 +105,8 @@ def params(config) -> dict:
             numbers += 1
             if isinstance(value, float) and not math.isfinite(value):
                 raise ConfigError("config holds a non-finite number")
-            return value
+            # 1 and 1.0 are the same parameter.
+            return int(value) if isinstance(value, float) and value.is_integer() else value
         if isinstance(value, str):
             if len(value) > MAX_VALUE_TEXT or "\n" in value:
                 raise ConfigError("config strings must be one line of at most 200 characters")
@@ -129,9 +134,11 @@ def revisions(data):
     """``{dataset: revision}``; None means not known yet."""
     if data is None:
         return None
-    ok = isinstance(data, dict) and len(data) <= 100 and all(
-        isinstance(x, str) and 0 < len(x) <= 100 and "\n" not in x
-        for pair in data.items() for x in pair)
+    ok = isinstance(data, dict) and len(data) <= MAX_DATASETS and all(
+        isinstance(name, str) and DATASET.match(name)
+        and isinstance(revision, str) and REVISION.match(revision)
+        for name, revision in data.items())
     if not ok:
-        raise ConfigError("data must map dataset names to revision strings")
+        raise ConfigError(f"data must map at most {MAX_DATASETS} dataset names to revision "
+                          "identifiers (no spaces)")
     return dict(data)

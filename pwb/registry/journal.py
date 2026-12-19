@@ -52,10 +52,29 @@ def _raw_lines() -> list:
     return content.split(b"\n")[:-1]
 
 
+def _check_head(lines) -> None:
+    """``journal.head`` holds the length of the journal and the hash of its last line, which the
+    chain alone cannot check: a truncated journal or an edited last line is refused. One line
+    more than the head is an append interrupted before the head was written."""
+    path = location() / "journal.head"
+    if not path.exists():
+        if len(lines) > 1:
+            raise JournalError(f"{path} is missing")
+        return
+    try:
+        head = json.loads(path.read_bytes())
+        count, digest = int(head["count"]), head["sha256"]
+    except (ValueError, KeyError, TypeError):
+        raise JournalError(f"{path} is not readable") from None
+    if not 1 <= count <= len(lines) <= count + 1 or sha256(lines[count - 1]) != digest:
+        raise JournalError("the journal does not match its head: lines were removed or edited")
+
+
 def read() -> list:
-    """All entries, checking the hash chain. Call under ``lock()``."""
+    """All entries, checking the hash chain and its head. Call under ``lock()``."""
     entries, previous = [], None
-    for number, raw in enumerate(_raw_lines(), 1):
+    lines = _raw_lines()
+    for number, raw in enumerate(lines, 1):
         try:
             entry = json.loads(raw)
         except ValueError:
@@ -64,12 +83,13 @@ def read() -> list:
             raise JournalError(f"journal chain broken at line {number}: a past entry was edited")
         previous = sha256(raw)
         entries.append(entry)
+    _check_head(lines)
     return entries
 
 
 def snapshot() -> list:
     """All entries, for readers: nothing is created when there is no journal yet."""
-    if not (location() / "journal.jsonl").exists():
+    if not any((location() / name).exists() for name in ("journal.jsonl", "journal.head")):
         return []
     with lock():
         return read()
@@ -79,7 +99,8 @@ def append(entry: dict) -> None:
     """Append one entry. Call under ``lock()``, after ``read()``."""
     lines = _raw_lines()
     entry = dict(entry, prev_sha256=sha256(lines[-1]) if lines else None)
-    data = (canonical(entry) + "\n").encode()
+    line = canonical(entry).encode()
+    data = line + b"\n"
     fd = os.open(home() / "journal.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
         while data:
@@ -87,6 +108,8 @@ def append(entry: dict) -> None:
         os.fsync(fd)
     finally:
         os.close(fd)
+    write_atomic(home() / "journal.head",
+                 canonical({"count": len(lines) + 1, "sha256": sha256(line)}).encode())
 
 
 def write_atomic(path: Path, data: bytes) -> None:

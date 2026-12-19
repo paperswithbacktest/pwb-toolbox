@@ -21,7 +21,7 @@ several projects in several sub-folders, and several repositories share one acco
 
 ```yaml
 project: allocation
-send: {config: yes, metrics: yes, repo_name: yes, subfolder: yes}   # omitted means yes
+send: {config: no, notes: no, metrics: yes, repo_name: yes, subfolder: yes}   # the defaults
 book: my-book             # optional, registered with `python -m pwb.registry book`
 on_duplicate: warn        # warn | block (block needs data= at init)
 selection: {trials: 1000, sharpe_std: 0.5}   # optional: annualised Sharpe dispersion
@@ -53,30 +53,46 @@ python -m pwb.registry book my-book book.csv
 
 ## Rules
 
-- A modified or untracked file refuses the declaration. At `log` time, new non-code files
-  (outputs) are accepted, but the project's committed code must be the declared one.
+- A modified or untracked file refuses the declaration. At `log` time, new files that are not
+  code or configuration (outputs) are accepted, but the committed code must be the declared one.
+- The code fingerprint covers, in the project's sub-folder (`.pwb/` excluded), committed files
+  ending in `.py .pyi .pyx .pxd .ipynb .r .jl .sql .sh .rs .c .cc .cpp .h .hpp .java .scala
+  .yml .yaml .toml .ini .cfg`, `requirements*.txt` and submodules. For a notebook, only its code
+  cells. Anything else, JSON and CSV included, does not count: pass such parameters in `config=`.
+- Config values are compared as numbers (`1` and `1.0` are the same config). Dataset names start
+  with a letter, revisions are identifiers without spaces, 20 datasets at most.
+- Same code, data revisions and config is a duplicate. With `block`, it is refused at `init` and
+  again at `log`, when the revisions given there make it one.
+- Returns are daily or monthly, with no month missing. Other frequencies are refused.
 - Every declared run counts as one trial, across all projects, with or without results.
-- Same code, data revisions and config is a duplicate. Code is fingerprinted on the project's
-  sub-folder, `.pwb/` excluded.
 - Alpha, beta and t: OLS on monthly returns against the book, on the common window, 36 months at
   least, else `not compared`. A missing series gives `not compared`, never a partial figure.
 - [Deflated Sharpe ratios](research-statistics.md) use monthly returns: `account` (every trial of
   the account), `selection` (those trials plus the catalogue the strategy was picked from) and
-  `alpha` (returns hedged of the book). The bar is 0.95.
+  `alpha` (returns hedged of the book). The bar is 0.95. `selection` and `alpha` are never above
+  `account`, and are not computed when it is not.
+- The dispersion across trials takes one point per distinct code and config (and per distinct
+  series): its first result. A rerun adds a trial, never a point, so it cannot raise a ratio.
 
 ## What is in a payload
 
-Question, failure criterion, run name, project, dates, commit, code fingerprint, data revisions,
-duplicate flag and, unless masked, config, metrics (including alpha, correlation, nearest run
-name), repository and sub-folder. Never code, data, positions or return series. Absolute paths
-written in your texts are replaced by `<path>`. Read your `why` and `fails_if`: they are sent as
-written.
+Project, run id, dates, commit, code fingerprint, data revisions, duplicate flag and, unless
+masked, metrics (with alpha, correlation and deflated Sharpe ratios), repository and sub-folder.
+Never code, data, positions or return series.
+
+- `notes: yes` adds `why`, `fails_if` and run names, **exactly as written**: no cleaning is
+  attempted. The name of the nearest run is sent only if that run allowed notes too.
+- `config: yes` adds scalar parameters (numbers, booleans, one-line strings of 100 characters at
+  most), 32 keys at most; lists and dicts are masked. These strings are not cleaned either.
+- The project name is always sent. `init` picks a neutral one unless you pass `--project`.
 
 ## Limits
 
 - Dates come from your local clock and results are declared by your machine: nothing here proves
   them to a third party.
-- The journal is hash-chained, which reveals edits of past entries, not a full rewrite.
+- The journal is hash-chained and its head is kept in a second file, `journal.head`: edits and
+  truncations are detected. Someone who rewrites both files (or deletes both) is not.
+- A commit that changes a code comment and the data at once makes a rerun look like a new point.
 - Git-ignored files are not fingerprinted.
 - Linux and macOS only.
 - The journal and series live in `~/.pwb` (or `$PWB_HOME`); they are not synchronised between

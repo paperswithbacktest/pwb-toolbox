@@ -25,8 +25,23 @@ def _same(a, b) -> bool:
             and journal.canonical(a["config"]) == journal.canonical(b["config"]))
 
 
-def _known_paths(declared):
-    return [p for p in (declared["repo_root"], str(journal.home()), str(Path.home())) if len(p) > 1]
+def _points(declarations, results):
+    """The results entering the dispersion across trials: the first one of each distinct
+    configuration (code and config, whatever the data revisions) or series. A rerun is not a
+    point, so it cannot narrow the dispersion and raise a Deflated Sharpe ratio; it still
+    counts as a trial. Also returns what was seen."""
+    points, seen = [], set()
+    for run_id, r in results.items():
+        if r["moments"]:
+            keys = _keys(declarations[run_id], r["series_sha256"])
+            if not keys & seen:
+                points.append(r)
+            seen |= keys
+    return points, seen
+
+
+def _keys(declared, series_sha256) -> set:
+    return {(declared["code_fingerprint"], journal.canonical(declared["config"])), series_sha256}
 
 
 def _series_path(run_id) -> Path:
@@ -90,7 +105,7 @@ def init(config, why, fails_if, *, data=None, name=None, path=None) -> "Run":
                           f"data revisions not given yet", DuplicateRunWarning, stacklevel=2)
         entry["declared_at"] = _now()
         journal.append(entry)
-    payload.write(payload.declaration(entry), _known_paths(entry))
+    payload.write(payload.declaration(entry))
     return Run(entry)
 
 
@@ -142,10 +157,13 @@ class Run:
             data = declared["data"] if data is None else data
 
             duplicate = declared["duplicate_of"]
-            if duplicate is None and data is not None:
+            if data is not None and (duplicate is None or settings["on_duplicate"] == "block"):
                 duplicate = next((i for i, r in results.items()
                                   if r["data"] == data and _same(declarations[i], declared)), None)
                 if duplicate:
+                    if settings["on_duplicate"] == "block":
+                        raise DuplicateRun(f"already tried: run {duplicate} has the same code, "
+                                           f"data revisions and config")
                     warnings.warn(f"duplicate of run {duplicate}", DuplicateRunWarning, stacklevel=2)
 
             # Alpha against the book.
@@ -173,20 +191,26 @@ class Run:
             else:
                 counts["clusters"] = stats.clusters([*others.values(), series])
 
-            std = stats.dispersion([r["moments"]["sharpe"] for r in results.values() if r["moments"]]
-                                   + ([moments["sharpe"]] if moments else []))
-            alpha_std = stats.dispersion(
-                [r["alpha_moments"]["sharpe"] for r in results.values() if r["alpha_moments"]]
-                + ([alpha_moments["sharpe"]] if alpha_moments else []))
+            points, seen = _points(declarations, results)
+            sharpes = [r["moments"]["sharpe"] for r in points]
+            alphas = [r["alpha_moments"]["sharpe"] for r in points if r["alpha_moments"]]
+            if moments and not _keys(declared, journal.sha256(encoded)) & seen:
+                sharpes.append(moments["sharpe"])
+                if alpha_moments:
+                    alphas.append(alpha_moments["sharpe"])
+            account = stats.deflated(moments, trials, stats.dispersion(sharpes))
             selection = settings["selection"]
             if selection:
-                chosen = stats.deflated(moments, trials + selection["trials"],
-                                        selection["sharpe_std"] / 12 ** 0.5)
+                chosen = stats.no_more_lenient(stats.deflated(
+                    moments, trials + selection["trials"], selection["sharpe_std"] / 12 ** 0.5),
+                    account)
             else:
                 chosen = stats.not_computed("no selection declared in registry.yml")
-            dsr = {"account": stats.deflated(moments, trials, std), "selection": chosen,
-                   "alpha": stats.deflated(alpha_moments, trials, alpha_std)
-                   if hedged is not None else stats.not_computed("no alpha"),
+            alpha = stats.not_computed("no alpha")
+            if hedged is not None:
+                alpha = stats.no_more_lenient(stats.deflated(
+                    alpha_moments, trials, stats.dispersion(alphas)), account)
+            dsr = {"account": account, "selection": chosen, "alpha": alpha,
                    "threshold": stats.THRESHOLD}
 
             entry = {
@@ -198,7 +222,9 @@ class Run:
             }
             journal.write_atomic(_series_path(self.id), encoded)
             journal.append(entry)
-        payload.write(payload.result(declared, entry), _known_paths(declared))
+        other = declarations.get(nearest.get("run_id"))
+        named = bool(other and other["settings"]["send"].get("notes", False))
+        payload.write(payload.result(declared, entry, named))
         self.result = entry
         return entry
 
@@ -225,7 +251,7 @@ def history(project=None) -> dict:
     """Runs of the account, with deflated Sharpe ratios recomputed at today's trial count."""
     declarations, results = _split(journal.snapshot())
     trials = len(declarations)
-    std = stats.dispersion([r["moments"]["sharpe"] for r in results.values() if r["moments"]])
+    std = stats.dispersion([r["moments"]["sharpe"] for r in _points(declarations, results)[0]])
     runs = []
     for run_id, d in declarations.items():
         if project is not None and d["project"] != project:
@@ -238,8 +264,8 @@ def history(project=None) -> dict:
             row["duplicate_of"] = r["duplicate_of"]
             selection = d["settings"]["selection"]
             row["dsr_account_now"] = stats.deflated(r["moments"], trials, std)
-            row["dsr_selection_now"] = stats.deflated(
-                r["moments"], trials + selection["trials"], selection["sharpe_std"] / 12 ** 0.5
-            ) if selection else r["dsr"]["selection"]
+            row["dsr_selection_now"] = stats.no_more_lenient(stats.deflated(
+                r["moments"], trials + selection["trials"], selection["sharpe_std"] / 12 ** 0.5),
+                row["dsr_account_now"]) if selection else r["dsr"]["selection"]
         runs.append(row)
     return {"trials": trials, "logged": len(results), "runs": runs}

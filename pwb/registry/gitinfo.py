@@ -1,6 +1,7 @@
 """Commit, sub-folder and code fingerprint of the project a config file belongs to."""
 
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -8,7 +9,16 @@ from pathlib import Path
 
 from .errors import ConfigError, DirtyTree
 
-CODE_SUFFIXES = (".py", ".ipynb")
+# What the fingerprint covers: code and configuration. Outputs committed next to them (CSV,
+# JSON, parquet, images, reports) do not change it.
+CODE_SUFFIXES = (".py", ".pyi", ".pyx", ".pxd", ".ipynb", ".r", ".jl", ".sql", ".sh", ".rs",
+                 ".c", ".cc", ".cpp", ".h", ".hpp", ".java", ".scala",
+                 ".yml", ".yaml", ".toml", ".ini", ".cfg")
+
+
+def is_code(path) -> bool:
+    name = path.rsplit("/", 1)[-1].lower()
+    return name.endswith(CODE_SUFFIXES) or (name.startswith("requirements") and name.endswith(".txt"))
 
 
 def _git(cwd, *args) -> str:
@@ -24,8 +34,8 @@ def locate(config_path):
     """(repository root, project sub-folder relative to it, '' at the root)."""
     project = Path(config_path).resolve().parent.parent
     root = Path(_git(project, "rev-parse", "--show-toplevel").rstrip("\n")).resolve()
-    sub = project.relative_to(root).as_posix()
-    return root, "" if sub == "." else sub
+    # Asked to git: comparing the two paths fails when their letter case differs (macOS).
+    return root, _git(project, "rev-parse", "--show-prefix").rstrip("\n").rstrip("/")
 
 
 def changes(root) -> list:
@@ -38,7 +48,7 @@ def changes(root) -> list:
 def require_clean(root, outputs_allowed=False) -> None:
     """Refuse a modified tree. After a run, new non-code files (outputs) are tolerated."""
     dirty = [path for status, path in changes(root)
-             if not (outputs_allowed and status == "??" and not path.endswith(CODE_SUFFIXES))]
+             if not (outputs_allowed and status == "??" and not is_code(path))]
     if dirty:
         raise DirtyTree("working tree is modified, commit first: " + ", ".join(dirty[:5]))
 
@@ -47,15 +57,30 @@ def head(root) -> str:
     return _git(root, "rev-parse", "HEAD").strip()
 
 
+def _notebook(root, blob) -> str:
+    """Hash of a notebook's code cells: running it again (outputs, counters) changes nothing."""
+    try:
+        cells = json.loads(_git(root, "cat-file", "blob", blob))["cells"]
+        code = ["".join(c["source"]) for c in cells if c["cell_type"] == "code"]
+    except (ValueError, KeyError, TypeError):
+        return blob
+    return hashlib.sha256(json.dumps(code).encode()).hexdigest()
+
+
 def fingerprint(root, sub) -> str:
-    """Hash of the committed files under ``sub``, ``.pwb/`` excluded, independent of its location."""
+    """Hash of the committed code and configuration files under ``sub`` (``is_code``, and
+    submodules), ``.pwb/`` excluded, independent of the location of ``sub``."""
     listing = _git(root, "ls-tree", "-r", "-z", "--full-tree", "HEAD", *(["--", sub] if sub else []))
     digest = hashlib.sha256()
     for entry in filter(None, listing.split("\0")):
         meta, path = entry.split("\t", 1)
         relative = path[len(sub) + 1:] if sub else path
-        if ".pwb" not in relative.split("/")[:-1]:
-            digest.update(f"{meta}\t{relative}\0".encode("utf-8", errors="surrogateescape"))
+        _, kind, blob = meta.split()
+        if ".pwb" in relative.split("/")[:-1] or not (kind == "commit" or is_code(relative)):
+            continue
+        if relative.lower().endswith(".ipynb"):
+            blob = _notebook(root, blob)
+        digest.update(f"{blob}\t{relative}\0".encode("utf-8", errors="surrogateescape"))
     return digest.hexdigest()
 
 

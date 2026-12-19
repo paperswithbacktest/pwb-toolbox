@@ -34,7 +34,19 @@ def clean(returns) -> pd.Series:
         raise RegistryError("returns need at least two distinct, valid dates")
     if not np.isfinite(series.values).all() or (series.values <= -1).any():
         raise RegistryError("returns must be finite and above -100%")
+    _check_frequency(series.index)
     return series
+
+
+def _check_frequency(index) -> None:
+    """Daily or monthly, with no month missing: every figure is computed on monthly returns."""
+    months = index.to_period("M")
+    step = np.diff(months.asi8)
+    gap = float(np.median(np.diff(index.values) / np.timedelta64(1, "D")))
+    monthly_data = bool((step == 1).all())
+    daily_data = bool((step <= 1).all()) and gap <= 4
+    if not (monthly_data or daily_data):
+        raise RegistryError("returns must be daily or monthly, with no month missing")
 
 
 def monthly(series: pd.Series) -> pd.Series:
@@ -138,6 +150,17 @@ def deflated(moments, trials, std) -> dict:
         return not_computed(str(error))
     return {"status": "computed", "value": value, "trials": int(trials),
             "passes": bool(value >= THRESHOLD)}
+
+
+def no_more_lenient(block, account) -> dict:
+    """``block``, never above the account Deflated Sharpe ratio, and absent without it."""
+    if block["status"] != "computed":
+        return block
+    if account["status"] != "computed":
+        return not_computed("no account Deflated Sharpe ratio to hold it to")
+    if block["value"] <= account["value"]:
+        return block
+    return dict(block, value=account["value"], passes=account["passes"], capped="account")
 
 
 def dispersion(sharpes):

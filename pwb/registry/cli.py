@@ -3,6 +3,7 @@
 import argparse
 import json
 import sys
+import uuid
 import warnings
 from pathlib import Path
 
@@ -14,7 +15,8 @@ from .errors import RegistryError
 
 TEMPLATE = """project: {project}
 # What the payload may contain. Code, data, positions and return series are never included.
-send: {{config: yes, metrics: yes, repo_name: yes, subfolder: yes}}
+# notes (why, fails_if, run names) are sent as written; config sends scalar parameters only.
+send: {{config: no, notes: no, metrics: yes, repo_name: yes, subfolder: yes}}
 # book: my-book           # a local series: python -m pwb.registry book my-book returns.csv
 on_duplicate: warn        # warn | block
 # selection: {{trials: 1000, sharpe_std: 0.5}}   # catalogue the strategy was picked from
@@ -69,7 +71,7 @@ def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="python -m pwb.registry", description="Local registry of experiments.")
     sub = ap.add_subparsers(dest="command", required=True)
     p = sub.add_parser("init", help="create .pwb/registry.yml in the current folder")
-    p.add_argument("--project", help="default: folder name")
+    p.add_argument("--project", help="sent with every run; default: a neutral random name")
     p = sub.add_parser("declare", help="declare a run before computing it; prints its id")
     p.add_argument("--config", required=True, help="JSON object of the run parameters")
     p.add_argument("--why", required=True)
@@ -101,7 +103,8 @@ def run(args) -> int:
     try:
         if args.command == "init":
             target = Path.cwd() / cfg.RELATIVE
-            project = cfg.name(args.project or Path.cwd().name, "project (use --project)")
+            # Not the folder name: the project is sent even when folders are masked.
+            project = cfg.name(args.project or f"project-{uuid.uuid4().hex[:6]}", "project")
             if target.exists():
                 raise RegistryError(f"{cfg.RELATIVE} already exists")
             target.parent.mkdir(exist_ok=True)
