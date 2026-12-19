@@ -142,14 +142,40 @@ def deflated(moments, trials, std) -> dict:
         return not_computed("paperswithbacktest (pwb.research_statistics) is not installed")
     if moments is None:
         return not_computed(f"needs {MIN_MONTHS} months of non-constant returns")
-    if trials > 1 and not std:
-        return not_computed("needs the Sharpe dispersion of at least two different logged runs")
     try:
         value = deflated_sharpe_ratio(SharpeEstimate(**moments), float(std or 0.0), int(trials))
     except (ValueError, TypeError) as error:
         return not_computed(str(error))
     return {"status": "computed", "value": value, "trials": int(trials),
             "passes": bool(value >= THRESHOLD)}
+
+
+def _expected_maximum(trials) -> float:
+    """Expected best of ``trials`` null Sharpe ratios of unit dispersion; 0 without the toolbox."""
+    try:
+        from pwb.research_statistics import expected_maximum_sharpe
+    except ImportError:
+        return 0.0
+    return expected_maximum_sharpe(1.0, int(trials))
+
+
+def bar(sharpes, trials) -> float:
+    """The Sharpe ratio to beat with this dispersion and number of trials."""
+    spread = dispersion(sharpes)
+    return spread * _expected_maximum(trials) if spread else 0.0
+
+
+def floored(moments, std) -> float:
+    """``std``, at least the sampling error of a null Sharpe ratio of this length, 1/sqrt(T)."""
+    return max(std or 0.0, 1 / sqrt(moments["observations"])) if moments else 0.0
+
+
+def cross_trial_std(moments, trials, sharpes, peak) -> float:
+    """The dispersion to deflate with. Never under the sampling error, and never giving a lower
+    bar than ``peak``, the highest one held after a logged run: near-copies narrow the observed
+    dispersion, but cannot lower the bar."""
+    unit = _expected_maximum(trials)
+    return floored(moments, max(dispersion(sharpes) or 0.0, peak / unit if unit else 0.0))
 
 
 def no_more_lenient(block, account) -> dict:

@@ -25,19 +25,35 @@ def _same(a, b) -> bool:
             and journal.canonical(a["config"]) == journal.canonical(b["config"]))
 
 
-def _points(declarations, results):
-    """The results entering the dispersion across trials: the first one of each distinct
-    configuration (code and config, whatever the data revisions) or series. A rerun is not a
-    point, so it cannot narrow the dispersion and raise a Deflated Sharpe ratio; it still
-    counts as a trial. Also returns what was seen."""
-    points, seen = [], set()
-    for run_id, r in results.items():
-        if r["moments"]:
-            keys = _keys(declarations[run_id], r["series_sha256"])
+def _dispersion(entries):
+    """What the Deflated Sharpe ratios are computed with, from the journal replayed in order.
+
+    The points are the first result of each distinct configuration (code and config, whatever
+    the data revisions) or series: a rerun counts as a trial, never as a point. ``peaks`` holds
+    the highest bar held after any logged run, for the raw and the hedged returns. The trials of
+    such a state go up to the latest declared run logged so far, so that declaring a sweep
+    before logging it does not count the whole sweep against its first two results.
+    """
+    declarations, order, seen, trials = {}, {}, set(), 0
+    points = {"moments": [], "alpha_moments": []}
+    peaks = dict.fromkeys(points, 0.0)
+
+    for e in entries:
+        if e["type"] == "declaration":
+            declarations[e["run_id"]] = e
+            order[e["run_id"]] = len(declarations)
+            continue
+        trials = max(trials, order[e["run_id"]])
+        if e["moments"]:
+            keys = _keys(declarations[e["run_id"]], e["series_sha256"])
             if not keys & seen:
-                points.append(r)
+                for field, sharpes in points.items():
+                    if e[field]:
+                        sharpes.append(e[field]["sharpe"])
             seen |= keys
-    return points, seen
+        for field, sharpes in points.items():
+            peaks[field] = max(peaks[field], stats.bar(sharpes, trials))
+    return points, peaks
 
 
 def _keys(declared, series_sha256) -> set:
@@ -83,7 +99,7 @@ def init(config, why, fails_if, *, data=None, name=None, path=None) -> "Run":
         "name": run_id if name is None else cfg.name(name, "name"),
         "project": settings["project"], "why": why, "fails_if": fails_if,
         "config": config, "data": data,
-        "commit": gitinfo.head(root), "code_fingerprint": gitinfo.fingerprint(root, sub),
+        "commit": gitinfo.head(root), "code_fingerprint": gitinfo.fingerprint(root, sub, settings["fingerprint"]),
         "repo": gitinfo.repo_name(root), "repo_root": str(root), "subfolder": sub,
         "settings": settings, "clock": "local", "duplicate_of": None,
     }
@@ -141,14 +157,16 @@ class Run:
             series = stats.clean(series - cash)
         data = cfg.revisions(data)
         root = Path(declared["repo_root"])
-        gitinfo.require_clean(root, outputs_allowed=True)
-        if gitinfo.fingerprint(root, declared["subfolder"]) != declared["code_fingerprint"]:
+        patterns = declared["settings"].get("fingerprint")
+        gitinfo.require_clean(root, outputs_allowed=True, sub=declared["subfolder"], patterns=patterns)
+        if gitinfo.fingerprint(root, declared["subfolder"], patterns) != declared["code_fingerprint"]:
             raise RegistryError("the code changed since the declaration: declare a new run")
         encoded = journal.encode_series(series)
         settings = declared["settings"]
 
         with journal.lock():
-            declarations, results = _split(journal.read())
+            entries = journal.read()
+            declarations, results = _split(entries)
             if self.id not in declarations:
                 raise RegistryError(f"run {self.id} is not declared in this journal")
             if self.id in results:
@@ -191,25 +209,25 @@ class Run:
             else:
                 counts["clusters"] = stats.clusters([*others.values(), series])
 
-            points, seen = _points(declarations, results)
-            sharpes = [r["moments"]["sharpe"] for r in points]
-            alphas = [r["alpha_moments"]["sharpe"] for r in points if r["alpha_moments"]]
-            if moments and not _keys(declared, journal.sha256(encoded)) & seen:
-                sharpes.append(moments["sharpe"])
-                if alpha_moments:
-                    alphas.append(alpha_moments["sharpe"])
-            account = stats.deflated(moments, trials, stats.dispersion(sharpes))
+            current = {"type": "result", "run_id": self.id, "moments": moments,
+                       "alpha_moments": alpha_moments, "series_sha256": journal.sha256(encoded)}
+            points, peaks = _dispersion([*entries, current])
+
+            def deflate(values, field):
+                std = stats.cross_trial_std(values, trials, points[field], peaks[field])
+                return stats.deflated(values, trials, std)
+
+            account = deflate(moments, "moments")
             selection = settings["selection"]
             if selection:
                 chosen = stats.no_more_lenient(stats.deflated(
-                    moments, trials + selection["trials"], selection["sharpe_std"] / 12 ** 0.5),
-                    account)
+                    moments, trials + selection["trials"],
+                    stats.floored(moments, selection["sharpe_std"] / 12 ** 0.5)), account)
             else:
                 chosen = stats.not_computed("no selection declared in registry.yml")
             alpha = stats.not_computed("no alpha")
             if hedged is not None:
-                alpha = stats.no_more_lenient(stats.deflated(
-                    alpha_moments, trials, stats.dispersion(alphas)), account)
+                alpha = stats.no_more_lenient(deflate(alpha_moments, "alpha_moments"), account)
             dsr = {"account": account, "selection": chosen, "alpha": alpha,
                    "threshold": stats.THRESHOLD}
 
@@ -249,9 +267,10 @@ class Run:
 
 def history(project=None) -> dict:
     """Runs of the account, with deflated Sharpe ratios recomputed at today's trial count."""
-    declarations, results = _split(journal.snapshot())
+    entries = journal.snapshot()
+    declarations, results = _split(entries)
     trials = len(declarations)
-    std = stats.dispersion([r["moments"]["sharpe"] for r in _points(declarations, results)[0]])
+    points, peaks = _dispersion(entries)
     runs = []
     for run_id, d in declarations.items():
         if project is not None and d["project"] != project:
@@ -263,9 +282,11 @@ def history(project=None) -> dict:
         if r:
             row["duplicate_of"] = r["duplicate_of"]
             selection = d["settings"]["selection"]
+            std = stats.cross_trial_std(r["moments"], trials, points["moments"], peaks["moments"])
             row["dsr_account_now"] = stats.deflated(r["moments"], trials, std)
             row["dsr_selection_now"] = stats.no_more_lenient(stats.deflated(
-                r["moments"], trials + selection["trials"], selection["sharpe_std"] / 12 ** 0.5),
+                r["moments"], trials + selection["trials"],
+                stats.floored(r["moments"], selection["sharpe_std"] / 12 ** 0.5)),
                 row["dsr_account_now"]) if selection else r["dsr"]["selection"]
         runs.append(row)
     return {"trials": trials, "logged": len(results), "runs": runs}

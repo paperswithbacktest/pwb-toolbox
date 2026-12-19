@@ -14,7 +14,7 @@ import pandas as pd
 
 from pwb import registry
 from pwb.registry import cli, journal
-from pwb.research_statistics import deflated_sharpe_ratio, estimate_sharpe
+from pwb.research_statistics import deflated_sharpe_ratio, estimate_sharpe, expected_maximum_sharpe
 
 SECRET_CODE = "SENTINEL_SECRET_SIGNAL = 42\n"
 SECRET_DATA = "ticker,price\nSENTINEL_TICKER,123.456789\n"
@@ -321,10 +321,10 @@ class Trials(Base):
         a, b = returns(1), returns(2)
         self.declare({"a": 1}).log(a)
         out = self.declare({"a": 2}).log(b)["dsr"]
-        std = np.std([estimate_sharpe(a).sharpe, estimate_sharpe(b).sharpe], ddof=1)
+        std = max(np.std([estimate_sharpe(a).sharpe, estimate_sharpe(b).sharpe], ddof=1), 60 ** -0.5)
         self.assertAlmostEqual(out["account"]["value"], deflated_sharpe_ratio(estimate_sharpe(b), std, 2))
         self.assertAlmostEqual(out["selection"]["value"], deflated_sharpe_ratio(
-            estimate_sharpe(b), 0.5 / 12 ** 0.5, 102))
+            estimate_sharpe(b), max(0.5 / 12 ** 0.5, 60 ** -0.5), 102))
         self.declare({"a": 3})
         self.assertEqual(registry.history()["runs"][1]["dsr_account_now"]["trials"], 3)
 
@@ -467,6 +467,122 @@ class Deflation(Base):
             if row["dsr_selection_now"]["status"] == "computed":
                 self.assertLessEqual(row["dsr_selection_now"]["value"],
                                      row["dsr_account_now"]["value"])
+
+
+class NearCopies(Base):
+    MU = (0.009, -0.006, -0.003, 0.0, 0.002, 0.004, -0.002, 0.001, 0.003, 0.005)
+
+    def test_quasi_clones_never_raise_a_deflated_sharpe(self):
+        registry.save_book("meta", returns(50, months=120), path=self.project)
+        self.configure("book: meta\nselection: {trials: 5, sharpe_std: 0.01}\n")
+        series = [returns(i, months=120) - 0.008 + mu for i, mu in enumerate(self.MU)]
+        for i, s in enumerate(series):
+            out = self.declare({"i": i}).log(s)
+        middle = sorted(range(10), key=lambda i: series[i].mean())[5]
+
+        def figures():
+            return [row[key]["value"] for row in registry.history()["runs"][:10]
+                    for key in ("dsr_account_now", "dsr_selection_now")]
+
+        before, alphas = figures(), []
+        for k in range(40):
+            out = self.declare({"i": middle, "seed": k}).log(series[middle] + 1e-12 * (k + 1))
+            alphas.append(out["dsr"]["alpha"]["value"])
+            after = figures()
+            for new, old in zip(after, before):
+                self.assertLessEqual(new, old + 1e-12)
+            before = after
+        for old, new in zip(alphas, alphas[1:]):
+            self.assertLessEqual(new, old * (1 + 1e-6))  # each clone's mean is 1e-12 higher
+
+    def test_dispersion_is_at_least_the_sampling_error(self):
+        series = returns(1)
+        self.declare({"a": 1}).log(series)
+        out = self.declare({"a": 2}).log(series + 1e-12)["dsr"]["account"]
+        self.assertAlmostEqual(out["value"], deflated_sharpe_ratio(
+            estimate_sharpe(series + 1e-12), 60 ** -0.5, 2))
+
+
+    def test_a_sweep_declared_first_is_not_held_against_its_first_results(self):
+        series = [returns(i) for i in range(6)]
+        runs = [self.declare({"i": i}) for i in range(6)]
+        for run, s in zip(runs, series):
+            run.log(s)
+        sharpes = [estimate_sharpe(s).sharpe for s in series]
+        held = max(np.std(sharpes[:k], ddof=1) * expected_maximum_sharpe(1.0, k) for k in range(2, 7))
+        std = max(np.std(sharpes, ddof=1), 60 ** -0.5, held / expected_maximum_sharpe(1.0, 6))
+        self.assertAlmostEqual(registry.history()["runs"][0]["dsr_account_now"]["value"],
+                               deflated_sharpe_ratio(estimate_sharpe(series[0]), std, 6))
+
+
+class Recovery(Base):
+    def failing_head(self):
+        real = journal.write_atomic
+
+        def write(path, data):
+            if path.name == "journal.head":
+                raise OSError(28, "No space left")
+            return real(path, data)
+
+        return mock.patch.object(journal, "write_atomic", write)
+
+    def test_a_head_behind_catches_up_and_truncation_is_still_seen(self):
+        self.declare()
+        with self.failing_head():
+            for k in range(3):
+                with self.assertRaises(OSError):
+                    self.declare({"k": k})
+        self.assertEqual(registry.history()["trials"], 4)  # reading catches the head up
+        path = self.tmp / "home/journal.jsonl"
+        path.write_text("".join(path.read_text().splitlines(True)[:-1]))
+        with self.assertRaises(registry.JournalError):
+            registry.history()
+
+    def test_a_partial_last_line_is_set_aside(self):
+        self.declare()
+        path = self.tmp / "home/journal.jsonl"
+        whole = path.read_bytes()
+        path.write_bytes(whole + b'{"type":"decl')
+        with self.assertWarns(registry.JournalWarning):
+            self.assertEqual(registry.history()["trials"], 1)
+        self.assertEqual(path.read_bytes(), whole)
+        aside = list((self.tmp / "home").glob("journal.partial-*"))
+        self.assertEqual([f.read_bytes() for f in aside], [b'{"type":"decl'])
+        self.declare({"x": 1})
+        # An entry the head covers, cut short, is a truncation: refused and left untouched.
+        cut = path.read_bytes()[:-5]
+        path.write_bytes(cut)
+        with self.assertRaises(registry.JournalError):
+            registry.history()
+        self.assertEqual(path.read_bytes(), cut)
+
+
+class Fingerprint(Base):
+    def test_include_exclude_and_more_code_files(self):
+        self.configure("on_duplicate: block\n"
+                       "fingerprint: {include: [params.json], exclude: ['results/*', out.yml]}\n")
+
+        def write(name, content):
+            (self.project / name).parent.mkdir(exist_ok=True)
+            (self.project / name).write_text(content)
+            self.commit(self.repo)
+
+        run = self.declare()
+        (self.project / "out.yml").write_text("new, untracked and excluded\n")
+        run.log(returns())
+        self.commit(self.repo)
+        for name in ("out.yml", "results/r.yaml"):
+            write(name, "sharpe: 2\n")
+            with self.assertRaises(registry.DuplicateRun, msg=name):
+                self.declare()
+        seen = {run.declaration["code_fingerprint"]}
+        for name in ("params.json", "model.yaml", "strat.js", "model.m", "Makefile"):
+            write(name, "v1")
+            seen.add(self.declare().declaration["code_fingerprint"])
+        self.assertEqual(len(seen), 6)
+        self.configure("fingerprint: {only: [x]}\n")
+        with self.assertRaises(registry.ConfigError):
+            self.declare()
 
 
 class Review(Base):

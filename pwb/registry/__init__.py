@@ -14,7 +14,9 @@ The package depends on numpy, pandas and PyYAML only; deflated Sharpe ratios als
 
 from .api import Run, history, init, resume, save_book
 from .errors import (ConfigError, DirtyTree, DuplicateRun, DuplicateRunWarning,
-                     JournalError, RegistryError)
+                     JournalError, JournalWarning,
+                     RegistryError)
 
 __all__ = ["init", "resume", "history", "save_book", "Run", "RegistryError", "ConfigError",
-           "DirtyTree", "DuplicateRun", "DuplicateRunWarning", "JournalError"]
+           "DirtyTree", "DuplicateRun", "DuplicateRunWarning", "JournalError",
+           "JournalWarning"]

@@ -18,5 +18,9 @@ class JournalError(RegistryError):
     pass
 
 
+class JournalWarning(UserWarning):
+    pass
+
+
 class DuplicateRunWarning(UserWarning):
     pass

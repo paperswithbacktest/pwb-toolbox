@@ -25,6 +25,7 @@ send: {config: no, notes: no, metrics: yes, repo_name: yes, subfolder: yes}   # 
 book: my-book             # optional, registered with `python -m pwb.registry book`
 on_duplicate: warn        # warn | block (block needs data= at init)
 selection: {trials: 1000, sharpe_std: 0.5}   # optional: annualised Sharpe dispersion
+fingerprint: {include: ["params.json"], exclude: ["results/*"]}   # optional
 ```
 
 ## Declare, then log
@@ -57,8 +58,11 @@ python -m pwb.registry book my-book book.csv
   code or configuration (outputs) are accepted, but the committed code must be the declared one.
 - The code fingerprint covers, in the project's sub-folder (`.pwb/` excluded), committed files
   ending in `.py .pyi .pyx .pxd .ipynb .r .jl .sql .sh .rs .c .cc .cpp .h .hpp .java .scala
-  .yml .yaml .toml .ini .cfg`, `requirements*.txt` and submodules. For a notebook, only its code
-  cells. Anything else, JSON and CSV included, does not count: pass such parameters in `config=`.
+  .js .m .yml .yaml .toml .ini .cfg`, `Makefile`, `requirements*.txt` and submodules. For a notebook, only its code
+  cells. Anything else, JSON and CSV included, does not count: pass such parameters in `config=` or add the
+  file to `fingerprint.include`. A result committed as YAML would make a rerun look new: list it
+  in `fingerprint.exclude`. Patterns are relative to the project's sub-folder, `*` also matches
+  `/`, and `exclude` wins.
 - Config values are compared as numbers (`1` and `1.0` are the same config). Dataset names start
   with a letter, revisions are identifiers without spaces, 20 datasets at most.
 - Same code, data revisions and config is a duplicate. With `block`, it is refused at `init` and
@@ -72,7 +76,13 @@ python -m pwb.registry book my-book book.csv
   `alpha` (returns hedged of the book). The bar is 0.95. `selection` and `alpha` are never above
   `account`, and are not computed when it is not.
 - The dispersion across trials takes one point per distinct code and config (and per distinct
-  series): its first result. A rerun adds a trial, never a point, so it cannot raise a ratio.
+  series): its first result. A rerun adds a trial, never a point.
+- Near-copies (a dummy parameter, a tiny change in the data) do add points and narrow the
+  dispersion. So the dispersion is never under the sampling error of a null Sharpe ratio of the
+  same length, `1/sqrt(T)` (months; also for `selection` and `alpha`), and the Sharpe ratio to
+  beat never goes down: the highest one held after any logged run stays. Logging more runs can
+  only lower a run's deflated ratios. An early pair of very different runs therefore weighs on
+  what follows, mostly while there are few trials.
 
 ## What is in a payload
 
@@ -92,6 +102,9 @@ Never code, data, positions or return series.
   them to a third party.
 - The journal is hash-chained and its head is kept in a second file, `journal.head`: edits and
   truncations are detected. Someone who rewrites both files (or deletes both) is not.
+- An incomplete last line, left by an interrupted write, is moved to `journal.partial-*` with a
+  warning. If writing the head fails, it catches up later; until then, removing the entries it
+  does not yet cover goes unnoticed.
 - A commit that changes a code comment and the data at once makes a rerun look like a new point.
 - Git-ignored files are not fingerprinted.
 - Linux and macOS only.

@@ -6,11 +6,12 @@ import hashlib
 import json
 import os
 import tempfile
+import warnings
 from pathlib import Path
 
 import pandas as pd
 
-from .errors import JournalError
+from .errors import JournalError, JournalWarning
 
 
 def location() -> Path:
@@ -42,38 +43,56 @@ def lock():
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
-def _raw_lines() -> list:
+def _split_lines() -> tuple:
+    """(complete lines, unterminated tail)."""
     path = location() / "journal.jsonl"
-    if not path.exists():
-        return []
-    content = path.read_bytes()
-    if content and not content.endswith(b"\n"):
-        raise JournalError(f"{path} ends with an incomplete line")
-    return content.split(b"\n")[:-1]
+    content = path.read_bytes() if path.exists() else b""
+    *lines, tail = content.split(b"\n")
+    return lines, tail
 
 
-def _check_head(lines) -> None:
-    """``journal.head`` holds the length of the journal and the hash of its last line, which the
-    chain alone cannot check: a truncated journal or an edited last line is refused. One line
-    more than the head is an append interrupted before the head was written."""
+def _check_head(lines) -> int:
+    """``journal.head`` holds a length of the journal and the hash of the line ending there,
+    which the chain alone cannot check: a truncated journal or an edited last line is refused.
+    A head behind the journal (its writes failed) is fine as long as that line is unchanged.
+    Returns the number of lines the head vouches for."""
     path = location() / "journal.head"
     if not path.exists():
         if len(lines) > 1:
             raise JournalError(f"{path} is missing")
-        return
+        return 0
     try:
         head = json.loads(path.read_bytes())
         count, digest = int(head["count"]), head["sha256"]
     except (ValueError, KeyError, TypeError):
         raise JournalError(f"{path} is not readable") from None
-    if not 1 <= count <= len(lines) <= count + 1 or sha256(lines[count - 1]) != digest:
+    if not 0 <= count <= len(lines) or (count and sha256(lines[count - 1]) != digest):
         raise JournalError("the journal does not match its head: lines were removed or edited")
+    return count
+
+
+def _write_head(count, digest) -> None:
+    write_atomic(home() / "journal.head",
+                 canonical({"count": count, "sha256": digest}).encode())
+
+
+def _set_aside(tail) -> None:
+    """Move an unterminated last line, left by an interrupted write, to a file of its own."""
+    fd, target = tempfile.mkstemp(dir=home(), prefix="journal.partial-")
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(tail)
+        handle.flush()
+        os.fsync(handle.fileno())
+    path = home() / "journal.jsonl"
+    os.truncate(path, path.stat().st_size - len(tail))
+    warnings.warn(f"the journal ended with an incomplete line, moved to {target}",
+                  JournalWarning, stacklevel=2)
 
 
 def read() -> list:
     """All entries, checking the hash chain and its head. Call under ``lock()``."""
     entries, previous = [], None
-    lines = _raw_lines()
+    lines, tail = _split_lines()
     for number, raw in enumerate(lines, 1):
         try:
             entry = json.loads(raw)
@@ -83,7 +102,12 @@ def read() -> list:
             raise JournalError(f"journal chain broken at line {number}: a past entry was edited")
         previous = sha256(raw)
         entries.append(entry)
-    _check_head(lines)
+    count = _check_head(lines)
+    if tail:  # only once the complete lines are known to be all there
+        _set_aside(tail)
+    if count < len(lines):
+        with contextlib.suppress(OSError):  # the next append writes it anyway
+            _write_head(len(lines), previous)
     return entries
 
 
@@ -97,7 +121,9 @@ def snapshot() -> list:
 
 def append(entry: dict) -> None:
     """Append one entry. Call under ``lock()``, after ``read()``."""
-    lines = _raw_lines()
+    lines, _ = _split_lines()
+    if not lines and not (location() / "journal.head").exists():
+        _write_head(0, None)  # so that a journal never exists without a head
     entry = dict(entry, prev_sha256=sha256(lines[-1]) if lines else None)
     line = canonical(entry).encode()
     data = line + b"\n"
@@ -108,8 +134,7 @@ def append(entry: dict) -> None:
         os.fsync(fd)
     finally:
         os.close(fd)
-    write_atomic(home() / "journal.head",
-                 canonical({"count": len(lines) + 1, "sha256": sha256(line)}).encode())
+    _write_head(len(lines) + 1, sha256(line))
 
 
 def write_atomic(path: Path, data: bytes) -> None:
@@ -117,6 +142,8 @@ def write_atomic(path: Path, data: bytes) -> None:
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
     with os.fdopen(fd, "wb") as handle:
         handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
     os.replace(tmp, path)
 
 

@@ -49,7 +49,7 @@ def load(path) -> dict:
         raise ConfigError(f"invalid YAML in {path}: {error}") from None
     if not isinstance(raw, dict):
         raise ConfigError(f"{path} must be a mapping")
-    unknown = set(raw) - {"project", "send", "book", "on_duplicate", "selection"}
+    unknown = set(raw) - {"project", "send", "book", "on_duplicate", "selection", "fingerprint"}
     if unknown:
         raise ConfigError(f"unknown keys in {path}: {sorted(map(str, unknown))}")
     send = raw.get("send") or {}
@@ -68,6 +68,11 @@ def load(path) -> dict:
               and 0 < selection["sharpe_std"] < math.inf)
         if not ok:
             raise ConfigError("selection needs trials (integer) and sharpe_std (annualised, > 0)")
+    fingerprint = raw.get("fingerprint") or {}
+    if not isinstance(fingerprint, dict) or set(fingerprint) - {"include", "exclude"} or not all(
+            isinstance(v, list) and all(isinstance(x, str) and x for x in v)
+            for v in fingerprint.values()):
+        raise ConfigError("fingerprint accepts include and exclude, each a list of file patterns")
     book = raw.get("book")
     return {
         "project": name(raw.get("project"), "project"),
@@ -75,6 +80,7 @@ def load(path) -> dict:
         "book": None if book is None else name(book, "book"),
         "on_duplicate": on_duplicate,
         "selection": selection,
+        "fingerprint": {key: fingerprint.get(key, []) for key in ("include", "exclude")},
     }
 
 
