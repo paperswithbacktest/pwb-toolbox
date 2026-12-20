@@ -9,15 +9,16 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import api, sync
+from . import api, qa, sync
 from . import config as cfg
 from .errors import RegistryError
 
 TEMPLATE = """project: {project}
 # What the payload may contain. Code, data and positions are never included; monthly returns
 # only with series: yes (they draw the charts of "My experiments", seen by you alone).
-# why and fails_if are never sent. names: run names; config: scalar parameters.
-send: {{config: no, names: yes, metrics: yes, repo_name: no, subfolder: no, series: no}}
+# why and fails_if are never sent. names: run names; config: scalar parameters; questions: the
+# words of your questions, sub-questions and conclusions.
+send: {{config: no, names: yes, metrics: yes, repo_name: no, subfolder: no, series: no, questions: no}}
 # book: my-book           # a local series: python -m pwb.registry book my-book returns.csv
 on_duplicate: warn        # warn | block
 sync: no                  # yes: send to "My experiments" at declare and log (PWB_API_KEY)
@@ -50,12 +51,45 @@ def cell(block, key="value") -> str:
     return "-" if value is None else f"{value:.2f}"
 
 
+ORDER = ("in_progress", "not_started", "frozen", "done", "ko")
+
+
+def show_questions(found, runs) -> set:
+    """The questions, the open ones first; returns the runs they cover."""
+    by_id = {r["run_id"]: r for r in runs}
+    covered = set()
+    for q in sorted(found, key=lambda q: ORDER.index(q["status"])):
+        print(f"[{q['status']}] {q['question_id']} {q['title']}")
+        if q["conclusion"]:
+            print(f"    conclusion: {q['conclusion']}")
+        for number, item in enumerate(q["items"], 1):
+            run = by_id.get(item.get("run_id"))
+            covered.add(item.get("run_id"))
+            parts = [f"    {number}. {item['text']}"]
+            if item.get("answer"):
+                parts.append(item["answer"])
+            if run and run["result"]:
+                parts.append(f"sharpe {cell(run['result'].get('metrics'), 'sharpe')}, "
+                             f"dsr {cell(run.get('dsr_account_now'))} (run {run['run_id']})")
+            elif run:
+                parts.append(f"run {run['run_id']} has no result")
+            elif not item.get("answer"):
+                parts.append("not tested yet")
+            print(" | ".join(parts))
+    return covered
+
+
 def show(history) -> None:
     print(f"{history['trials']} trials on this account (all projects), {history['logged']} logged")
+    covered = show_questions(history.get("questions", []), history["runs"])
+    if covered:
+        print("\nruns without a question:")
     header = ("run", "project", "name", "declared (local)", "verdict", "sharpe", "alpha_t", "corr_book",
               "nearest", "dsr_account", "dsr_sel", "duplicate_of")
     rows = [header]
     for run in history["runs"]:
+        if run["run_id"] in covered:
+            continue
         r = run["result"] or {}
         rows.append((
             run["run_id"], run["project"], run["name"], run["declared_at"], run["verdict"] or "-",
@@ -98,6 +132,27 @@ def parser() -> argparse.ArgumentParser:
     p = sub.add_parser("history", help="list runs and trial counts")
     p.add_argument("--project")
     p.add_argument("--json", action="store_true")
+    p = sub.add_parser("question", help="open a question, add or answer a sub-question, set its status")
+    q = p.add_subparsers(dest="action", required=True)
+    a = q.add_parser("open", help="prints the id of the new question")
+    a.add_argument("title")
+    a = q.add_parser("ask", help="add a sub-question")
+    a.add_argument("question_id")
+    a.add_argument("text")
+    a.add_argument("--answer")
+    a.add_argument("--run")
+    a = q.add_parser("answer", help="answer sub-question NUMBER")
+    a.add_argument("question_id")
+    a.add_argument("number", type=int)
+    a.add_argument("answer", nargs="?")
+    a.add_argument("--run")
+    a = q.add_parser("close", help="done, with its conclusion")
+    a.add_argument("question_id")
+    a.add_argument("conclusion")
+    a = q.add_parser("status", help="set the status")
+    a.add_argument("question_id")
+    a.add_argument("status", choices=qa.STATUSES)
+    a.add_argument("--conclusion")
     p = sub.add_parser("book", help="register a local book series")
     p.add_argument("name")
     p.add_argument("returns", help="CSV: date,return (excess)")
@@ -158,7 +213,21 @@ def run(args) -> int:
         elif args.command == "check":
             api.resume(args.run_id).check(args.gate, args.passed == "yes")
             print(f"{args.gate}: {args.passed} recorded for run {args.run_id}")
+        elif args.command == "question":
+            if args.action == "open":
+                print(qa.question(args.title).id)
+                return 0
+            found = qa.open_question(args.question_id)
+            if args.action == "ask":
+                print(found.ask(args.text, answer=args.answer, run=args.run))
+            elif args.action == "answer":
+                found.answer(args.number, args.answer, run=args.run)
+            elif args.action == "close":
+                found.close(args.conclusion)
+            else:
+                found.set_status(args.status, args.conclusion)
         elif args.command == "history":
+            qa.pull_quietly()
             history = api.history(args.project)
             print(json.dumps(history, indent=2)) if args.json else show(history)
         elif args.command == "push":

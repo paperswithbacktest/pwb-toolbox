@@ -3,6 +3,13 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
+## 0.2.19 (2026-12-20)
+
+- `pwb.registry`: questions, their sub-questions and the runs that answer them
+  (`registry.question(...)`, `python -m pwb.registry question ...`); `history` lists them first.
+  They are sent to "My experiments" only with the new `send:` key `questions` (default `no`),
+  where their status can also be changed by hand.
+
 ## 0.2.18 (2026-12-20)
 
 `pwb.backtesting` is unchanged since 0.2.15.
