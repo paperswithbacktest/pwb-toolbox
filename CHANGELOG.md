@@ -3,6 +3,14 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
+## Unreleased
+
+- `run_strategy` at the default cash rate: a strategy whose every `add_cash` call says
+  `kind="cost"` is now paid the bill (it was left without it, as if it credited interest). Calls
+  without `kind` behave as before.
+- Fix: a strategy reaching `add_cash` through `getattr(broker, "add_cash")` was not detected and
+  its interest was paid twice (two published cards). It is now left without the harness's rate.
+
 ## 0.2.18 (2026-12-20)
 
 `pwb.backtesting` is unchanged since 0.2.15.

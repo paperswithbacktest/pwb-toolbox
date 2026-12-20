@@ -60,6 +60,45 @@ class SelfCreditingByMixin(_Mixin, Idle):
         self.credit()
 
 
+class DeclaredCosts(Idle):
+    """Debits a fee and says so: ``kind="cost"``, by keyword and by position."""
+
+    def next(self):
+        super().next()
+        self.broker.add_cash(-1.0, kind="cost")
+        self.broker.add_cash(-1.0, "cost")
+
+
+class UndeclaredDebit(Idle):
+    def next(self):
+        super().next()
+        self.broker.add_cash(-1.0)
+
+
+class CostAndCredit(DeclaredCosts):
+    """Costs declared, plus its own interest: one undeclared call keeps the rate off."""
+
+    def next(self):
+        super().next()
+        self.broker.add_cash(self.broker.getcash() * BILL / 252)
+
+
+class CreditsThroughAnAlias(Idle):
+    """As two published cards do: ``getattr(self.broker, "add_cash", None)``."""
+
+    def next(self):
+        super().next()
+        add_cash = getattr(self.broker, "add_cash", None)
+        add_cash(self.broker.getcash() * BILL / 252)
+
+
+class CostThenAlias(Idle):
+    def next(self):
+        super().next()
+        self.broker.add_cash(-1.0, kind="cost")
+        getattr(self.broker, "add_cash")(1.0)
+
+
 class MentionsItOnly(Idle):
     """Says ``add_cash`` in a docstring and a string, never calls it."""
 
@@ -212,6 +251,33 @@ class TheRateIsNotCountedTwice(unittest.TestCase):
         self.assertFalse(be._credits_cash_itself(Idle))
         self.assertFalse(be._credits_cash_itself(MentionsItOnly))
         self.assertFalse(be._credits_cash_itself(BaseStrategy))
+
+
+class DeclaredCostsKeepTheRate(unittest.TestCase):
+    def test_a_book_that_only_pays_declared_costs_earns_the_bill(self):
+        with _no_env():
+            paid = _run(DeclaredCosts)
+            off = _run(DeclaredCosts, cash_rate=None)
+        self.assertEqual(paid.run_report["cash_rate"]["resolved"], "tbill")
+        interest = paid.run_report["cash_interest"]["total"]
+        self.assertGreater(interest, 0)
+        self.assertAlmostEqual(_nav(paid)[-1] - _nav(off)[-1], interest, delta=0.01 * interest)
+
+    def test_anything_else_keeps_the_rate_off(self):
+        for cls in (UndeclaredDebit, CostAndCredit, CreditsThroughAnAlias, CostThenAlias):
+            with self.subTest(cls.__name__):
+                self.assertTrue(be._credits_cash_itself(cls))
+        self.assertFalse(be._credits_cash_itself(DeclaredCosts))
+
+    def test_a_credit_through_an_alias_is_not_paid_twice(self):
+        with _no_env():
+            default = _run(CreditsThroughAnAlias)
+            off = _run(CreditsThroughAnAlias, cash_rate=None)
+        self.assertEqual(list(_nav(default)), list(_nav(off)))
+
+    def test_a_source_that_cannot_be_read_keeps_the_rate_off(self):
+        with mock.patch.object(be.inspect, "getsource", side_effect=OSError):
+            self.assertTrue(be._credits_cash_itself(DeclaredCosts))
 
 
 class TheFuturesPath(unittest.TestCase):
