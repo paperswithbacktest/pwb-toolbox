@@ -71,6 +71,7 @@ class QuestionsTest(test_registry.Base):
         self.assertGreater(after["revision"], before["revision"])
         history = {r["run_id"]: r for r in registry.history()["runs"]}
         self.assertEqual(after["items"][0]["dsr"], history[first.id]["dsr_account_now"]["value"])
+        self.assertEqual(after["account_dsr"], {i: r["dsr_account_now"]["value"] for i, r in history.items()})
 
     def test_no_dsr_when_metrics_are_not_sent(self):
         self.configure("send: {questions: yes, metrics: no}\n")

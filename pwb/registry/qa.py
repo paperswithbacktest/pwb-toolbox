@@ -50,11 +50,18 @@ def _payload(entry, entries) -> dict:
     """What is sent: the whole question, with each run's DSR over all the trials so far."""
     send = entry["settings"]["send"]
     history = api.history()
-    dsr = {r["run_id"]: (r.get("dsr_account_now") or {}).get("value") for r in history["runs"]}
+    # Of every run whose own metrics may be sent: the site cannot recompute a figure
+    # over all the trials, and the one logged with a run ages as trials are added.
+    declared = {e["run_id"]: e for e in entries if e.get("type") == "declaration"}
+    dsr = {}
+    for r in history["runs"]:
+        value = (r.get("dsr_account_now") or {}).get("value")
+        if value is not None and declared[r["run_id"]]["settings"]["send"]["metrics"]:
+            dsr[r["run_id"]] = value
     items = []
     for item in entry["items"]:
         out = dict(item)
-        if send["metrics"] and dsr.get(item.get("run_id")) is not None:
+        if send["metrics"] and item.get("run_id") in dsr:
             out["dsr"] = dsr[item["run_id"]]
         items.append(out)
     return {
@@ -63,6 +70,7 @@ def _payload(entry, entries) -> dict:
         # Grows with the journal, so the site keeps the latest and ignores a late one.
         "revision": len(entries), "conclusion": entry["conclusion"],
         "trials": history["trials"], "items": items, "updated_at": entry["updated_at"],
+        "account_dsr": dict(list(dsr.items())[-2000:]) if send["metrics"] else {},
         "clock": "local",
     }
 
