@@ -3,6 +3,13 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
+## Unreleased
+
+- Fix: `load_dataset` on a dataset that publishes several generations (`WorldModel-Identifiers`,
+  `WorldModel-Entities`, `WorldModel-Edges`) returned every generation stacked, each row repeated.
+  It now reads the current one named by `manifest.json`. `all_generations=True` gives the previous
+  behaviour. `pwb.world_model` already read the current generation.
+
 ## 0.2.16 (2026-12-19)
 
 The local experiment registry (#158, #159, #160). `pwb.backtesting` is unchanged since 0.2.15: the

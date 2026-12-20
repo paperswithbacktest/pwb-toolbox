@@ -160,6 +160,14 @@ bond_excess_return(["IT10Y", "US10Y"], frequency="M")          # excess over the
   yield in the catalogue. `missing="raise"` (default) names them, `"nan"` leaves their carry
   NaN, `"spot"` gives them none and warns (`CarryRateWarning`).
 
+## Datasets with several generations: `all_generations`
+
+The World Model tables publish a whole new copy at each build and keep the earlier ones.
+`load_dataset` reads the current one only, the one the repository's `manifest.json` names (for
+`WorldModel-Edges`, the current one of each family). `all_generations=True` reads every copy: a
+row is then repeated once per generation that holds it. It is for comparing builds; a
+point-in-time read does not need it, as each generation carries the dated history (`known_at`).
+
 ## Reading an older revision: `PWB_DATASET_REVISIONS`
 
 `PWB_DATASET_REVISIONS="Name=sha,Name=sha"` makes `load_dataset`, `get_pricing` and the

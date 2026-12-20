@@ -201,3 +201,11 @@ variable, reads a local build instead of the Hub: one sub-directory per table,
 holding the Parquet shards or several generations with a `manifest.json` each
 (the newest is read). Shards are named after the year of `known_at`; a read
 never opens a shard from after its cutoff.
+
+## Reading a table with `load_dataset`
+
+`load_dataset("WorldModel-Identifiers")` returns the raw rows of the current generation, without
+the reading rules above. `all_generations=True` adds the superseded generations (column
+`vintage`), including rows that a later build corrected or withdrew: do not resolve an identifier
+on that mix.
+

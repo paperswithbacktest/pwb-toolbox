@@ -20,6 +20,7 @@ import pyarrow.parquet as pq
 import requests
 from tqdm import tqdm
 
+from . import generations as _generations
 from . import prepared_cache as _prepared
 from . import revisions as _revisions
 from .revisions import DatasetRevisionError  # noqa: F401  (re-exported)
@@ -1384,10 +1385,31 @@ def _pwb_shard_sources(dataset_name: str, split: str, pwb_api_key: str, window) 
     if not files:
         raise ValueError(f"No files available for dataset '{dataset_name}' and split '{split}'")
 
+    files = _api_current_generation(dataset_name, split, files)
     files = _shards_in_window(files, window, dataset_name)
     if not files:
         return []
     return _api_fetch_all(dataset_name, files, index, root)
+
+
+def _api_current_generation(dataset_name: str, split: str, urls: list) -> list:
+    """The URLs of ``urls`` without the superseded generations.
+
+    ``manifest.json`` is read through the API at the revision of the listed
+    files; ``_api_file_path`` names each URL's path in the repository.
+    """
+    if _generations.ALL_GENERATIONS.get():
+        return urls
+    paths = [_api_file_path(url, dataset_name)[0] for url in urls]
+    if not _generations.has_generations(paths):
+        return urls
+    first = next(u for u, p in zip(urls, paths) if _generations.has_generations([p]))
+    parsed = urlparse(first)
+    prefix = f"/v1/datasets/{dataset_name}/"
+    content = _http_get(parsed._replace(path=prefix + _generations.MANIFEST).geturl())
+    with tempfile.TemporaryDirectory() as directory:
+        selected = _generations.parse_manifest(dataset_name, content, directory)
+    return _keep_current(dataset_name, split, urls, paths, selected)
 
 
 def _list_hf_split_parquet_files(repo_files: list[str], split: str) -> list[str]:
@@ -1635,6 +1657,7 @@ def _hf_shard_sources(dataset_name: str, split: str, hf_token: str, window) -> l
     parquet_files = _list_hf_split_parquet_files(repo_files, split)
     if not parquet_files:
         raise ValueError(f"No parquet files found for split '{split}' in dataset '{repo_id}'.")
+    parquet_files = _hub_current_generation(dataset_name, split, hf_token, sha, parquet_files)
     # Only the shards of the window are downloaded: a month of 1-minute stock
     # bars is ~350 MB, the whole table ~75 GB.
     parquet_files = _shards_in_window(parquet_files, window, dataset_name)
@@ -1653,6 +1676,35 @@ def _hf_shard_sources(dataset_name: str, split: str, hf_token: str, window) -> l
         for file_name in iterator
     ]
     return local_files
+
+
+def _hub_current_generation(dataset_name: str, split: str, hf_token: str, sha: str, files: list) -> list:
+    """``files`` without the superseded generations (see :mod:`pwb.datasets.generations`)."""
+    if _generations.ALL_GENERATIONS.get() or not _generations.has_generations(files):
+        return files
+    try:
+        manifest = hf_hub_download(
+            repo_id=f"paperswithbacktest/{dataset_name}",
+            repo_type="dataset",
+            filename=_generations.MANIFEST,
+            revision=sha,
+            token=hf_token,
+        )
+    except Exception as exc:  # noqa: BLE001 - never fall back to every generation
+        raise ValueError(_generations._unreadable(dataset_name, type(exc).__name__)) from exc
+    selected = _generations.current_files(dataset_name, manifest)
+    return _keep_current(dataset_name, split, files, files, selected)
+
+
+def _keep_current(dataset_name: str, split: str, files: list, paths: list, selected: set) -> list:
+    """The ``files`` whose repository path (in ``paths``) is in ``selected``."""
+    kept = [f for f, path in zip(files, paths) if path in selected]
+    if not kept:
+        raise ValueError(
+            f"No parquet files found for split '{split}' in the current generation of "
+            f"'{dataset_name}'."
+        )
+    return kept
 
 
 def shard_sources(path, start=None, end=None, *, split="train", use_hf=False):
@@ -2529,6 +2581,7 @@ def load_dataset(
     *,
     split="train",
     nominal=False,
+    all_generations=False,
 ):
     """Load a PWB dataset as a pandas DataFrame.
 
@@ -2586,6 +2639,15 @@ def load_dataset(
         ``Stocks-Daily-Splits`` ratios dated after it; see
         :mod:`pwb.datasets.nominal`). What a filter or a sort on a price
         *level* must read. The other columns are those ``adjust`` gives.
+
+    all_generations : bool, optional
+        Some datasets (the World Model tables) publish a whole new copy of
+        the table at each build and keep the earlier ones; only the current
+        one, named by the repository's ``manifest.json``, is read. ``True``
+        reads every generation: a row is then repeated once per generation it
+        belongs to, told apart by the ``vintage`` column. Point-in-time reads
+        do not need it (``known_at`` is in each generation); it is for
+        comparing builds. To replay one build, pin the dataset revision.
 
     Without ``start``, ``end`` and ``columns`` the behaviour is unchanged. A
     minute dataset loaded without ``start``/``end`` still loads, but warns
@@ -2661,6 +2723,7 @@ def load_dataset(
     # than an argument, for the same reason as ``bounds``; a loader that
     # ignores it reads every shard, and ``get_pricing`` cuts the dates anyway.
     loader_token = _LOADER_SHARD_WINDOW.set(shard_window)
+    generations_token = _generations.ALL_GENERATIONS.set(bool(all_generations))
     try:
         if pwb_api_key and not use_hf:
             df = _load_dataset_from_pwb(path, split=split, pwb_api_key=pwb_api_key, symbols=read_filter, **bounds)
@@ -2670,6 +2733,7 @@ def load_dataset(
                 raise ValueError("Set PWB_API_KEY or HF_ACCESS_TOKEN to load datasets.")
             df = _load_dataset_from_hf(path, split=split, hf_token=hf_token, symbols=read_filter, **bounds)
     finally:
+        _generations.ALL_GENERATIONS.reset(generations_token)
         _LOADER_SHARD_WINDOW.reset(loader_token)
 
     if "date" in df.columns:
