@@ -415,16 +415,16 @@ class Payload(Base):
             self.assertNotIn(repr(float(value)), text)
         self.assertLess(len(sent), 40)
         declared = self.outbox(run.id, "declaration")
-        self.assertEqual(declared["repo"], "me/secretrepo")
-        self.assertEqual(declared["subfolder"], "strategies/alloc")
-        for key in ("config", "why", "fails_if", "name"):
+        self.assertEqual((declared["repo"], declared["subfolder"]), ("masked", "masked"))
+        for key in ("config", "why", "fails_if"):
             self.assertEqual(declared[key], "masked")
+        self.assertEqual(declared["name"], run.declaration["name"])
         self.assertIn("alpha_t", self.outbox(run.id, "result")["book"])
 
-    def test_notes_and_config_are_sent_on_request(self):
+    def test_config_is_sent_on_request_and_free_text_never(self):
         run, _, _ = self.run_one("send: {notes: yes, config: yes}\n")
         declared = self.outbox(run.id, "declaration")
-        self.assertEqual(declared["why"], run.declaration["why"])  # as written, never cleaned
+        self.assertEqual((declared["why"], declared["fails_if"]), ("masked", "masked"))
         self.assertEqual(declared["config"]["lookback"], 252)
 
     def test_only_scalar_parameters_are_sent(self):
@@ -446,10 +446,11 @@ class Payload(Base):
             with self.assertRaises(registry.ConfigError):
                 self.declare(data=data)
 
-    def test_nearest_name_needs_both_runs_to_send_notes(self):
+    def test_nearest_name_needs_both_runs_to_send_names(self):
         base = returns(1)
+        self.configure("send: {names: no}\n")
         self.declare({"a": 1}, name="hidden-name").log(base)
-        self.configure("send: {notes: yes}\n")
+        self.configure("")
         run = self.declare({"a": 2})
         run.log(base + returns(2) * 0.05)
         self.assertNotIn("name", self.outbox(run.id, "result")["nearest"])

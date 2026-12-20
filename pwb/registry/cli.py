@@ -16,8 +16,8 @@ from .errors import RegistryError
 TEMPLATE = """project: {project}
 # What the payload may contain. Code, data and positions are never included; monthly returns
 # only with series: yes (they draw the charts of "My experiments", seen by you alone).
-# notes (why, fails_if, run names) are sent as written; config sends scalar parameters only.
-send: {{config: no, notes: no, metrics: yes, repo_name: yes, subfolder: yes, series: no}}
+# why and fails_if are never sent. names: run names; config: scalar parameters.
+send: {{config: no, names: yes, metrics: yes, repo_name: no, subfolder: no, series: no}}
 # book: my-book           # a local series: python -m pwb.registry book my-book returns.csv
 on_duplicate: warn        # warn | block
 sync: no                  # yes: send to "My experiments" at declare and log (PWB_API_KEY)

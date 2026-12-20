@@ -2,7 +2,7 @@
  {
   "clock": "local",
   "code_fingerprint": "7936f064585cfaabfabdc885f0234ed0cdc67e2fe9c8fcc8151628161e788d08",
-  "commit": "f86f95e4eb7462702523b6b2ae0b2b9e822b0ec2",
+  "commit": "65a627745f28ee4b3f92b2bb640345370cf36ff5",
   "config": {
    "lookback": 252,
    "weights": "masked"
@@ -10,16 +10,16 @@
   "data": {
    "ETF": "r1"
   },
-  "declared_at": "2026-12-20T11:53:47Z",
+  "declared_at": "2026-12-20T12:26:55Z",
   "duplicate_of": null,
-  "fails_if": "fails",
+  "fails_if": "masked",
   "name": "full-0",
   "project": "allocation",
-  "repo": "secretrepo",
-  "run_id": "d6777f053a6b",
-  "subfolder": "strategies/alloc",
+  "repo": "masked",
+  "run_id": "ddb1f084a01c",
+  "subfolder": "masked",
   "type": "declaration",
-  "why": "why"
+  "why": "masked"
  },
  {
   "book": {
@@ -56,7 +56,7 @@
    "threshold": 0.95
   },
   "duplicate_of": null,
-  "logged_at": "2026-12-20T11:53:47Z",
+  "logged_at": "2026-12-20T12:26:55Z",
   "metrics": {
    "annual_return": 0.12628386154877091,
    "annual_volatility": 0.0940533335413014,
@@ -70,7 +70,7 @@
    "reason": "no other logged run",
    "status": "not compared"
   },
-  "run_id": "d6777f053a6b",
+  "run_id": "ddb1f084a01c",
   "trials": {
    "account": 1,
    "clusters": 1,
@@ -81,23 +81,23 @@
  {
   "clock": "local",
   "code_fingerprint": "7936f064585cfaabfabdc885f0234ed0cdc67e2fe9c8fcc8151628161e788d08",
-  "commit": "f86f95e4eb7462702523b6b2ae0b2b9e822b0ec2",
+  "commit": "65a627745f28ee4b3f92b2bb640345370cf36ff5",
   "config": {
    "lookback": 126
   },
   "data": {
    "ETF": "r1"
   },
-  "declared_at": "2026-12-20T11:53:47Z",
+  "declared_at": "2026-12-20T12:26:56Z",
   "duplicate_of": null,
-  "fails_if": "fails",
+  "fails_if": "masked",
   "name": "full-1",
   "project": "allocation",
-  "repo": "secretrepo",
-  "run_id": "95f9d198453e",
-  "subfolder": "strategies/alloc",
+  "repo": "masked",
+  "run_id": "44d5b3c9d1d4",
+  "subfolder": "masked",
   "type": "declaration",
-  "why": "why"
+  "why": "masked"
  },
  {
   "book": {
@@ -135,7 +135,7 @@
    "threshold": 0.95
   },
   "duplicate_of": null,
-  "logged_at": "2026-12-20T11:53:47Z",
+  "logged_at": "2026-12-20T12:26:56Z",
   "metrics": {
    "annual_return": 0.07697696285419364,
    "annual_volatility": 0.09047343451809091,
@@ -153,7 +153,7 @@
    "other_runs": 1,
    "status": "compared"
   },
-  "run_id": "95f9d198453e",
+  "run_id": "44d5b3c9d1d4",
   "trials": {
    "account": 2,
    "clusters": 2,
@@ -165,23 +165,23 @@
  {
   "clock": "local",
   "code_fingerprint": "7936f064585cfaabfabdc885f0234ed0cdc67e2fe9c8fcc8151628161e788d08",
-  "commit": "f86f95e4eb7462702523b6b2ae0b2b9e822b0ec2",
+  "commit": "65a627745f28ee4b3f92b2bb640345370cf36ff5",
   "config": {
    "lookback": 126
   },
   "data": {
    "ETF": "r1"
   },
-  "declared_at": "2026-12-20T11:53:47Z",
-  "duplicate_of": "95f9d198453e",
-  "fails_if": "fails",
+  "declared_at": "2026-12-20T12:26:56Z",
+  "duplicate_of": "44d5b3c9d1d4",
+  "fails_if": "masked",
   "name": "again",
   "project": "allocation",
-  "repo": "secretrepo",
-  "run_id": "ff999e495728",
-  "subfolder": "strategies/alloc",
+  "repo": "masked",
+  "run_id": "649654171739",
+  "subfolder": "masked",
   "type": "declaration",
-  "why": "why"
+  "why": "masked"
  },
  {
   "book": {
@@ -218,8 +218,8 @@
    },
    "threshold": 0.95
   },
-  "duplicate_of": "95f9d198453e",
-  "logged_at": "2026-12-20T11:53:47Z",
+  "duplicate_of": "44d5b3c9d1d4",
+  "logged_at": "2026-12-20T12:26:56Z",
   "metrics": {
    "annual_return": 0.07697696285419364,
    "annual_volatility": 0.09047343451809091,
@@ -237,7 +237,7 @@
    "other_runs": 2,
    "status": "compared"
   },
-  "run_id": "ff999e495728",
+  "run_id": "649654171739",
   "trials": {
    "account": 3,
    "clusters": 2,
@@ -248,19 +248,19 @@
  {
   "clock": "local",
   "code_fingerprint": "7936f064585cfaabfabdc885f0234ed0cdc67e2fe9c8fcc8151628161e788d08",
-  "commit": "3e47630fd7948313117ec34ed42ab272d0a34214",
+  "commit": "9a3f31917090a42878fdac59490b18d2ba450558",
   "config": "masked",
   "data": {
    "ETF": "r1"
   },
-  "declared_at": "2026-12-20T11:53:48Z",
+  "declared_at": "2026-12-20T12:26:56Z",
   "duplicate_of": null,
   "fails_if": "masked",
-  "name": "masked",
+  "name": "90d5d255ed91",
   "project": "allocation",
-  "repo": "secretrepo",
-  "run_id": "9c44df96ca3b",
-  "subfolder": "strategies/alloc",
+  "repo": "masked",
+  "run_id": "90d5d255ed91",
+  "subfolder": "masked",
   "type": "declaration",
   "why": "masked"
  },
@@ -289,7 +289,7 @@
    "threshold": 0.95
   },
   "duplicate_of": null,
-  "logged_at": "2026-12-20T11:53:48Z",
+  "logged_at": "2026-12-20T12:26:56Z",
   "metrics": {
    "annual_return": 0.109007383837461,
    "annual_volatility": 0.08817578823587657,
@@ -303,7 +303,7 @@
    "reason": "no run with 36 common months",
    "status": "not compared"
   },
-  "run_id": "9c44df96ca3b",
+  "run_id": "90d5d255ed91",
   "trials": {
    "account": 4,
    "clusters": 3,
@@ -314,19 +314,19 @@
  {
   "clock": "local",
   "code_fingerprint": "7936f064585cfaabfabdc885f0234ed0cdc67e2fe9c8fcc8151628161e788d08",
-  "commit": "8a06d56a1d72d39763853b82013c0924ac953c62",
+  "commit": "ca122544ada6415cac72745954f9f8f3c1630e67",
   "config": "masked",
   "data": {
    "ETF": "r1"
   },
-  "declared_at": "2026-12-20T11:53:48Z",
+  "declared_at": "2026-12-20T12:26:56Z",
   "duplicate_of": null,
   "fails_if": "masked",
-  "name": "masked",
+  "name": "e21c54199593",
   "project": "allocation",
-  "repo": "secretrepo",
-  "run_id": "b269d9c5fe14",
-  "subfolder": "strategies/alloc",
+  "repo": "masked",
+  "run_id": "e21c54199593",
+  "subfolder": "masked",
   "type": "declaration",
   "why": "masked"
  },
@@ -336,28 +336,28 @@
    "ETF": "r1"
   },
   "duplicate_of": null,
-  "logged_at": "2026-12-20T11:53:48Z",
+  "logged_at": "2026-12-20T12:26:56Z",
   "metrics": "masked",
-  "run_id": "b269d9c5fe14",
+  "run_id": "e21c54199593",
   "type": "result",
   "verdict": "inconclusive"
  },
  {
   "clock": "local",
   "code_fingerprint": "7936f064585cfaabfabdc885f0234ed0cdc67e2fe9c8fcc8151628161e788d08",
-  "commit": "8a06d56a1d72d39763853b82013c0924ac953c62",
+  "commit": "ca122544ada6415cac72745954f9f8f3c1630e67",
   "config": "masked",
   "data": {
    "ETF": "r1"
   },
-  "declared_at": "2026-12-20T11:53:48Z",
+  "declared_at": "2026-12-20T12:26:56Z",
   "duplicate_of": null,
   "fails_if": "masked",
-  "name": "masked",
+  "name": "3185ea4b89c8",
   "project": "allocation",
-  "repo": "secretrepo",
-  "run_id": "92e8f89b8e5b",
-  "subfolder": "strategies/alloc",
+  "repo": "masked",
+  "run_id": "3185ea4b89c8",
+  "subfolder": "masked",
   "type": "declaration",
   "why": "masked"
  },
@@ -367,27 +367,27 @@
    "ETF": "r1"
   },
   "duplicate_of": null,
-  "logged_at": "2026-12-20T11:53:48Z",
+  "logged_at": "2026-12-20T12:26:56Z",
   "metrics": "masked",
-  "run_id": "92e8f89b8e5b",
+  "run_id": "3185ea4b89c8",
   "type": "result"
  },
  {
   "clock": "local",
   "code_fingerprint": "7936f064585cfaabfabdc885f0234ed0cdc67e2fe9c8fcc8151628161e788d08",
-  "commit": "25b139c5c81883d44c9bf92546b65fe9e04d6e60",
+  "commit": "477ae01196048ce68c497ea2125925680de1d50a",
   "config": "masked",
   "data": {
    "ETF": "r1"
   },
-  "declared_at": "2026-12-20T11:53:48Z",
+  "declared_at": "2026-12-20T12:26:56Z",
   "duplicate_of": null,
   "fails_if": "masked",
-  "name": "masked",
+  "name": "e329f87bdc3f",
   "project": "allocation",
-  "repo": "secretrepo",
-  "run_id": "5c912560f8fa",
-  "subfolder": "strategies/alloc",
+  "repo": "masked",
+  "run_id": "e329f87bdc3f",
+  "subfolder": "masked",
   "type": "declaration",
   "why": "masked"
  },
@@ -418,7 +418,7 @@
    "threshold": 0.95
   },
   "duplicate_of": null,
-  "logged_at": "2026-12-20T11:53:48Z",
+  "logged_at": "2026-12-20T12:26:56Z",
   "metrics": {
    "annual_return": 0.01397596933466616,
    "annual_volatility": 0.09887721205135279,
@@ -432,10 +432,11 @@
    "compared_runs": 5,
    "correlation": -0.1823283881136084,
    "months": 60,
+   "name": "3185ea4b89c8",
    "other_runs": 6,
    "status": "compared"
   },
-  "run_id": "5c912560f8fa",
+  "run_id": "e329f87bdc3f",
   "series": {
    "benchmark": [
     0.039593,
@@ -580,8 +581,8 @@
  },
  {
   "clock": "local",
-  "recorded_at": "2026-12-20T11:53:48Z",
-  "run_id": "92e8f89b8e5b",
+  "recorded_at": "2026-12-20T12:26:56Z",
+  "run_id": "3185ea4b89c8",
   "type": "verdict",
   "verdict": "passed"
  },
@@ -589,24 +590,24 @@
   "clock": "local",
   "gate": "costs",
   "passed": true,
-  "recorded_at": "2026-12-20T11:53:48Z",
-  "run_id": "5c912560f8fa",
+  "recorded_at": "2026-12-20T12:26:56Z",
+  "run_id": "e329f87bdc3f",
   "type": "check"
  },
  {
   "clock": "local",
   "code_fingerprint": "7936f064585cfaabfabdc885f0234ed0cdc67e2fe9c8fcc8151628161e788d08",
-  "commit": "25b139c5c81883d44c9bf92546b65fe9e04d6e60",
+  "commit": "477ae01196048ce68c497ea2125925680de1d50a",
   "config": "masked",
   "data": null,
-  "declared_at": "2026-12-20T11:53:48Z",
+  "declared_at": "2026-12-20T12:26:56Z",
   "duplicate_of": null,
   "fails_if": "masked",
-  "name": "masked",
+  "name": "5803618deb9a",
   "project": "allocation",
-  "repo": "secretrepo",
-  "run_id": "7d016fb1c939",
-  "subfolder": "strategies/alloc",
+  "repo": "masked",
+  "run_id": "5803618deb9a",
+  "subfolder": "masked",
   "type": "declaration",
   "why": "masked"
  }

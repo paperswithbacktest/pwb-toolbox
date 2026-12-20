@@ -1,8 +1,8 @@
 """What is sent to the site, written to ``outbox/`` (``sync`` does the sending).
 
 Payloads are built field by field from a whitelist: a journal entry is never copied, so local
-paths, settings and series cannot slip in. Free text (``why``, ``fails_if``, run names) is not
-cleaned: it is sent as written, and only with ``send: {notes: yes}``.
+paths, settings and series cannot slip in. ``why`` and ``fails_if`` are never sent: they say what
+the idea is. Run names are sent as written, unless ``send: {names: no}``.
 """
 
 import json
@@ -32,14 +32,13 @@ def config(params: dict):
 
 def declaration(entry: dict) -> dict:
     send = entry["settings"]["send"]
-    notes = send.get("notes", False)
     return {
         "type": "declaration",
         "run_id": entry["run_id"],
-        "name": entry["name"] if notes else MASKED,
+        "name": entry["name"] if send.get("names", True) else MASKED,
         "project": entry["project"],
-        "why": entry["why"] if notes else MASKED,
-        "fails_if": entry["fails_if"] if notes else MASKED,
+        "why": MASKED,
+        "fails_if": MASKED,
         "declared_at": entry["declared_at"],
         "clock": entry["clock"],
         "commit": entry["commit"],
@@ -52,8 +51,8 @@ def declaration(entry: dict) -> dict:
     }
 
 
-def result(declared: dict, entry: dict, nearest_notes=False) -> dict:
-    """``nearest_notes``: the nearest run's own settings let its name be sent."""
+def result(declared: dict, entry: dict, nearest_named=False) -> dict:
+    """``nearest_named``: the nearest run's own settings let its name be sent."""
     send = declared["settings"]["send"]
     out = {"type": "result", "run_id": entry["run_id"], "logged_at": entry["logged_at"],
            "clock": entry["clock"], "data": entry["data"], "duplicate_of": entry["duplicate_of"]}
@@ -65,7 +64,7 @@ def result(declared: dict, entry: dict, nearest_notes=False) -> dict:
             ("status", "reason", "months", "alpha_annual", "beta", "alpha_t", "correlation")
             if k in entry["book"]}
     keys = ["status", "reason", "months", "correlation", "compared_runs", "other_runs"]
-    if send.get("notes", False) and nearest_notes:
+    if send.get("names", True) and nearest_named:
         keys.append("name")
     nearest = {k: entry["nearest"][k] for k in keys if k in entry["nearest"]}
     if "reason" in book:

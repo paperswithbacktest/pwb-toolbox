@@ -29,7 +29,7 @@ from pwb.registry import cli, sync
 from test_registry import Base, returns
 
 FIXTURE = Path(__file__).parent / "fixtures" / "registry_payloads.json"
-FIXTURE_SHA256 = "f0be2b88c4c4ed45224de5d4598d40fe1225e7d096eaa9575f2881d3bd61f4a0"
+FIXTURE_SHA256 = "e0e02b62e09b187da447463e202d89ea49a3bf682cf19896a640355226184008"
 KEY = "SENTINEL-key-0123456789"
 URL = "https://paperswithbacktest.com/api/v1/me/registry/runs"
 
@@ -50,7 +50,7 @@ class Scenarios(Base):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             registry.save_book("book", returns(9), path=self.project)
-            self.configure("send: {config: yes, notes: yes}\nbook: book\n"
+            self.configure("send: {config: yes}\nbook: book\n"
                            "selection: {trials: 1000, sharpe_std: 0.5}\n")
             for seed, config in ((0, {"lookback": 252, "weights": [1, 2]}), (1, {"lookback": 126})):
                 run = self.declare(config, name=f"full-{seed}")
@@ -58,7 +58,7 @@ class Scenarios(Base):
                 runs.append(run)
             duplicate = self.declare({"lookback": 126}, name="again")
             duplicate.log(returns(1))
-            self.configure("")  # the defaults: config and notes masked, no book
+            self.configure("")  # the defaults: config masked, no book
             masked = self.declare({"a": 1})
             masked.log(returns(2, months=24))  # too short for a Deflated Sharpe ratio
             self.configure("send: {metrics: no}\n")

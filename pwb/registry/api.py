@@ -264,7 +264,7 @@ class Run:
             journal.write_atomic(_series_path(self.id), encoded)
             journal.append(entry)
         other = declarations.get(nearest.get("run_id"))
-        named = bool(other and other["settings"]["send"].get("notes", False))
+        named = bool(other and other["settings"]["send"].get("names", True))
         payload.write(payload.result(declared, entry, named))
         self.result = entry
         if declared["settings"].get("sync"):

@@ -9,8 +9,9 @@ import yaml
 from .errors import ConfigError
 
 RELATIVE = Path(".pwb") / "registry.yml"
-# What may be sent, and the default. Free text and the config stay on the machine unless asked.
-SEND = {"config": False, "notes": False, "metrics": True, "repo_name": True, "subfolder": True,
+# What may be sent, and the default. The config and the series stay on the machine unless asked;
+# why and fails_if always do. ``notes``, of 0.2.16 and 0.2.17, is read and ignored.
+SEND = {"config": False, "notes": False, "names": True, "metrics": True, "repo_name": False, "subfolder": False,
         "series": False}
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,79}\Z")
 
