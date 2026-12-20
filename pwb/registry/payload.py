@@ -48,6 +48,8 @@ def declaration(entry: dict) -> dict:
         "repo": entry["repo"] if send["repo_name"] else MASKED,
         "subfolder": entry["subfolder"] if send["subfolder"] else MASKED,
         "duplicate_of": entry["duplicate_of"],
+        # Runs declared before 0.2.20 name no question: the site no longer takes them.
+        **{k: entry[k] for k in ("question_id", "no_question") if k in entry},
     }
 
 

@@ -81,16 +81,41 @@ def save_book(name, returns, *, path=None) -> Path:
     return target
 
 
-def init(config, why, fails_if, *, data=None, name=None, path=None) -> "Run":
-    """Declare a run before computing it.
+def _question_of(question, no_question) -> dict:
+    """The question a run answers: its id, or the explicit word that it has none."""
+    from . import qa  # here: it imports this module
+    if question is not None and no_question:
+        raise ConfigError("question= and no_question=True exclude each other")
+    if question is not None:
+        question_id = getattr(question, "id", question)
+        qa._entry(question_id)  # raises when the question does not exist
+        return {"question_id": question_id}
+    if no_question:
+        return {"no_question": True}
+    open_ones = [f"  {q['question_id']}  {q['title']}" for q in qa.questions()
+                 if q["status"] in ("not_started", "in_progress")]
+    shown = "\n" + "\n".join(open_ones[:10]) if open_ones else " none yet"
+    raise ConfigError(
+        "a run needs a question. Pass question=ID (command line: --question ID); open one first "
+        'with registry.question("Does ...?") or `python -m pwb.registry question open "Does ...?"`.'
+        f" Open questions:{shown}\n"
+        "Only when the user wants a run that answers none: no_question=True (--no-question).")
 
-    ``data`` maps dataset names to revisions (``{}`` if there are none). ``path`` is where the
-    search for ``.pwb/registry.yml`` starts (default: current directory).
+
+def init(config, why, fails_if, *, question=None, no_question=False, data=None, name=None,
+         path=None) -> "Run":
+    """Declare a run before computing it, for a question (a ``Question`` or its id).
+
+    ``no_question=True`` declares a run that answers none, which is the user's choice to make:
+    the site counts it all the same. ``data`` maps dataset names to revisions (``{}`` if there
+    are none). ``path`` is where the search for ``.pwb/registry.yml`` starts (default: current
+    directory).
     """
     config_path = cfg.find(path)
     settings = cfg.load(config_path)
     config, data = cfg.params(config), cfg.revisions(data)
     why, fails_if = cfg.text(why, "why"), cfg.text(fails_if, "fails_if")
+    asked = _question_of(question, no_question)
     if settings["on_duplicate"] == "block" and data is None:
         raise ConfigError("on_duplicate: block needs data= at init to recognise a duplicate")
     root, sub = gitinfo.locate(config_path)
@@ -103,7 +128,7 @@ def init(config, why, fails_if, *, data=None, name=None, path=None) -> "Run":
         "config": config, "data": data,
         "commit": gitinfo.head(root), "code_fingerprint": gitinfo.fingerprint(root, sub, settings["fingerprint"]),
         "repo": gitinfo.repo_name(root), "repo_root": str(root), "subfolder": sub,
-        "settings": settings, "clock": "local", "duplicate_of": None,
+        "settings": settings, "clock": "local", "duplicate_of": None, **asked,
     }
     with journal.lock():
         declarations, results = _split(journal.read())
