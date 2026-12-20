@@ -267,6 +267,8 @@ class Run:
         named = bool(other and other["settings"]["send"].get("names", True))
         payload.write(payload.result(declared, entry, named))
         self.result = entry
+        from . import qa  # here: it imports this module
+        qa.publish()  # the DSR they show counts this trial
         if declared["settings"].get("sync"):
             sync.auto(self.id, declarations)
         return entry
@@ -362,4 +364,7 @@ def history(project=None) -> dict:
                 stats.floored(r["moments"], selection["sharpe_std"] / 12 ** 0.5)),
                 row["dsr_account_now"]) if selection else r["dsr"]["selection"]
         runs.append(row)
-    return {"trials": trials, "logged": len(results), "runs": runs}
+    asked = {e["question_id"]: e for e in entries if e.get("type") == "question"}
+    shown = [{k: v for k, v in q.items() if k != "settings"} for q in asked.values()
+             if project is None or q["project"] == project]
+    return {"trials": trials, "logged": len(results), "runs": runs, "questions": shown}

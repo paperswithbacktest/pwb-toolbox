@@ -21,7 +21,7 @@ several projects in several sub-folders, and several repositories share one acco
 
 ```yaml
 project: allocation
-send: {config: no, names: yes, metrics: yes, repo_name: no, subfolder: no, series: no}   # the defaults
+send: {config: no, names: yes, metrics: yes, repo_name: no, subfolder: no, series: no, questions: no}   # the defaults
 book: my-book             # optional, registered with `python -m pwb.registry book`
 on_duplicate: warn        # warn | block (block needs data= at init)
 sync: no                  # yes: send at each declaration and result
@@ -79,6 +79,31 @@ Give it to `log`, or add it later, once, with `python -m pwb.registry verdict RU
 (`registry.resume(run_id).set_verdict("rejected")`). A verdict cannot be changed or removed,
 and adding one does not touch the results. It is a value of a closed list, so it is sent
 whatever `send` says, `metrics: no` included.
+
+## Questions
+
+Group runs under the question they answer. A question holds sub-questions; each takes a short
+answer, a run, or both, and reads "not tested yet" until then.
+
+```python
+q = registry.question("Does cash instead of bonds help?")   # prints nothing; q.id
+q.ask("With cash instead of IEF?", run=run)                   # returns 1
+q.ask("Does it hold on data not read yet?")                   # not tested yet
+q.answer(1, "Only 2021-2022: it loses 0.17 in 2016-2020")
+q.close("No.")                                                # status done
+registry.open_question(q.id).set_status("frozen")
+```
+
+The same from a shell: `python -m pwb.registry question open|ask|answer|close|status`, and
+`history` lists questions first, the open ones on top.
+
+Statuses: `not_started`, `frozen`, `in_progress`, `ko`, `done`. A new question is `not_started`
+and becomes `in_progress` with its first run, unless a status was chosen.
+
+Questions stay on your machine unless `send: {questions: yes}`: their words say what the idea
+is. Once sent, the status can also be changed on "My experiments"; your code does not undo that
+unless it sets a status itself. `registry.pull()` (and `history`, when a key is set and the
+project syncs) reads such changes back.
 
 ## Instruction for your agent
 
