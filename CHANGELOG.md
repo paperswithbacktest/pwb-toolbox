@@ -3,7 +3,9 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
-## Unreleased
+## 0.2.17 (2026-12-20)
+
+`pwb.backtesting` is unchanged since 0.2.15.
 
 - Fix: `load_dataset` on a dataset that publishes several generations (`WorldModel-Identifiers`,
   `WorldModel-Entities`, `WorldModel-Edges`) returned every generation stacked, each row repeated.
