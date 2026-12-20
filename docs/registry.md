@@ -54,7 +54,7 @@ python -m pwb.registry history
 python -m pwb.registry book my-book book.csv
 ```
 
-## Market, stress and conditions to go to production
+## Market, stress and what you state about a run
 
 ```python
 run.log(returns, benchmark=spy, stress={"costs x2": slower, "1 day late": late})
@@ -65,7 +65,8 @@ run.check("paper", True)        # paper traded as expected
 
 `benchmark` is the market over the same dates, in the same units as `returns`. Each entry of
 `stress` is your backtest rerun under worse conditions; only its Sharpe ratio, annual return and
-maximum drawdown are kept. `check` states a condition, and replaces what was stated before.
+maximum drawdown are kept. `check` states a fact about the run, and replaces what was stated before. The site turns these
+into advice and rough odds; it decides nothing.
 
 ## Verdict
 
