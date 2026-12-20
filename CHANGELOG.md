@@ -3,7 +3,7 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
-## Unreleased
+## 0.2.19 (2026-12-20)
 
 - `pwb.registry`: questions, their sub-questions and the runs that answer them
   (`registry.question(...)`, `python -m pwb.registry question ...`); `history` lists them first.
