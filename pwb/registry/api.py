@@ -142,27 +142,39 @@ class Run:
         self.id = declaration["run_id"]
         self.result = None
 
-    def log(self, returns, *, rf=None, data=None, verdict=None) -> dict:
+    def log(self, returns, *, rf=None, data=None, verdict=None, benchmark=None,
+            stress=None) -> dict:
         """Record the results of this run, once.
 
         ``returns``: simple returns in excess of cash, indexed by date. Pass ``rf`` (cash return
         of each period, same dates) if ``returns`` are total returns. ``data``: revisions
         actually read, when unknown or different at ``init``. ``verdict``: what you conclude
         against ``fails_if`` ("rejected", "passed" or "inconclusive"); the site shows no
-        verdict you did not declare.
+        verdict you did not declare. ``benchmark``: returns of the market over the same dates.
+        ``stress``: ``{name: returns}``, the same backtest rerun under worse conditions (higher
+        costs, late orders). ``rf``, when given, is taken from these too.
         """
         declared = self.declaration
         if verdict is not None:
             cfg.verdict(verdict)
-        series = stats.clean(returns)
-        if rf is not None:
+        def excess(values):
+            out = stats.clean(values)
+            if rf is None:
+                return out
             cash = rf.copy()
             if getattr(cash.index, "tz", None) is not None:
                 cash.index = cash.index.tz_localize(None)
-            cash = cash.reindex(series.index)
+            cash = cash.reindex(out.index)
             if cash.isna().any():
                 raise RegistryError("rf does not cover every date of returns")
-            series = stats.clean(series - cash)
+            return stats.clean(out - cash)
+
+        series = excess(returns)
+        market = None if benchmark is None else excess(benchmark)
+        if stress is not None and (not isinstance(stress, dict) or len(stress) > cfg.MAX_STRESS):
+            raise ConfigError(f"stress maps at most {cfg.MAX_STRESS} names to returns")
+        scenarios = [stats.stressed(cfg.name(key, "stress name"), excess(value))
+                     for key, value in (stress or {}).items()]
         data = cfg.revisions(data)
         root = Path(declared["repo_root"])
         patterns = declared["settings"].get("fingerprint")
@@ -245,6 +257,7 @@ class Run:
                 "metrics": stats.summary(series), "moments": moments,
                 "alpha_moments": alpha_moments, "book": book, "nearest": nearest,
                 "dsr": dsr, "trials": counts,
+                "stress": scenarios, "series": stats.monthly_series(series, market),
             }
             if verdict is not None:
                 entry["verdict"] = verdict
@@ -282,6 +295,23 @@ class Run:
             sync.auto(self.id, declarations)
         return entry
 
+    def check(self, gate, passed) -> dict:
+        """State whether a logged run clears a condition to go to production: ``costs``
+        (its returns include trading costs), ``tradewind`` (replayed in Tradewind, no
+        unexplained gap) or ``paper`` (paper traded as expected). Stating it again replaces it."""
+        cfg.gate(gate, passed)
+        with journal.lock():
+            declarations, results = _split(journal.read())
+            if self.id not in results:
+                raise RegistryError(f"run {self.id} has no results: log them first")
+            entry = {"type": "check", "run_id": self.id, "gate": gate, "passed": passed,
+                     "recorded_at": _now(), "clock": "local"}
+            journal.append(entry)
+        payload.write(payload.check(entry))
+        if declarations[self.id]["settings"].get("sync"):
+            sync.auto(self.id, declarations)
+        return entry
+
     def _nearest(self, series, others, declarations) -> dict:
         if not others:
             return stats.not_compared("no other logged run")
@@ -308,6 +338,10 @@ def history(project=None) -> dict:
     trials = len(declarations)
     points, peaks = _dispersion(entries)
     added = {e["run_id"]: e["verdict"] for e in entries if e.get("type") == "verdict"}
+    checks = {}
+    for e in entries:
+        if e.get("type") == "check":
+            checks.setdefault(e["run_id"], {})[e["gate"]] = e["passed"]
     runs = []
     for run_id, d in declarations.items():
         if project is not None and d["project"] != project:
@@ -316,7 +350,8 @@ def history(project=None) -> dict:
         row = {"run_id": run_id, "name": d["name"], "project": d["project"],
                "declared_at": d["declared_at"], "clock": d["clock"], "why": d["why"],
                "fails_if": d["fails_if"], "duplicate_of": d["duplicate_of"], "result": r,
-               "verdict": (r or {}).get("verdict") or added.get(run_id)}
+               "verdict": (r or {}).get("verdict") or added.get(run_id),
+               "checks": checks.get(run_id, {})}
         if r:
             row["duplicate_of"] = r["duplicate_of"]
             selection = d["settings"]["selection"]

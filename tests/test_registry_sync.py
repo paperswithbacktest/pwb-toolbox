@@ -29,7 +29,7 @@ from pwb.registry import cli, sync
 from test_registry import Base, returns
 
 FIXTURE = Path(__file__).parent / "fixtures" / "registry_payloads.json"
-FIXTURE_SHA256 = "841616a44c0c87dd79e70f9070746ecc302193eab92e552d0b9271bfb9ec22b1"
+FIXTURE_SHA256 = "f0be2b88c4c4ed45224de5d4598d40fe1225e7d096eaa9575f2881d3bd61f4a0"
 KEY = "SENTINEL-key-0123456789"
 URL = "https://paperswithbacktest.com/api/v1/me/registry/runs"
 
@@ -67,10 +67,15 @@ class Scenarios(Base):
             late = self.declare({"d": 1})
             late.log(returns(4))
             late.set_verdict("passed")
+            self.configure("send: {series: yes}\n")
+            charted = self.declare({"e": 1})
+            charted.log(returns(5), benchmark=returns(6), stress={"costs x2": returns(7)})
+            charted.check("costs", True)
             waiting = registry.init({"c": 1}, "why", "fails", path=self.project)
-        runs += [duplicate, masked, hidden, late]
+        runs += [duplicate, masked, hidden, late, charted]
         found = [self.outbox(r.id, kind) for r in runs for kind in ("declaration", "result")]
         found.append(self.outbox(late.id, "verdict"))
+        found.append(self.outbox(charted.id, "check-costs"))
         return found + [self.outbox(waiting.id, "declaration")]
 
 
@@ -143,6 +148,14 @@ class Push(Base):
         run.set_verdict("rejected")
         registry.push()
         self.assertEqual(self.sent_types(), ["declaration", "result", "verdict"])
+
+    def test_a_condition_is_sent_after_its_result_and_again_when_it_changes(self):
+        run = self.logged()
+        run.check("paper", False)
+        registry.push()
+        run.check("paper", True)
+        registry.push()
+        self.assertEqual(self.sent_types(), ["declaration", "result", "check", "check"])
 
     def test_only_outbox_payloads_are_sent(self):
         self.logged()

@@ -10,7 +10,8 @@ from .errors import ConfigError
 
 RELATIVE = Path(".pwb") / "registry.yml"
 # What may be sent, and the default. Free text and the config stay on the machine unless asked.
-SEND = {"config": False, "notes": False, "metrics": True, "repo_name": True, "subfolder": True}
+SEND = {"config": False, "notes": False, "metrics": True, "repo_name": True, "subfolder": True,
+        "series": False}
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,79}\Z")
 
 # Limits that keep a return series, a dataset or a source file out of a declared config.
@@ -33,6 +34,16 @@ def verdict(value) -> str:
     if value not in VERDICTS:
         raise ConfigError(f"verdict must be one of {', '.join(VERDICTS)}: {value!r}")
     return value
+
+
+#: What a run's author may state about it, each yes or no.
+GATES = ("costs", "tradewind", "paper")
+MAX_STRESS = 8
+
+
+def gate(name_, passed) -> None:
+    if name_ not in GATES or not isinstance(passed, bool):
+        raise ConfigError(f"check takes one of {', '.join(GATES)}, then True or False")
 
 
 def find(start=None) -> Path:

@@ -129,6 +129,52 @@ class Inert(Base):
         self.assertFalse((self.tmp / "home").exists())
 
 
+class Series(Base):
+    """Monthly returns, stress scenarios and conditions to go to production."""
+
+    def logged(self, extra="", **kwargs):
+        self.configure(extra)
+        run = self.declare()
+        run.log(returns(1, daily=True, months=48), **kwargs)
+        return run
+
+    def test_series_leave_only_on_request(self):
+        run = self.logged(benchmark=returns(2, daily=True, months=48))
+        self.assertNotIn("series", self.outbox(run.id, "result"))
+
+    def test_monthly_series_and_stress(self):
+        market = returns(2, daily=True, months=48)
+        run = self.logged("send: {series: yes}\n", benchmark=market,
+                          stress={"costs x2": returns(1, daily=True, months=48) - 0.001})
+        sent = self.outbox(run.id, "result")
+        series = sent["series"]
+        self.assertEqual(len(series["returns"]), sent["metrics"]["months"])
+        self.assertEqual(len(series["benchmark"]), len(series["returns"]))
+        self.assertEqual(series["start"], sent["metrics"]["start"][:7])
+        self.assertEqual([row["name"] for row in sent["stress"]], ["costs x2"])
+        self.assertLess(sent["stress"][0]["annual_return"], sent["metrics"]["annual_return"])
+
+    def test_rf_is_taken_from_benchmark_and_stress(self):
+        total = returns(1, daily=True, months=48)
+        rf = pd.Series(0.0001, index=total.index)
+        run = self.logged("send: {series: yes}\n", rf=rf, benchmark=total, stress={"same": total})
+        sent = self.outbox(run.id, "result")
+        self.assertEqual(sent["series"]["benchmark"], sent["series"]["returns"])
+        self.assertAlmostEqual(sent["stress"][0]["sharpe"], sent["metrics"]["sharpe"])
+
+    def test_conditions_are_stated_after_results_and_can_change(self):
+        run = self.declare()
+        with self.assertRaises(registry.RegistryError):
+            run.check("costs", True)
+        run.log(returns(1))
+        with self.assertRaises(registry.ConfigError):
+            run.check("vibes", True)
+        run.check("costs", False)
+        run.check("costs", True)
+        self.assertIs(self.outbox(run.id, "check-costs")["passed"], True)
+        self.assertEqual(registry.history()["runs"][0]["checks"], {"costs": True})
+
+
 class Git(Base):
     def test_modified_or_untracked_tree_is_refused(self):
         (self.project / "strategy.py").write_text("x = 1\n")

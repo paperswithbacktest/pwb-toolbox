@@ -3,6 +3,15 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
+## 0.2.18 (2026-12-20)
+
+`pwb.backtesting` is unchanged since 0.2.15.
+
+- `pwb.registry`: `run.log(returns, benchmark=..., stress={name: returns})` and
+  `run.check("costs" | "tradewind" | "paper", True)`, the conditions to go to production.
+- New `send:` key `series` (default `no`): the monthly returns of a run and of its benchmark are
+  sent, for the charts of "My experiments". Without it no return series leaves your machine.
+
 ## 0.2.17 (2026-12-20)
 
 `pwb.backtesting` is unchanged since 0.2.15.

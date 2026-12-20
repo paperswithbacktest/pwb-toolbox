@@ -70,8 +70,17 @@ def result(declared: dict, entry: dict, nearest_notes=False) -> dict:
     nearest = {k: entry["nearest"][k] for k in keys if k in entry["nearest"]}
     if "reason" in book:
         book["reason"] = book["reason"].split(":")[0]  # the book's name stays local
-    return dict(out, metrics=entry["metrics"], book=book, nearest=nearest,
-                dsr=entry["dsr"], trials=entry["trials"])
+    out.update(metrics=entry["metrics"], book=book, nearest=nearest,
+               dsr=entry["dsr"], trials=entry["trials"])
+    if entry.get("stress"):
+        out["stress"] = entry["stress"]
+    if send.get("series", False) and entry.get("series"):  # monthly returns, only on request
+        out["series"] = entry["series"]
+    return out
+
+
+def check(entry: dict) -> dict:
+    return {key: entry[key] for key in ("type", "run_id", "gate", "passed", "recorded_at", "clock")}
 
 
 def verdict(entry: dict) -> dict:
@@ -81,7 +90,8 @@ def verdict(entry: dict) -> dict:
 
 
 def write(payload: dict) -> Path:
-    path = journal.home() / "outbox" / f"{payload['run_id']}.{payload['type']}.json"
+    kind = payload["type"] if payload["type"] != "check" else f"check-{payload['gate']}"
+    path = journal.home() / "outbox" / f"{payload['run_id']}.{kind}.json"
     body = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False)
     journal.write_atomic(path, (body + "\n").encode())
     return path
