@@ -113,6 +113,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--why", required=True)
     p.add_argument("--fails-if", required=True)
     p.add_argument("--name")
+    p.add_argument("--question", metavar="QUESTION_ID", help="the question this run answers")
+    p.add_argument("--no-question", action="store_true", help="only if the user wants a run that answers none")
     p.add_argument("--data", action="append", metavar="NAME=REVISION")
     p = sub.add_parser("log", help="log the excess returns of a declared run")
     p.add_argument("run_id")
@@ -195,7 +197,8 @@ def run(args) -> int:
                 config = json.loads(args.config)
             except ValueError:
                 raise RegistryError("--config must be a JSON object") from None
-            run = api.init(config, args.why, args.fails_if, name=args.name, data=pairs(args.data))
+            run = api.init(config, args.why, args.fails_if, question=args.question,
+                           no_question=args.no_question, name=args.name, data=pairs(args.data))
             print(run.id)
         elif args.command == "log":
             rf = read_csv(args.rf) if args.rf else None

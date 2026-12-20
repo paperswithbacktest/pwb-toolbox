@@ -3,6 +3,15 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
+## 0.2.20 (2026-12-20)
+
+- `pwb.registry`: a run is declared for a question. `registry.init(..., question=ID)` and
+  `python -m pwb.registry declare --question ID` refuse without one, and the message lists the open
+  questions. `no_question=True` / `--no-question` declares a run that answers none: say it only
+  when the user asks for it. The declaration sent to the site carries `question_id` (or
+  `no_question`), and the site no longer takes a declaration with neither: update from 0.2.19
+  to keep sending. Journals written before are read as they were.
+
 ## 0.2.19 (2026-12-20)
 
 - `pwb.registry`: questions, their sub-questions and the runs that answer them

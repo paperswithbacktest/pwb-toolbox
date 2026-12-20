@@ -29,7 +29,7 @@ from pwb.registry import cli, sync
 from test_registry import Base, returns
 
 FIXTURE = Path(__file__).parent / "fixtures" / "registry_payloads.json"
-FIXTURE_SHA256 = "e0e02b62e09b187da447463e202d89ea49a3bf682cf19896a640355226184008"
+FIXTURE_SHA256 = "68bc0e5e32759506bd7bd12005f5202c57a50e7483e4886f8ef20820df2e2962"
 KEY = "SENTINEL-key-0123456789"
 URL = "https://paperswithbacktest.com/api/v1/me/registry/runs"
 
@@ -52,8 +52,9 @@ class Scenarios(Base):
             registry.save_book("book", returns(9), path=self.project)
             self.configure("send: {config: yes}\nbook: book\n"
                            "selection: {trials: 1000, sharpe_std: 0.5}\n")
+            asked = registry.question("Does the lookback matter?", path=self.project)
             for seed, config in ((0, {"lookback": 252, "weights": [1, 2]}), (1, {"lookback": 126})):
-                run = self.declare(config, name=f"full-{seed}")
+                run = self.declare(config, name=f"full-{seed}", question=asked)
                 run.log(returns(seed), verdict="rejected" if seed else None)
                 runs.append(run)
             duplicate = self.declare({"lookback": 126}, name="again")
@@ -71,7 +72,7 @@ class Scenarios(Base):
             charted = self.declare({"e": 1})
             charted.log(returns(5), benchmark=returns(6), stress={"costs x2": returns(7)})
             charted.check("costs", True)
-            waiting = registry.init({"c": 1}, "why", "fails", path=self.project)
+            waiting = registry.init({"c": 1}, "why", "fails", no_question=True, path=self.project)
         runs += [duplicate, masked, hidden, late, charted]
         found = [self.outbox(r.id, kind) for r in runs for kind in ("declaration", "result")]
         found.append(self.outbox(late.id, "verdict"))

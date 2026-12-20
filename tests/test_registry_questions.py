@@ -19,7 +19,7 @@ class QuestionsTest(test_registry.Base):
         return registry.question(title, path=self.project, **kwargs)
 
     def run_logged(self, seed=0):
-        run = registry.init({"seed": seed}, "why", "fails", path=self.project)
+        run = registry.init({"seed": seed}, "why", "fails", no_question=True, path=self.project)
         run.log(returns(seed))
         return run
 
