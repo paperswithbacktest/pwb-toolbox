@@ -107,6 +107,7 @@ class QuestionsTest(test_registry.Base):
             self.assertEqual(qa.pull(), 1)
             self.assertEqual(qa.pull(), 0)
         self.assertEqual(q.data["status"], "ko")
+        self.assertEqual(q.data["status_rev"], 0)  # not sent back as a setting of ours
 
     def test_cli_and_history_group_by_question_open_ones_first(self):
         done = self.open("Closed one")

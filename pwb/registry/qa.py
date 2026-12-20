@@ -134,6 +134,7 @@ class Question:
         def edit(entry):
             entry["status"] = status
             entry["status_rev"] += 1
+            entry.pop("by_hand", None)
             if conclusion is not None:
                 entry["conclusion"] = _line(conclusion, "conclusion", 500)
 
@@ -161,7 +162,7 @@ def _fill(entry, item, answer, run_id) -> None:
         return
     item["run_id"] = run_id
     # A first run starts the question, unless someone chose its status.
-    if entry["status"] == "not_started" and entry["status_rev"] == 0:
+    if entry["status"] == "not_started" and entry["status_rev"] == 0 and not entry.get("by_hand"):
         entry["status"] = "in_progress"
 
 
@@ -205,9 +206,9 @@ def pull(*, timeout=sync.AUTO_TIMEOUT) -> int:
             entry = latest.get(row.get("question_id"))
             if entry and row.get("status_by_hand") and row.get("status") in STATUSES \
                     and row["status"] != entry["status"]:
-                # Not a new setting of ours: status_rev stays, the site keeps its value.
-                journal.append(dict(entry, status=row["status"], status_rev=max(entry["status_rev"], 1),
-                                    updated_at=api._now()))
+                # Not a setting of ours: status_rev stays, so that a push never sends it
+                # back over a later change made on the site.
+                journal.append(dict(entry, status=row["status"], by_hand=True, updated_at=api._now()))
                 changed += 1
     return changed
 
