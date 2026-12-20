@@ -21,7 +21,7 @@ several projects in several sub-folders, and several repositories share one acco
 
 ```yaml
 project: allocation
-send: {config: no, notes: no, metrics: yes, repo_name: yes, subfolder: yes}   # the defaults
+send: {config: no, names: yes, metrics: yes, repo_name: no, subfolder: no, series: no}   # the defaults
 book: my-book             # optional, registered with `python -m pwb.registry book`
 on_duplicate: warn        # warn | block (block needs data= at init)
 sync: no                  # yes: send at each declaration and result
@@ -53,6 +53,20 @@ python -m pwb.registry verdict RUN_ID rejected     # a logged run that has no ve
 python -m pwb.registry history
 python -m pwb.registry book my-book book.csv
 ```
+
+## Market, stress and what you state about a run
+
+```python
+run.log(returns, benchmark=spy, stress={"costs x2": slower, "1 day late": late})
+run.check("costs", True)        # the returns include trading costs
+run.check("tradewind", True)    # replayed in Tradewind, no unexplained gap
+run.check("paper", True)        # paper traded as expected
+```
+
+`benchmark` is the market over the same dates, in the same units as `returns`. Each entry of
+`stress` is your backtest rerun under worse conditions; only its Sharpe ratio, annual return and
+maximum drawdown are kept. `check` states a fact about the run, and replaces what was stated before. The site turns these
+into figures and rough odds; it writes no verdict.
 
 ## Verdict
 
@@ -131,10 +145,14 @@ outbox, projects without `sync` included.
 Project, run id, dates, commit, code fingerprint, data revisions, duplicate flag, the verdict
 if you declared one and, unless
 masked, metrics (with alpha, correlation and deflated Sharpe ratios), repository and sub-folder.
-Never code, data, positions or return series.
+Never code, data or positions.
 
-- `notes: yes` adds `why`, `fails_if` and run names, **exactly as written**: no cleaning is
-  attempted. The name of the nearest run is sent only if that run allowed notes too.
+- `series: yes` adds the monthly returns of the run and of its `benchmark`, so that the site can
+  draw them. Without it, no return series leaves your machine.
+
+- `why` and `fails_if` are never sent. (`notes:`, of 0.2.16 and 0.2.17, is ignored.)
+- Run names are sent **exactly as written**; `names: no` masks them. The name of the nearest run
+  is sent only if that run allowed names too.
 - `config: yes` adds scalar parameters (numbers, booleans, one-line strings of 100 characters at
   most), 32 keys at most; lists and dicts are masked. These strings are not cleaned either.
 - The project name is always sent. `init` picks a neutral one unless you pass `--project`.

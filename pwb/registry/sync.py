@@ -18,10 +18,10 @@ from .errors import RegistryError, SyncWarning
 
 DEFAULT_URL = "https://paperswithbacktest.com"
 ENDPOINT = "/api/v1/me/registry/runs"
-NAME = re.compile(r"([0-9a-f]{12})\.(declaration|result|verdict)\.json\Z")
+NAME = re.compile(r"([0-9a-f]{12})\.(declaration|result|verdict|check-[a-z]+)\.json\Z")
 KEY = re.compile(r"[\x21-\x7e]{1,200}\Z")
-# The site accepts a result after its declaration, a verdict after its result.
-ORDER = ("declaration", "result", "verdict")
+# The site accepts a result after its declaration, a verdict or a check after its result.
+ORDER = ("declaration", "result", "verdict", "check")
 # A refusal of this file alone: the others can still go. Any other failure stops the push.
 FILE_REFUSALS = (400, 409, 413, 422)
 TIMEOUT = 20
@@ -111,7 +111,8 @@ def _pending(url, run_ids):
                        or payload.get("recorded_at"))
         except (ValueError, AttributeError):
             date = ""
-        found.append((ORDER.index(match[2]), date, path.name, match[1], match[2], body))
+        rank = ORDER.index("check" if match[2].startswith("check-") else match[2])
+        found.append((rank, date, path.name, match[1], match[2], body))
     return [item[2:] for item in sorted(found)]
 
 

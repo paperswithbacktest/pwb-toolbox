@@ -29,7 +29,7 @@ from pwb.registry import cli, sync
 from test_registry import Base, returns
 
 FIXTURE = Path(__file__).parent / "fixtures" / "registry_payloads.json"
-FIXTURE_SHA256 = "841616a44c0c87dd79e70f9070746ecc302193eab92e552d0b9271bfb9ec22b1"
+FIXTURE_SHA256 = "e0e02b62e09b187da447463e202d89ea49a3bf682cf19896a640355226184008"
 KEY = "SENTINEL-key-0123456789"
 URL = "https://paperswithbacktest.com/api/v1/me/registry/runs"
 
@@ -50,7 +50,7 @@ class Scenarios(Base):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             registry.save_book("book", returns(9), path=self.project)
-            self.configure("send: {config: yes, notes: yes}\nbook: book\n"
+            self.configure("send: {config: yes}\nbook: book\n"
                            "selection: {trials: 1000, sharpe_std: 0.5}\n")
             for seed, config in ((0, {"lookback": 252, "weights": [1, 2]}), (1, {"lookback": 126})):
                 run = self.declare(config, name=f"full-{seed}")
@@ -58,7 +58,7 @@ class Scenarios(Base):
                 runs.append(run)
             duplicate = self.declare({"lookback": 126}, name="again")
             duplicate.log(returns(1))
-            self.configure("")  # the defaults: config and notes masked, no book
+            self.configure("")  # the defaults: config masked, no book
             masked = self.declare({"a": 1})
             masked.log(returns(2, months=24))  # too short for a Deflated Sharpe ratio
             self.configure("send: {metrics: no}\n")
@@ -67,10 +67,15 @@ class Scenarios(Base):
             late = self.declare({"d": 1})
             late.log(returns(4))
             late.set_verdict("passed")
+            self.configure("send: {series: yes}\n")
+            charted = self.declare({"e": 1})
+            charted.log(returns(5), benchmark=returns(6), stress={"costs x2": returns(7)})
+            charted.check("costs", True)
             waiting = registry.init({"c": 1}, "why", "fails", path=self.project)
-        runs += [duplicate, masked, hidden, late]
+        runs += [duplicate, masked, hidden, late, charted]
         found = [self.outbox(r.id, kind) for r in runs for kind in ("declaration", "result")]
         found.append(self.outbox(late.id, "verdict"))
+        found.append(self.outbox(charted.id, "check-costs"))
         return found + [self.outbox(waiting.id, "declaration")]
 
 
@@ -143,6 +148,14 @@ class Push(Base):
         run.set_verdict("rejected")
         registry.push()
         self.assertEqual(self.sent_types(), ["declaration", "result", "verdict"])
+
+    def test_a_condition_is_sent_after_its_result_and_again_when_it_changes(self):
+        run = self.logged()
+        run.check("paper", False)
+        registry.push()
+        run.check("paper", True)
+        registry.push()
+        self.assertEqual(self.sent_types(), ["declaration", "result", "check", "check"])
 
     def test_only_outbox_payloads_are_sent(self):
         self.logged()

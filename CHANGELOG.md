@@ -3,6 +3,18 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
+## 0.2.18 (2026-12-20)
+
+`pwb.backtesting` is unchanged since 0.2.15.
+
+- `pwb.registry`: `run.log(returns, benchmark=..., stress={name: returns})` and
+  `run.check("costs" | "tradewind" | "paper", True)`, shown on "My experiments".
+- `why` and `fails_if` are no longer sent, whatever `send:` says. Run names now are by default
+  (new key `names`); `notes:` is ignored.
+- The repository and sub-folder names are no longer sent by default (`repo_name`, `subfolder`).
+- New `send:` key `series` (default `no`): the monthly returns of a run and of its benchmark are
+  sent, for the charts of "My experiments". Without it no return series leaves your machine.
+
 ## 0.2.17 (2026-12-20)
 
 `pwb.backtesting` is unchanged since 0.2.15.

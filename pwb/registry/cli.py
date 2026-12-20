@@ -1,4 +1,4 @@
-"""``python -m pwb.registry``: init, declare, log, verdict, history, book, push."""
+"""``python -m pwb.registry``: init, declare, log, check, verdict, history, book, push."""
 
 import argparse
 import json
@@ -14,9 +14,10 @@ from . import config as cfg
 from .errors import RegistryError
 
 TEMPLATE = """project: {project}
-# What the payload may contain. Code, data, positions and return series are never included.
-# notes (why, fails_if, run names) are sent as written; config sends scalar parameters only.
-send: {{config: no, notes: no, metrics: yes, repo_name: yes, subfolder: yes}}
+# What the payload may contain. Code, data and positions are never included; monthly returns
+# only with series: yes (they draw the charts of "My experiments", seen by you alone).
+# why and fails_if are never sent. names: run names; config: scalar parameters.
+send: {{config: no, names: yes, metrics: yes, repo_name: no, subfolder: no, series: no}}
 # book: my-book           # a local series: python -m pwb.registry book my-book returns.csv
 on_duplicate: warn        # warn | block
 sync: no                  # yes: send to "My experiments" at declare and log (PWB_API_KEY)
@@ -85,6 +86,12 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--rf", help="CSV of cash returns, if returns are total returns")
     p.add_argument("--data", action="append", metavar="NAME=REVISION")
     p.add_argument("--verdict", choices=cfg.VERDICTS, help="what you conclude against fails_if")
+    p.add_argument("--benchmark", help="CSV of market returns")
+    p.add_argument("--stress", action="append", metavar="NAME=CSV", help="a stressed rerun")
+    p = sub.add_parser("check", help="state a condition to go to production")
+    p.add_argument("run_id")
+    p.add_argument("gate", choices=cfg.GATES)
+    p.add_argument("passed", choices=("yes", "no"))
     p = sub.add_parser("verdict", help="add the verdict of a logged run that has none, once")
     p.add_argument("run_id")
     p.add_argument("verdict", choices=cfg.VERDICTS)
@@ -138,13 +145,19 @@ def run(args) -> int:
         elif args.command == "log":
             rf = read_csv(args.rf) if args.rf else None
             out = api.resume(args.run_id).log(read_csv(args.returns), rf=rf, data=pairs(args.data),
-                                               verdict=args.verdict)
+                                               verdict=args.verdict,
+                                               benchmark=read_csv(args.benchmark) if args.benchmark else None,
+                                               stress=None if args.stress is None else {
+                                                   name: read_csv(path) for name, path in pairs(args.stress).items()})
             print(json.dumps({k: out[k] for k in ("metrics", "book", "nearest", "dsr", "trials",
                                                   "duplicate_of")}, indent=2))
         elif args.command == "verdict":
             api.resume(args.run_id).set_verdict(args.verdict)
             print(f"verdict {args.verdict} recorded for run {args.run_id}; "
                   f"`python -m pwb.registry push` sends what was not sent")
+        elif args.command == "check":
+            api.resume(args.run_id).check(args.gate, args.passed == "yes")
+            print(f"{args.gate}: {args.passed} recorded for run {args.run_id}")
         elif args.command == "history":
             history = api.history(args.project)
             print(json.dumps(history, indent=2)) if args.json else show(history)

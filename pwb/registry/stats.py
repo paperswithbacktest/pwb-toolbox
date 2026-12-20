@@ -96,6 +96,25 @@ def summary(series: pd.Series) -> dict:
     return out
 
 
+def monthly_series(series: pd.Series, benchmark: pd.Series | None) -> dict:
+    """The monthly returns of a run, and of its benchmark over the same months."""
+    if benchmark is None:
+        m, market = monthly(series), None
+    else:
+        m = monthly(series)
+        x, y = common_months(series, benchmark)
+        # Edge months cover the same days on both sides (common_months): no figure otherwise.
+        market = [None if month not in y.index else round(float(y[month]), 6) for month in m.index]
+    return {"start": str(m.index[0]), "returns": [round(float(v), 6) for v in m.values],
+            "benchmark": market}
+
+
+def stressed(name, series: pd.Series) -> dict:
+    """The figures of one stress scenario, a rerun of the backtest under worse conditions."""
+    full = summary(series)
+    return {"name": name, **{k: full[k] for k in ("sharpe", "annual_return", "max_drawdown")}}
+
+
 def against_book(series, book):
     """(comparison, monthly returns hedged of the book or None). OLS with intercept."""
     x, y = common_months(series, book)

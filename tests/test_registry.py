@@ -129,6 +129,52 @@ class Inert(Base):
         self.assertFalse((self.tmp / "home").exists())
 
 
+class Series(Base):
+    """Monthly returns, stress scenarios and conditions to go to production."""
+
+    def logged(self, extra="", **kwargs):
+        self.configure(extra)
+        run = self.declare()
+        run.log(returns(1, daily=True, months=48), **kwargs)
+        return run
+
+    def test_series_leave_only_on_request(self):
+        run = self.logged(benchmark=returns(2, daily=True, months=48))
+        self.assertNotIn("series", self.outbox(run.id, "result"))
+
+    def test_monthly_series_and_stress(self):
+        market = returns(2, daily=True, months=48)
+        run = self.logged("send: {series: yes}\n", benchmark=market,
+                          stress={"costs x2": returns(1, daily=True, months=48) - 0.001})
+        sent = self.outbox(run.id, "result")
+        series = sent["series"]
+        self.assertEqual(len(series["returns"]), sent["metrics"]["months"])
+        self.assertEqual(len(series["benchmark"]), len(series["returns"]))
+        self.assertEqual(series["start"], sent["metrics"]["start"][:7])
+        self.assertEqual([row["name"] for row in sent["stress"]], ["costs x2"])
+        self.assertLess(sent["stress"][0]["annual_return"], sent["metrics"]["annual_return"])
+
+    def test_rf_is_taken_from_benchmark_and_stress(self):
+        total = returns(1, daily=True, months=48)
+        rf = pd.Series(0.0001, index=total.index)
+        run = self.logged("send: {series: yes}\n", rf=rf, benchmark=total, stress={"same": total})
+        sent = self.outbox(run.id, "result")
+        self.assertEqual(sent["series"]["benchmark"], sent["series"]["returns"])
+        self.assertAlmostEqual(sent["stress"][0]["sharpe"], sent["metrics"]["sharpe"])
+
+    def test_conditions_are_stated_after_results_and_can_change(self):
+        run = self.declare()
+        with self.assertRaises(registry.RegistryError):
+            run.check("costs", True)
+        run.log(returns(1))
+        with self.assertRaises(registry.ConfigError):
+            run.check("vibes", True)
+        run.check("costs", False)
+        run.check("costs", True)
+        self.assertIs(self.outbox(run.id, "check-costs")["passed"], True)
+        self.assertEqual(registry.history()["runs"][0]["checks"], {"costs": True})
+
+
 class Git(Base):
     def test_modified_or_untracked_tree_is_refused(self):
         (self.project / "strategy.py").write_text("x = 1\n")
@@ -369,16 +415,16 @@ class Payload(Base):
             self.assertNotIn(repr(float(value)), text)
         self.assertLess(len(sent), 40)
         declared = self.outbox(run.id, "declaration")
-        self.assertEqual(declared["repo"], "me/secretrepo")
-        self.assertEqual(declared["subfolder"], "strategies/alloc")
-        for key in ("config", "why", "fails_if", "name"):
+        self.assertEqual((declared["repo"], declared["subfolder"]), ("masked", "masked"))
+        for key in ("config", "why", "fails_if"):
             self.assertEqual(declared[key], "masked")
+        self.assertEqual(declared["name"], run.declaration["name"])
         self.assertIn("alpha_t", self.outbox(run.id, "result")["book"])
 
-    def test_notes_and_config_are_sent_on_request(self):
+    def test_config_is_sent_on_request_and_free_text_never(self):
         run, _, _ = self.run_one("send: {notes: yes, config: yes}\n")
         declared = self.outbox(run.id, "declaration")
-        self.assertEqual(declared["why"], run.declaration["why"])  # as written, never cleaned
+        self.assertEqual((declared["why"], declared["fails_if"]), ("masked", "masked"))
         self.assertEqual(declared["config"]["lookback"], 252)
 
     def test_only_scalar_parameters_are_sent(self):
@@ -400,10 +446,11 @@ class Payload(Base):
             with self.assertRaises(registry.ConfigError):
                 self.declare(data=data)
 
-    def test_nearest_name_needs_both_runs_to_send_notes(self):
+    def test_nearest_name_needs_both_runs_to_send_names(self):
         base = returns(1)
+        self.configure("send: {names: no}\n")
         self.declare({"a": 1}, name="hidden-name").log(base)
-        self.configure("send: {notes: yes}\n")
+        self.configure("")
         run = self.declare({"a": 2})
         run.log(base + returns(2) * 0.05)
         self.assertNotIn("name", self.outbox(run.id, "result")["nearest"])
