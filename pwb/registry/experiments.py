@@ -8,8 +8,13 @@ The series is private to the account and becomes the next version (v1, v2...) of
 named by its title; the same series sent again is the same version. The site refuses it until
 its ``EXPERIMENT_SHEETS`` switch is on (a 404). Returns are never printed or put in an error.
 
-``returns``: a pandas Series of simple monthly TOTAL returns (0.012 is 1.2 %) indexed by date,
-or a list of ``(date, value)`` pairs. At least 24 consecutive months.
+``returns``: a pandas Series of simple monthly returns (0.012 is 1.2 %) indexed by date, or a
+list of ``(date, value)`` pairs. At least 24 consecutive months. ``unit="total"`` (default): the
+simple total return of each month. ``unit="excess"``: already above cash, which is how this
+registry stores a run's series; the page takes no rate off, and adds the 3-month bill rate back
+only to draw a total return against the S&P 500.
+
+``from_run(run_id)`` reads a run's series, its commit and its name from the local journal.
 """
 
 import json
@@ -19,11 +24,14 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import gitinfo, sync
+import pandas as pd
+
+from . import gitinfo, journal, sync
 from .errors import RegistryError
 
 PATH = "/api/v1/me/experiments/versions"
 BENCHMARKS = ("SPY", "QQQ", "IWM", "EFA", "EEM", "AGG", "TLT", "GLD")
+UNITS = ("total", "excess")
 
 
 def url() -> str:
@@ -55,13 +63,41 @@ def _commit(commit):
         raise RegistryError("commit is required outside a git repository") from None
 
 
+def from_run(run_id: str) -> dict:
+    """What the local journal holds of a run: ``returns`` (monthly, above cash), ``commit``, ``label``.
+
+    Nothing is sent; the series are the registry's own, in excess of cash, so push them with
+    ``unit="excess"``. ``run_id`` may be a prefix of at least 6 characters.
+    """
+    run_id = str(run_id).strip().lower()
+    if len(run_id) < 6:
+        raise RegistryError("run_id must be at least 6 characters")
+    entries = journal.snapshot()
+    declared = [e for e in entries if e.get("type") == "declaration" and str(e.get("run_id", "")).startswith(run_id)]
+    results = [e for e in entries if e.get("type") == "result" and str(e.get("run_id", "")).startswith(run_id)]
+    if len({e["run_id"] for e in declared + results}) > 1:
+        raise RegistryError("run_id matches several runs: give more characters")
+    if not results:
+        raise RegistryError("no result for this run in the local journal")
+    series = results[-1].get("series") or {}
+    values, start = series.get("returns"), series.get("start")
+    if not values or not start:
+        raise RegistryError("this run has no stored series (send.series was off)")
+    index = pd.period_range(start=start, periods=len(values), freq="M").to_timestamp(how="end").normalize()
+    returns = pd.Series([float(v) for v in values], index=index)
+    head = declared[-1] if declared else {}
+    return {"returns": returns, "commit": head.get("commit"), "label": head.get("name"), "run_id": results[-1]["run_id"]}
+
+
 def push_returns(experiment, returns, *, commit=None, benchmark="SPY", label=None, setting=None,
-                 untried=0, experiment_file=None, timeout=sync.TIMEOUT) -> dict:
+                 untried=0, experiment_file=None, unit="total", timeout=sync.TIMEOUT) -> dict:
     """Send the series; returns the site's answer (``version``, ``status``, ``period``, ...)."""
     if benchmark not in BENCHMARKS:
         raise RegistryError(f"benchmark must be one of {', '.join(BENCHMARKS)}")
+    if unit not in UNITS:
+        raise RegistryError(f"unit must be one of {', '.join(UNITS)}")
     body = {"experiment": experiment, "commit": _commit(commit), "returns": _pairs(returns),
-            "benchmark": benchmark, "untried": int(untried)}
+            "benchmark": benchmark, "untried": int(untried), "unit": unit}
     for key, value in (("label", label), ("setting", setting), ("experiment_file", experiment_file)):
         if value is not None:
             body[key] = value
@@ -93,4 +129,6 @@ def summary(answer) -> str:
     note = "already pushed" if answer.get("status") == "exists" else "pushed"
     text = (f"{answer.get('experiment')}: version {answer.get('version')} {note} "
             f"({answer.get('points')} months, {period.get('start')} to {period.get('end')})")
+    if answer.get("unit") == "excess":
+        text += ", above cash"
     return text + "".join(f"\nwarning: {w}" for w in answer.get("warnings", []))

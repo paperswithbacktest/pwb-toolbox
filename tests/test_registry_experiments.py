@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import pandas as pd
 
 from pwb import registry
-from pwb.registry import cli, experiments
+from pwb.registry import cli, experiments, journal
 from pwb.registry.errors import RegistryError
 
 from test_registry import returns
@@ -147,3 +147,44 @@ class PushReturns(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Unit(PushReturns):
+    def test_the_unit_is_total_unless_asked(self):
+        with self.open_with({"status": "created"}):
+            experiments.push_returns("x", returns(months=30), commit="abcdef0")
+            experiments.push_returns("x", returns(months=30), commit="abcdef0", unit="excess")
+        self.assertEqual([json.loads(r.data)["unit"] for r in self.sent], ["total", "excess"])
+
+    def test_a_bad_unit_is_refused_before_any_request(self):
+        with self.open_with({}):
+            with self.assertRaises(RegistryError):
+                experiments.push_returns("x", returns(months=30), commit="abcdef0", unit="log")
+        self.assertEqual(self.sent, [])
+
+    def test_the_summary_says_above_cash(self):
+        text = experiments.summary({"status": "created", "version": 1, "experiment": "PAA", "points": 30,
+                                    "period": {"start": "a", "end": "b"}, "unit": "excess"})
+        self.assertIn("above cash", text)
+
+    def test_from_run_reads_series_commit_and_name_from_the_journal(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"PWB_HOME": tmp}):
+            run = "3f6c4f5fdde1"
+            values = [0.01 * ((-1) ** i) for i in range(30)]
+            journal.append({"type": "declaration", "run_id": run, "commit": "30adeb0b97c6", "name": "paa-safe-cash"})
+            journal.append({"type": "result", "run_id": run, "series": {"start": "2016-04", "returns": values, "benchmark": values}})
+            found = experiments.from_run(run[:8])
+            self.assertEqual((found["commit"], found["label"]), ("30adeb0b97c6", "paa-safe-cash"))
+            self.assertEqual(len(found["returns"]), 30)
+            self.assertEqual(found["returns"].index[0].strftime("%Y-%m"), "2016-04")
+            with self.open_with({"status": "created"}), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(["push-returns", "PAA", "--from-run", run]), 0)
+                self.assertEqual(cli.main(["push-returns", "PAA", "--from-run", run, "--unit", "total"]), 1)
+            body = json.loads(self.sent[0].data)
+            self.assertEqual((body["unit"], body["commit"], body["label"]), ("excess", "30adeb0b97c6", "paa-safe-cash"))
+            self.assertEqual(body["returns"][0], ["2016-04", values[0]])
+            self.assertEqual(len(self.sent), 1)
+            with self.assertRaises(RegistryError):
+                experiments.from_run("ffffffffffff")
+            with self.assertRaises(RegistryError):
+                experiments.from_run("abc")

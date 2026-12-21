@@ -163,7 +163,13 @@ def parser() -> argparse.ArgumentParser:
     p = sub.add_parser("push-returns", help="send a series of monthly total returns as a version "
                                             "of an experiment (needs the site's EXPERIMENT_SHEETS switch)")
     p.add_argument("experiment", help="the title of the experiment")
-    p.add_argument("returns", help="CSV: date,return (monthly, simple, total: 0.012 is 1.2 percent)")
+    p.add_argument("returns", nargs="?", help="CSV: date,return (monthly, simple: 0.012 is 1.2 percent); "
+                                              "omit with --from-run")
+    p.add_argument("--unit", default=None, choices=experiments.UNITS,
+                   help="total (default) or excess: already above cash, as the registry stores runs")
+    p.add_argument("--from-run", dest="from_run", metavar="RUN_ID",
+                   help="read the series, the commit and the label of a run from the local journal "
+                        "(its series are above cash: --unit excess is implied)")
     p.add_argument("--commit", help="git hash of the code (default: HEAD of the current folder)")
     p.add_argument("--benchmark", default="SPY", choices=experiments.BENCHMARKS)
     p.add_argument("--label")
@@ -245,9 +251,22 @@ def run(args) -> int:
         elif args.command == "push":
             return push(args.project)
         elif args.command == "push-returns":
+            if args.from_run:
+                if args.returns:
+                    raise RegistryError("give a CSV or --from-run, not both")
+                if args.unit == "total":
+                    raise RegistryError("the series of a run are above cash: use --unit excess or leave --unit out")
+                run = experiments.from_run(args.from_run)
+                series, unit = run["returns"], "excess"
+                commit = args.commit or run["commit"]
+                label = args.label or run["label"]
+            elif args.returns:
+                series, unit, commit, label = read_csv(args.returns), args.unit or "total", args.commit, args.label
+            else:
+                raise RegistryError("give a CSV of returns, or --from-run RUN_ID")
             print(experiments.summary(experiments.push_returns(
-                args.experiment, read_csv(args.returns), commit=args.commit, benchmark=args.benchmark,
-                label=args.label, untried=args.untried, experiment_file=args.experiment_file)))
+                args.experiment, series, commit=commit, benchmark=args.benchmark, label=label,
+                untried=args.untried, experiment_file=args.experiment_file, unit=unit)))
         else:
             api.save_book(args.name, read_csv(args.returns))
             print(f"book {args.name} saved")
