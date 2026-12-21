@@ -566,6 +566,13 @@ class FundingAudit(bt.Analyzer):
         self.min_cash = None
         self.min_cash_ratio = None
         self.min_value = None
+        # How much of the NAV the book held, bar by bar (0.2.21): the long and the
+        # short legs at the bar's close, over the NAV of the same bar. A run that
+        # trades a tenth of its capital reports a tenth, whatever its target said.
+        self._bars = 0
+        self._long_sum = 0.0
+        self._short_sum = 0.0
+        self._gross_max = 0.0
 
     def notify_order(self, order):
         if _ruin_frozen(self.strategy) or (
@@ -611,6 +618,24 @@ class FundingAudit(bt.Analyzer):
             ratio = cash / value
             if self.min_cash_ratio is None or ratio < self.min_cash_ratio:
                 self.min_cash_ratio = ratio
+            long_value = short_value = 0.0
+            for data in self.strategy.datas:
+                size = self.strategy.getposition(data).size
+                if not size:
+                    continue
+                price = float(data.close[0])
+                if not (price > 0.0 and price < float("inf")):
+                    continue  # no real close on this bar: nothing to mark
+                if size > 0:
+                    long_value += size * price
+                else:
+                    short_value += -size * price
+            self._bars += 1
+            self._long_sum += long_value / value
+            self._short_sum += short_value / value
+            gross = (long_value + short_value) / value
+            if gross > self._gross_max:
+                self._gross_max = gross
 
     def get_analysis(self):
         submitted = max(self.submitted, 1)
@@ -627,6 +652,12 @@ class FundingAudit(bt.Analyzer):
             "min_cash": self.min_cash,
             "min_cash_ratio": self.min_cash_ratio,
             "min_value": self.min_value,
+            # Held exposure, as a share of the NAV, averaged over every bar of the
+            # run (the bars before the first order count, as the NAV they sit in).
+            "mean_long": self._long_sum / self._bars if self._bars else None,
+            "mean_short": self._short_sum / self._bars if self._bars else None,
+            "mean_gross": (self._long_sum + self._short_sum) / self._bars if self._bars else None,
+            "max_gross": self._gross_max if self._bars else None,
         }
 
 

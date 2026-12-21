@@ -3,8 +3,12 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
-## Unreleased
+## 0.2.21 (2026-12-21)
 
+- `run_report["funding"]` reports the exposure the book held: `mean_long`, `mean_short`, `mean_gross`
+  (legs at each bar's close over that bar's NAV, averaged over every bar of the run) and `max_gross`.
+  A book that trades a tenth of its capital now says so, whatever its target weights asked for.
+  Reading only: the NAV, the orders and every other figure of the run are unchanged bit for bit.
 - `run_strategy(whole_units=True)` (or `PWB_WHOLE_UNITS=1`): an order that names a fractional size
   (`order_target_size(d, nav * w / price)`, `buy(d, size=...)`) fills in whole units on everything but
   crypto. The position the order leads to is truncated toward zero, so a target below one share closes
