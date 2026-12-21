@@ -3,6 +3,16 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
+## Unreleased
+
+- `run_strategy(whole_units=True)` (or `PWB_WHOLE_UNITS=1`): an order that names a fractional size
+  (`order_target_size(d, nav * w / price)`, `buy(d, size=...)`) fills in whole units on everything but
+  crypto. The position the order leads to is truncated toward zero, so a target below one share closes
+  the position. Off by default: it changes the measurement (NAV, Sharpe, costs) of the strategies that
+  size themselves, so turning it on for the catalogue means a remeasure. `run_report["whole_units"]`
+  counts the orders changed and cancelled. `order_target_percent` and `order_target_value` were already
+  whole: same run bit for bit.
+
 ## 0.2.20 (2026-12-20)
 
 - `pwb.registry`: a run is declared for a question. `registry.init(..., question=ID)` and
