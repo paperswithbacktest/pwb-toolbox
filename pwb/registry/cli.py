@@ -1,4 +1,4 @@
-"""``python -m pwb.registry``: init, declare, log, check, verdict, history, book, push."""
+"""``python -m pwb.registry``: init, declare, log, check, verdict, history, book, push, push-returns."""
 
 import argparse
 import json
@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import api, qa, sync
+from . import api, experiments, qa, sync
 from . import config as cfg
 from .errors import RegistryError
 
@@ -160,6 +160,15 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("returns", help="CSV: date,return (excess)")
     p = sub.add_parser("push", help="send the outbox to the site (key read in PWB_API_KEY)")
     p.add_argument("--project")
+    p = sub.add_parser("push-returns", help="send a series of monthly total returns as a version "
+                                            "of an experiment (needs the site's EXPERIMENT_SHEETS switch)")
+    p.add_argument("experiment", help="the title of the experiment")
+    p.add_argument("returns", help="CSV: date,return (monthly, simple, total: 0.012 is 1.2 percent)")
+    p.add_argument("--commit", help="git hash of the code (default: HEAD of the current folder)")
+    p.add_argument("--benchmark", default="SPY", choices=experiments.BENCHMARKS)
+    p.add_argument("--label")
+    p.add_argument("--untried", type=int, default=0, help="variants tried and not pushed")
+    p.add_argument("--experiment-file", dest="experiment_file")
     return ap
 
 
@@ -235,6 +244,10 @@ def run(args) -> int:
             print(json.dumps(history, indent=2)) if args.json else show(history)
         elif args.command == "push":
             return push(args.project)
+        elif args.command == "push-returns":
+            print(experiments.summary(experiments.push_returns(
+                args.experiment, read_csv(args.returns), commit=args.commit, benchmark=args.benchmark,
+                label=args.label, untried=args.untried, experiment_file=args.experiment_file)))
         else:
             api.save_book(args.name, read_csv(args.returns))
             print(f"book {args.name} saved")

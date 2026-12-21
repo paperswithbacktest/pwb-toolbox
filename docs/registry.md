@@ -133,6 +133,23 @@ outbox, projects without `sync` included.
 - What the site received is not replaced or deleted by a later push.
 - `PWB_API_URL` changes the address (HTTPS).
 
+## Push a series as a version of an experiment (not released yet)
+
+```python
+registry.push_returns("PAA tactical allocation", monthly_total_returns, commit="e322ab7")
+```
+
+```
+python -m pwb.registry push-returns "PAA tactical allocation" returns.csv --commit e322ab7
+```
+
+The series (monthly, simple, **total** returns: 0.012 is 1.2 %, at least 24 consecutive months) becomes
+the next numbered version (v1, v2...) of the experiment named by its title, with the commit hash of
+the code (default: `HEAD` of the current folder). It is private to your account. The same series sent
+again is the same version; a different series from the same commit is a new one. The site accepts it
+only once its `EXPERIMENT_SHEETS` switch is on; until then the command says it is switched off. The
+returns are never printed or put in an error.
+
 ## Rules
 
 - A modified or untracked file refuses the declaration. At `log` time, new files that are not

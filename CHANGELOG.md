@@ -3,6 +3,10 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
+## 0.2.22 (2026-12-21)
+
+- `registry.push_returns(experiment, returns, commit=...)` and `python -m pwb.registry push-returns TITLE returns.csv`: send a series of monthly total returns as the next numbered version of an experiment (its title), with the commit hash of the code; private to the account. The same series again is the same version; the site accepts it only once its `EXPERIMENT_SHEETS` switch is on (a 404 until then, reported as "switched off"). Returns never appear in an error or in the output. Nothing changes for `registry.init` / `log` / `push`; not released yet.
+
 ## 0.2.21 (2026-12-21)
 
 - `run_report["funding"]` reports the exposure the book held: `mean_long`, `mean_short`, `mean_gross`
