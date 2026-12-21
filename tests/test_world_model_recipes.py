@@ -52,6 +52,30 @@ def test_text_peers_uses_filing_times_and_the_papers_feature_space(tmp_path):
     assert result["source_doc"].iloc[0] == "0000000102-20-000001"
 
 
+def test_text_peers_read_sections_whose_symbol_is_null(tmp_path):
+    # Stocks-Yearly-Sections10K rebuilt from EDGAR has no ``symbol`` before 2006 and no
+    # ``acceptance_datetime`` column: filings are matched by ``cik`` alone.
+    identities = [ident(f"E{i}", str(i).zfill(10), "2001-01-01", None, "2001-01-01", scheme="cik")
+                  for i in range(1, 104)]
+    write_table(tmp_path / "WorldModel-Identifiers", identities, IDENTIFIERS_SCHEMA)
+    companies = {row["entity_id"] for row in identities}
+    write_table(tmp_path / "WorldModel-Entities", [entity(i, i, "2001-01-01", None, "2001-01-01")
+                                                  for i in sorted(companies)], ENTITIES_SCHEMA)
+
+    def filing(i, day, terms):
+        return dict(cik=str(i).zfill(10), symbol=None, date=date.fromisoformat(day),
+                    section="business", text=terms,
+                    filing_url=f"https://www.sec.gov/{i:010d}-{day[2:4]}-000001")
+
+    rows = [filing(1, "2003-04-04", "turbine rotor blade")]
+    rows.extend(filing(i, "2003-04-04", "restaurant menu lunch") for i in range(2, 102))
+    rows.append(filing(102, "2004-03-10", "turbine rotor blade"))
+    write_input(tmp_path, "Stocks-Yearly-Sections10K", rows)
+
+    result = WorldModel(local_dir=tmp_path).get_graph("2004-03-12T00:00:00Z", "text_similar", recipes=True)
+    assert result[["src", "dst"]].values.tolist() == [["E1", "E102"]]
+
+
 def test_text_recipe_primitives_match_published_lazy_prices_cosine():
     # Expected from published/lazy_prices/strategy.py at fb2548530965, with
     # matched business and risk-factor sections summed before normalization.
