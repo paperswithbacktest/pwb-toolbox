@@ -3,6 +3,16 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
+## 0.2.22 (2026-12-21)
+
+- `registry.push_returns(experiment, returns, commit=..., unit="total"|"excess")` and
+  `python -m pwb.registry push-returns TITLE returns.csv [--unit excess] [--untried N]`: send a series of monthly
+  returns as the next numbered version of an experiment (its title), with the commit hash of the code. Private to
+  the account. `--from-run RUN_ID` sends the series, commit and name recorded for a run in the local journal
+  (always `unit=excess`, the unit the registry records). The same series again is the same version. The site
+  accepts it only once its `EXPERIMENT_SHEETS` switch is on (a 404 until then, reported as "switched off").
+  Returns never appear in an error or in the output. Nothing changes for `registry.init` / `log` / `push`.
+
 ## 0.2.21 (2026-12-21)
 
 - `run_report["funding"]` reports the exposure the book held: `mean_long`, `mean_short`, `mean_gross`

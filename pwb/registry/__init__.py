@@ -21,10 +21,11 @@ from .api import Run, history, init, resume, save_book
 from .errors import (ConfigError, DirtyTree, DuplicateRun, DuplicateRunWarning,
                      JournalError, JournalWarning,
                      RegistryError, SyncWarning)
+from .experiments import push_returns
 from .qa import open_question, pull, question, questions
 from .sync import push
 
 __all__ = ["init", "resume", "history", "save_book", "Run", "RegistryError", "ConfigError",
            "DirtyTree", "DuplicateRun", "DuplicateRunWarning", "JournalError",
-           "JournalWarning", "SyncWarning", "push",
+           "JournalWarning", "SyncWarning", "push", "push_returns",
            "question", "questions", "open_question", "pull"]
