@@ -3,7 +3,7 @@
 Earlier releases are described in their pull requests and on PyPI; this file starts
 with 0.1.56.
 
-## Unreleased
+## 0.2.21 (2026-12-21)
 
 - `run_report["funding"]` reports the exposure the book held: `mean_long`, `mean_short`, `mean_gross`
   (legs at each bar's close over that bar's NAV, averaged over every bar of the run) and `max_gross`.
