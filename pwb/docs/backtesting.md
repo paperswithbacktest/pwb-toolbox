@@ -295,7 +295,8 @@ Two cases where the default steps aside, and says so in `run_report["cash_rate"]
   GUIDELINES 6 bis). The harness finds the call in the bytecode of the strategy's classes and
   does not pay the rate a second time. The test is static: a strategy that calls `add_cash`
   for something else (a deposit) is also left without the harness's rate, and
-  `cash_rate="tbill"` pays it anyway. Passing `"tbill"` on a strategy that credits the rate
+  `cash_rate="tbill"` pays it anyway. A strategy whose every call says `kind="cost"` is paid
+  (a financing charge on borrowed cash is interest, not a cost: do not declare it so). Passing `"tbill"` on a strategy that credits the rate
   itself counts it twice.
 - **The futures path** (`futures=`): off by default; an explicit `cash_rate` is refused.
 

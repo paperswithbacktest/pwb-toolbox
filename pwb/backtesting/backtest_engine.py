@@ -1,5 +1,7 @@
+import ast
 import bisect
 import copy
+import inspect
 from collections import deque
 import json
 import os
@@ -7,6 +9,7 @@ import re
 import itertools
 import sys
 import time
+import textwrap
 import traceback
 import pandas as pd
 import numpy as np
@@ -2560,24 +2563,29 @@ def _interest_book(ledger, day, rf, credit_cash, credit_short, debit) -> None:
 
 
 def _credits_cash_itself(strategy_cls):
-    """True when the strategy's own code calls ``add_cash``.
+    """True when the strategy's own code may credit interest with ``add_cash``.
 
     A strategy that credits the bill with ``add_cash`` (a published card does it with
     ``broker.add_cash(interest)``) already carries the rate in its NAV: the harness must not
     pay it a second time. The test reads the names the code of the strategy's classes and
     functions refers to (the bytecode, not the text: a comment or a string does not count),
-    leaving the classes of the engines and of this package aside. It is a static test: a
-    strategy that uses ``add_cash`` for something else (a monthly deposit) is also left
-    without the default rate; pass ``cash_rate="tbill"`` to pay it anyway.
+    leaving the classes of the engines and of this package aside. An ``add_cash`` reached
+    through ``getattr(broker, "add_cash")`` counts too.
+
+    The one case where the rate is still paid: every reference is a direct call declared as a
+    cost, ``add_cash(x, kind="cost")``. Anything else (no ``kind``, ``kind="pnl"``, an alias,
+    a source that cannot be read) leaves the rate off. It is a static test: a strategy that
+    uses ``add_cash`` for something else (a monthly deposit) is also left without the default
+    rate; pass ``cash_rate="tbill"`` to pay it anyway. A financing charge on borrowed cash is
+    interest, not a cost: declared ``kind="cost"`` it would be charged twice.
     """
     import types
 
-    def names(code):
-        found = set(code.co_names)
-        for const in code.co_consts:
-            if isinstance(const, types.CodeType):
-                found |= names(const)
-        return found
+    def refers(code):
+        found = "add_cash" in code.co_names or "add_cash" in code.co_consts
+        return found or any(
+            refers(const) for const in code.co_consts if isinstance(const, types.CodeType)
+        )
 
     seen = set()
     for cls in getattr(strategy_cls, "__mro__", ()):
@@ -2590,9 +2598,30 @@ def _credits_cash_itself(strategy_cls):
             if code is None or id(code) in seen:
                 continue
             seen.add(id(code))
-            if "add_cash" in names(code):
+            if refers(code) and not _only_declared_costs(func):
                 return True
     return False
+
+
+def _only_declared_costs(func) -> bool:
+    """True when every ``add_cash`` in ``func``'s source is a call with ``kind="cost"``."""
+    try:
+        tree = ast.parse(textwrap.dedent(inspect.getsource(func)))
+    except (OSError, TypeError, SyntaxError):
+        return False
+    declared = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            kinds = node.args[1:2] + [k.value for k in node.keywords if k.arg == "kind"]
+            if any(isinstance(k, ast.Constant) and k.value == "cost" for k in kinds):
+                declared.add(node.func)
+    references = [
+        node for node in ast.walk(tree)
+        if (isinstance(node, ast.Attribute) and node.attr == "add_cash")
+        or (isinstance(node, ast.Name) and node.id == "add_cash")
+        or (isinstance(node, ast.Constant) and node.value == "add_cash")
+    ]
+    return bool(references) and all(node in declared for node in references)
 
 
 def _cash_rate_setting(cash_rate, short_rebate, debit_spread_bps):
@@ -3217,9 +3246,10 @@ def run_strategy(
     the default: ``PWB_CASH_RATE`` in the environment, else ``"tbill"``) -- off (``None``,
     ``0``, ``"none"``, ``False``, or ``PWB_CASH_RATE=none`` with the default): the cash earns
     nothing and pays nothing, the run of 0.2.14 bit for bit, to replay an archive. At the
-    default only, a strategy that credits interest itself with ``add_cash`` (about 67 published
+    default only, a strategy that credits interest itself with ``add_cash`` (about 90 published
     ones do) is left without the harness's rate (detected in the bytecode of its classes;
-    ``run_report["cash_rate"]`` says so), so the rate is not counted twice; passing
+    ``run_report["cash_rate"]`` says so), so the rate is not counted twice; a strategy whose
+    calls all say ``kind="cost"`` is paid. Passing
     ``cash_rate="tbill"`` pays it anyway, which counts it twice. On the futures path the
     default is off (the journal says so); an explicit value is refused there.
     ``run_report["cash_rate"]`` journals what was asked (``given``, ``source``), what ran
