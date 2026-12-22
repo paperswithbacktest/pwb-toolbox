@@ -2,7 +2,7 @@
 
 Payloads are built field by field from a whitelist: a journal entry is never copied, so local
 paths, settings and series cannot slip in. ``why`` and ``fails_if`` are never sent: they say what
-the idea is. Run names are sent as written, unless ``send: {names: no}``.
+the idea is; questions (``qa.py``) only with ``send: {questions: yes}``. Run names are sent as written, unless ``send: {names: no}``.
 """
 
 import json
@@ -48,6 +48,8 @@ def declaration(entry: dict) -> dict:
         "repo": entry["repo"] if send["repo_name"] else MASKED,
         "subfolder": entry["subfolder"] if send["subfolder"] else MASKED,
         "duplicate_of": entry["duplicate_of"],
+        # Runs declared before 0.2.20 name no question: the site no longer takes them.
+        **{k: entry[k] for k in ("question_id", "no_question") if k in entry},
     }
 
 
@@ -90,7 +92,8 @@ def verdict(entry: dict) -> dict:
 
 def write(payload: dict) -> Path:
     kind = payload["type"] if payload["type"] != "check" else f"check-{payload['gate']}"
-    path = journal.home() / "outbox" / f"{payload['run_id']}.{kind}.json"
+    ident = payload["question_id" if kind == "question" else "run_id"]
+    path = journal.home() / "outbox" / f"{ident}.{kind}.json"
     body = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False)
     journal.write_atomic(path, (body + "\n").encode())
     return path

@@ -11,6 +11,46 @@ with 0.1.56.
 - Fix: a strategy reaching `add_cash` through `getattr(broker, "add_cash")` was not detected and
   its interest was paid twice (two published cards). It is now left without the harness's rate.
 
+## 0.2.22 (2026-12-21)
+
+- `registry.push_returns(experiment, returns, commit=..., unit="total"|"excess")` and
+  `python -m pwb.registry push-returns TITLE returns.csv [--unit excess] [--untried N]`: send a series of monthly
+  returns as the next numbered version of an experiment (its title), with the commit hash of the code. Private to
+  the account. `--from-run RUN_ID` sends the series, commit and name recorded for a run in the local journal
+  (always `unit=excess`, the unit the registry records). The same series again is the same version. The site
+  accepts it only once its `EXPERIMENT_SHEETS` switch is on (a 404 until then, reported as "switched off").
+  Returns never appear in an error or in the output. Nothing changes for `registry.init` / `log` / `push`.
+
+## 0.2.21 (2026-12-21)
+
+- `run_report["funding"]` reports the exposure the book held: `mean_long`, `mean_short`, `mean_gross`
+  (legs at each bar's close over that bar's NAV, averaged over every bar of the run) and `max_gross`.
+  A book that trades a tenth of its capital now says so, whatever its target weights asked for.
+  Reading only: the NAV, the orders and every other figure of the run are unchanged bit for bit.
+- `run_strategy(whole_units=True)` (or `PWB_WHOLE_UNITS=1`): an order that names a fractional size
+  (`order_target_size(d, nav * w / price)`, `buy(d, size=...)`) fills in whole units on everything but
+  crypto. The position the order leads to is truncated toward zero, so a target below one share closes
+  the position. Off by default: it changes the measurement (NAV, Sharpe, costs) of the strategies that
+  size themselves, so turning it on for the catalogue means a remeasure. `run_report["whole_units"]`
+  counts the orders changed and cancelled. `order_target_percent` and `order_target_value` were already
+  whole: same run bit for bit.
+
+## 0.2.20 (2026-12-20)
+
+- `pwb.registry`: a run is declared for a question. `registry.init(..., question=ID)` and
+  `python -m pwb.registry declare --question ID` refuse without one, and the message lists the open
+  questions. `no_question=True` / `--no-question` declares a run that answers none: say it only
+  when the user asks for it. The declaration sent to the site carries `question_id` (or
+  `no_question`), and the site no longer takes a declaration with neither: update from 0.2.19
+  to keep sending. Journals written before are read as they were.
+
+## 0.2.19 (2026-12-20)
+
+- `pwb.registry`: questions, their sub-questions and the runs that answer them
+  (`registry.question(...)`, `python -m pwb.registry question ...`); `history` lists them first.
+  They are sent to "My experiments" only with the new `send:` key `questions` (default `no`),
+  where their status can also be changed by hand.
+
 ## 0.2.18 (2026-12-20)
 
 `pwb.backtesting` is unchanged since 0.2.15.

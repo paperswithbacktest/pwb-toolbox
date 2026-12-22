@@ -70,6 +70,8 @@ class Base(unittest.TestCase):
         self.commit(self.repo)
 
     def declare(self, config=None, data=None, project=None, **kwargs):
+        if "question" not in kwargs:
+            kwargs.setdefault("no_question", True)
         return registry.init({"lookback": 252} if config is None else config, "why", "fails",
                         data={"ETF": "r1"} if data is None else data,
                         path=project or self.project, **kwargs)
@@ -104,12 +106,51 @@ class Discovery(Base):
                 self.declare()
 
 
+class QuestionRequired(Base):
+    """A run answers a question, or the user said it answers none."""
+
+    def setUp(self):
+        super().setUp()
+        self.configure("")
+
+    def test_a_run_without_a_question_is_refused_and_says_what_to_do(self):
+        asked = registry.question("Does cash help?", path=self.project)
+        with self.assertRaises(registry.ConfigError) as caught:
+            registry.init({"a": 1}, "why", "fails", path=self.project)
+        message = str(caught.exception)
+        self.assertIn(asked.id, message)
+        self.assertIn("question=ID", message)
+        self.assertEqual(registry.history()["runs"], [])
+
+    def test_the_declaration_names_its_question(self):
+        asked = registry.question("Does cash help?", path=self.project)
+        by_object = registry.init({"a": 1}, "why", "fails", question=asked, path=self.project)
+        by_id = registry.init({"a": 2}, "why", "fails", question=asked.id, path=self.project)
+        for run in (by_object, by_id):
+            sent = json.loads((self.tmp / "home/outbox" / f"{run.id}.declaration.json").read_text())
+            self.assertEqual(sent["question_id"], asked.id)
+            self.assertNotIn("no_question", sent)
+
+    def test_an_unknown_question_or_both_words_are_refused(self):
+        with self.assertRaises(registry.RegistryError):
+            registry.init({"a": 1}, "why", "fails", question="0123456789ab", path=self.project)
+        asked = registry.question("Does cash help?", path=self.project)
+        with self.assertRaises(registry.ConfigError):
+            registry.init({"a": 1}, "why", "fails", question=asked, no_question=True, path=self.project)
+
+    def test_no_question_is_said_in_so_many_words(self):
+        run = registry.init({"a": 1}, "why", "fails", no_question=True, path=self.project)
+        sent = json.loads((self.tmp / "home/outbox" / f"{run.id}.declaration.json").read_text())
+        self.assertIs(sent["no_question"], True)
+        self.assertNotIn("question_id", sent)
+
+
 class Inert(Base):
     """Without ``.pwb/registry.yml`` nothing is written; reading writes nothing either."""
 
     def test_no_config_no_effect(self):
         bare = self.make_repo("bare")
-        for refused in (lambda: registry.init({}, "why", "fails", path=bare),
+        for refused in (lambda: registry.init({}, "why", "fails", no_question=True, path=bare),
                         lambda: registry.save_book("meta", returns(), path=bare)):
             with self.assertRaises(registry.ConfigError):
                 refused()
@@ -249,7 +290,7 @@ class Journal(Base):
             with self.assertRaises(registry.ConfigError):
                 self.declare(bad)
         with self.assertRaises(registry.ConfigError):
-            registry.init({}, "", "fails", path=self.project)
+            registry.init({}, "", "fails", no_question=True, path=self.project)
         run = self.declare()
         bad = returns()
         bad.iloc[3] = np.nan
@@ -259,7 +300,7 @@ class Journal(Base):
 
 
 def _worker(project, i):
-    run = registry.init({"i": i}, "why", "fails", data={}, path=project)
+    run = registry.init({"i": i}, "why", "fails", no_question=True, data={}, path=project)
     run.log(returns(i))
 
 
@@ -283,13 +324,13 @@ class Duplicates(Base):
                 self.declare(project=copy)
         self.assertEqual(registry.history()["trials"], 1)
         with self.assertRaises(registry.ConfigError):
-            registry.init({}, "why", "fails", path=self.project)
+            registry.init({}, "why", "fails", no_question=True, path=self.project)
 
     def test_revisions_given_at_log(self):
-        first = registry.init({}, "why", "fails", path=self.project)
+        first = registry.init({}, "why", "fails", no_question=True, path=self.project)
         first.log(returns(), data={"ETF": "r1"})
         with self.assertWarns(registry.DuplicateRunWarning):
-            second = registry.init({}, "why", "fails", path=self.project)
+            second = registry.init({}, "why", "fails", no_question=True, path=self.project)
         with self.assertWarns(registry.DuplicateRunWarning):
             self.assertEqual(second.log(returns(), data={"ETF": "r1"})["duplicate_of"], first.id)
         with self.assertWarns(registry.DuplicateRunWarning):
@@ -390,7 +431,7 @@ class Payload(Base):
         run = registry.init(
             {"lookback": 252, "file": str(self.project / "prices.csv"), "note": "see ~/secret/x"},
             f"compare with {self.project}/strategy.py", r"fails like C:\Users\me\x or /tmp/y",
-            data={"ETF": "r1"}, path=self.project)
+            no_question=True, data={"ETF": "r1"}, path=self.project)
         series = returns(6)
         run.log(series)
         text = "".join(p.read_text() for p in (self.tmp / "home/outbox").glob(f"{run.id}.*"))
@@ -718,7 +759,10 @@ class Cli(Base):
             self.assertNotIn('"cli"', (folder / ".pwb/registry.yml").read_text())
             self.commit(self.repo)
             call("book", "meta", str(csv))
-            run_id = call("declare", "--config", '{"a": 1}', "--why", "w", "--fails-if", "f").strip()
+            call("declare", "--config", '{"a": 1}', "--why", "w", "--fails-if", "f", code=1)  # no question
+            question_id = call("question", "open", "Does it work?").strip()
+            run_id = call("declare", "--config", '{"a": 1}', "--why", "w", "--fails-if", "f",
+                          "--question", question_id).strip()
             self.assertIn('"sharpe"', call("log", run_id, str(csv), "--data", "ETF=r1"))
             call("log", "nope", str(csv), code=1)
             call("log", run_id, str(self.tmp / "absent.csv"), code=1)

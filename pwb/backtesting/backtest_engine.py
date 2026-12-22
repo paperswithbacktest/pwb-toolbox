@@ -367,6 +367,12 @@ SHORT_BORROW_DAYS_PER_YEAR = 365.0
 # paid on the cash. ``None``: the cash earns nothing, as in every release up to 0.2.14
 # (the way back, to replay an archive). ``PWB_CASH_RATE`` in the environment overrides
 # the default for a whole campaign (``PWB_CASH_RATE=none`` is the way back).
+# Whole units (0.2.21): an order that names a fractional size is filled in whole units,
+# truncated toward zero on the position it leads to, except on crypto (see ``_whole_units``).
+# Off by default: it is a change of measurement (NAV, Sharpe, costs). ``PWB_WHOLE_UNITS=1``
+# in the environment turns it on for a whole campaign; ``run_strategy(whole_units=True)``
+# for one run.
+WHOLE_UNITS = False
 CASH_RATE = "tbill"
 # What ``run_strategy(cash_rate=...)`` holds when nothing is passed: read the default
 # above (or the environment), and step aside for a strategy that credits the rate itself.
@@ -563,6 +569,13 @@ class FundingAudit(bt.Analyzer):
         self.min_cash = None
         self.min_cash_ratio = None
         self.min_value = None
+        # How much of the NAV the book held, bar by bar (0.2.21): the long and the
+        # short legs at the bar's close, over the NAV of the same bar. A run that
+        # trades a tenth of its capital reports a tenth, whatever its target said.
+        self._bars = 0
+        self._long_sum = 0.0
+        self._short_sum = 0.0
+        self._gross_max = 0.0
 
     def notify_order(self, order):
         if _ruin_frozen(self.strategy) or (
@@ -608,6 +621,24 @@ class FundingAudit(bt.Analyzer):
             ratio = cash / value
             if self.min_cash_ratio is None or ratio < self.min_cash_ratio:
                 self.min_cash_ratio = ratio
+            long_value = short_value = 0.0
+            for data in self.strategy.datas:
+                size = self.strategy.getposition(data).size
+                if not size:
+                    continue
+                price = float(data.close[0])
+                if not (price > 0.0 and price < float("inf")):
+                    continue  # no real close on this bar: nothing to mark
+                if size > 0:
+                    long_value += size * price
+                else:
+                    short_value += -size * price
+            self._bars += 1
+            self._long_sum += long_value / value
+            self._short_sum += short_value / value
+            gross = (long_value + short_value) / value
+            if gross > self._gross_max:
+                self._gross_max = gross
 
     def get_analysis(self):
         submitted = max(self.submitted, 1)
@@ -624,6 +655,12 @@ class FundingAudit(bt.Analyzer):
             "min_cash": self.min_cash,
             "min_cash_ratio": self.min_cash_ratio,
             "min_value": self.min_value,
+            # Held exposure, as a share of the NAV, averaged over every bar of the
+            # run (the bars before the first order count, as the NAV they sit in).
+            "mean_long": self._long_sum / self._bars if self._bars else None,
+            "mean_short": self._short_sum / self._bars if self._bars else None,
+            "mean_gross": (self._long_sum + self._short_sum) / self._bars if self._bars else None,
+            "max_gross": self._gross_max if self._bars else None,
         }
 
 
@@ -722,6 +759,58 @@ def _refuse_before_listing(broker, first_bar: dict, audit: "dict | None" = None)
                 order.reject(broker)
                 broker.notify(order)
                 return order
+        return original(order, check=check)
+
+    broker.submit = submit
+    return audit
+
+
+def _whole_units(broker, crypto, audit: "dict | None" = None) -> dict:
+    """Make ``broker`` fill whole units everywhere but on crypto.
+
+    A strategy that sizes by itself (``order_target_size(d, nav * w / price)``,
+    ``buy(d, size=cash * w / price)``) hands the engine a fractional size, and the
+    engine fills it: a book of ETFs then holds 149.84 shares of SPY, which no
+    broker lets an account do on a share and which the catalogue showed as such.
+    ``order_target_percent`` and ``order_target_value`` already size to whole
+    units (``getsize`` truncates), so only the orders that name their size are
+    changed.
+
+    The *position the order leads to* is truncated toward zero, not the order:
+    from 149 shares, a target of 0.3 sells 149 (the position goes flat), where
+    truncating the order alone (-148.7 -> -148) would leave one share behind for
+    ever. An order that leads to the position already held is cancelled. A name in
+    ``crypto`` keeps its decimals. Same guard on both engines, on ``broker.submit``
+    where every order passes.
+
+    Returns the audit, filled as the run goes: ``{symbol: {"orders": n,
+    "units": units cut off, "cancelled": n}}``.
+    """
+    audit = {} if audit is None else audit
+    original = broker.submit
+
+    def submit(order, check=True):
+        name = getattr(order.data, "_name", None)
+        size = float(order.size)
+        if name not in crypto and size != int(size):
+            held = float(broker.getposition(order.data).size)
+            target = held + size
+            whole = float(int(target))  # toward zero
+            new = whole - held
+            if new != size:
+                entry = audit.setdefault(name, {"orders": 0, "units": 0.0, "cancelled": 0})
+                entry["orders"] += 1
+                entry["units"] += abs(size) - abs(new)
+                if new == 0 or (new > 0) != (size > 0):
+                    entry["cancelled"] += 1
+                    order.cancel()
+                    broker.notify(order)
+                    return order
+                order.size = new
+                for part in (order.created, order.executed):
+                    if hasattr(part, "remsize"):
+                        part.remsize = new
+                order.created.size = new
         return original(order, check=check)
 
     broker.submit = submit
@@ -2819,6 +2908,7 @@ def run_strategy(
     gross_exposure_cap=None,
     net_exposure_cap=None,
     exposure_rule=None,
+    whole_units=None,
 ):
     """Run a tactical asset allocation strategy with Backtrader (or Tradewind).
 
@@ -3492,6 +3582,8 @@ def run_strategy(
         for symbol in present.columns
         if present[symbol].any()
     }
+    if whole_units is None:
+        whole_units = os.getenv("PWB_WHOLE_UNITS", "1" if WHOLE_UNITS else "0") != "0"
     if refuse_before_listing is None:
         refuse_before_listing = os.getenv(
             "PWB_REFUSE_BEFORE_LISTING", "1" if REFUSE_BEFORE_LISTING else "0"
@@ -3692,6 +3784,13 @@ def run_strategy(
         )
         if refuse_before_listing:
             _refuse_before_listing(cerebro.broker, first_bar, audit=listing_audit)
+        whole_units_audit = None
+        if whole_units:
+            crypto = {
+                name for name in first_bar
+                if _checks.asset_class(name, routes, members=frozenset()) == "crypto"
+            }
+            whole_units_audit = _whole_units(cerebro.broker, crypto)
         if fill_used == "nan" and bt.__name__ == "backtrader":
             _value_held_positions_only(cerebro.broker)
         # Run the strategy
@@ -3723,6 +3822,7 @@ def run_strategy(
                 strategy.order_journal = None
                 strategy.order_journal_error = f"{type(exc).__name__}: {exc}"
         strategy.listing_audit = listing_audit
+        strategy.whole_units_audit = whole_units_audit
         strategy.exposure_rule = exposure_log if exposure_log is not None else {"rule": exposure_rule}
         strategy.sells_first_audit = sells_first
         if listing_audit:
@@ -3880,6 +3980,14 @@ def run_strategy(
         report["same_bar_orders"] = _same_bar_report(strategy._pwb_same_bar_rec)
         report["ruin_stop"] = ruin_stop
         report["exposure_rule"] = strategy.exposure_rule
+        if getattr(strategy, "whole_units_audit", None) is not None:
+            audit = strategy.whole_units_audit
+            report["whole_units"] = {
+                "on": True,
+                "orders_changed": sum(e["orders"] for e in audit.values()),
+                "orders_cancelled": sum(e["cancelled"] for e in audit.values()),
+                "symbols": len(audit),
+            }
         report["ruin"] = dict(strategy._pwb_ruin) if strategy._pwb_ruin is not None else None
         strategy.ruin = report["ruin"]
         report["decision_time"] = None if decision_info is None else dict(

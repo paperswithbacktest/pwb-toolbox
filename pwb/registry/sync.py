@@ -18,10 +18,10 @@ from .errors import RegistryError, SyncWarning
 
 DEFAULT_URL = "https://paperswithbacktest.com"
 ENDPOINT = "/api/v1/me/registry/runs"
-NAME = re.compile(r"([0-9a-f]{12})\.(declaration|result|verdict|check-[a-z]+)\.json\Z")
+NAME = re.compile(r"([0-9a-f]{12})\.(declaration|result|verdict|question|check-[a-z]+)\.json\Z")
 KEY = re.compile(r"[\x21-\x7e]{1,200}\Z")
 # The site accepts a result after its declaration, a verdict or a check after its result.
-ORDER = ("declaration", "result", "verdict", "check")
+ORDER = ("declaration", "result", "verdict", "check", "question")
 # A refusal of this file alone: the others can still go. Any other failure stops the push.
 FILE_REFUSALS = (400, 409, 413, 422)
 TIMEOUT = 20
@@ -159,7 +159,9 @@ def auto(run_id, declarations) -> None:
     Sends this run, and what is still waiting for the other runs declared with ``sync: yes``.
     """
     try:
+        from . import qa  # here: it imports this module
         wanted = {i for i, d in declarations.items() if d["settings"].get("sync")} | {run_id}
+        wanted |= {q["question_id"] for q in qa.questions() if q["settings"].get("sync")}
         report = push(wanted, timeout=AUTO_TIMEOUT, limit=AUTO_LIMIT, retry_refused=False)
         problem = next(iter(report["failed"].values()), None)
     except RegistryError as error:
