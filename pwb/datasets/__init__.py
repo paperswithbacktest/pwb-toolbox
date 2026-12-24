@@ -3920,7 +3920,11 @@ def get_pricing(
     unmapped = []
     contested = set()
     dated = _dated_names(universe)
-    requested = set(symbol_list)
+    # "AMR_20120104.STK" asks for the dated name as much as "AMR_20120104" does.
+    requested = set(symbol_list) | {
+        sym.rsplit(".", 1)[0] for sym in symbol_list
+        if "." in sym and sym.rsplit(".", 1)[1].upper() in SUFFIX_TO_REPO
+    }
     reused = {}
 
     def _reuse_candidates(bare, repo_filter=None):

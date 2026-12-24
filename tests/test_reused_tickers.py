@@ -120,6 +120,13 @@ class ReusedTickerTest(unittest.TestCase):
         self.assertTrue((prices["ASO_20061103"]["close"].dropna() == 30.0).all())
         self.assertTrue((prices["ASO"]["close"].dropna() == 60.0).all())
 
+    def test_a_dated_name_with_a_suffix_is_loaded_as_is(self):
+        # AmSouth covers more of this window than Academy: "ASO.STK" used to load AmSouth under
+        # the name ASO, and both ASO_20061103 and Academy were gone.
+        prices, _ = self._pricing(["ASO_20061103.STK", "ASO.STK"], "2003-01-01", "2021-06-30")
+        self.assertTrue((prices["ASO_20061103"]["close"].dropna() == 30.0).all())
+        self.assertTrue((prices["ASO"]["close"].dropna() == 60.0).all())
+
     def test_a_repository_suffix_resolves_within_that_repository(self):
         prices, _ = self._pricing(["ASO.STK"], "2004-01-01", "2004-12-31")
         self.assertTrue((prices["ASO"]["close"].dropna() == 30.0).all())
