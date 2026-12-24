@@ -5,6 +5,9 @@ with 0.1.56.
 
 ## Unreleased
 
+- Fix: a dated name asked for with a suffix (`"AMR_20120104.STK"`) next to its bare ticker (`"AMR.STK"`) is
+  loaded as is. The two were folded into the one covering most of the window: the other left the book without
+  an error, or a lookup by name failed. Books on a dated universe that suffix every name change slightly.
 - `run_strategy` at the default cash rate: a strategy whose every `add_cash` call says
   `kind="cost"` is now paid the bill (it was left without it, as if it credited interest). Calls
   without `kind` behave as before.
