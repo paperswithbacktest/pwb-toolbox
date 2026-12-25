@@ -5,6 +5,11 @@ with 0.1.56.
 
 ## Unreleased
 
+## 0.2.24 (2026-12-25)
+
+- Fix: `get_pricing(..., keep_single_level=True)` with one field names the columns after the symbols, as
+  documented. It named every one of them after the field (`close`, `close`, `close`), so `prices["SPY"]`
+  failed. With several fields the columns are still the fields.
 - Fix: `nominal=True` and `nominal_factor` apply to a dated series (`CPST_20210421`, an earlier holder of a reused
   ticker) the splits its ticker had while it traded. They were left out, so its nominal price was the split-adjusted
   one: 205 series in the prices of 2026-12-08. Price filters on a universe that holds such series change for them.

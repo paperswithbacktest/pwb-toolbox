@@ -3745,11 +3745,9 @@ def _pricing_by_period_reads(grouped, by_period, periods, *, contested, reused, 
     prices = pd.DataFrame(values.T, index=index, columns=columns_index, copy=False)
     del values
     routes = _routes_in_panel(routes, {sym for sym, _ in labels})
-    if keep_single_level:
-        if isinstance(prices.columns, pd.MultiIndex):
-            prices.columns = [
-                col if not isinstance(col, tuple) else col[-1] for col in prices.columns
-            ]
+    if keep_single_level and isinstance(prices.columns, pd.MultiIndex):
+        # The symbols for one field; the fields for several (one symbol's bars), as before.
+        prices.columns = prices.columns.get_level_values(0 if len(fields) == 1 else -1).tolist()
     prices.attrs["pwb_routes"] = routes
     return prices
 
@@ -4103,11 +4101,9 @@ def get_pricing(
         else prices.columns,
     )
 
-    if keep_single_level:
-        if isinstance(prices.columns, pd.MultiIndex):
-            prices.columns = [
-                col if not isinstance(col, tuple) else col[-1] for col in prices.columns
-            ]
+    if keep_single_level and isinstance(prices.columns, pd.MultiIndex):
+        # The symbols for one field; the fields for several (one symbol's bars), as before.
+        prices.columns = prices.columns.get_level_values(0 if len(fields) == 1 else -1).tolist()
 
     # Which feed each column came from, for the harness's checks: a bare
     # ticker's class (stock, ETF, index...) is decided here and nowhere else.

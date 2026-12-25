@@ -261,6 +261,10 @@ class SamePanelTest(_Case):
     def test_single_level(self):
         ref, out = self._pair(["AAA", "BBB", "SPY"], 1, fields=["close"], keep_single_level=True)
         pd.testing.assert_frame_equal(ref, out, check_exact=True)
+        self.assertEqual(list(ref.columns), ["AAA", "BBB", "SPY"])   # the symbols, not "close" three times
+        ref, out = self._pair(["AAA"], 1, fields=["open", "close"], keep_single_level=True)
+        self.assertEqual(sorted(ref.columns), ["close", "open"])
+        pd.testing.assert_frame_equal(ref, out, check_exact=True)
 
     def test_falls_back_when_nothing_is_in_the_window(self):
         with self.hub.serving():
