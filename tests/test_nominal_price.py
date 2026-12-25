@@ -216,6 +216,27 @@ class InstrumentTest(unittest.TestCase):
         unknown = pd.Series({"PSFT": pd.NaT})
         self.assertEqual(self.factor("PSFT", "2005-01-07", last_bars=unknown), 3.0)
 
+    def test_an_earlier_holder_takes_its_own_splits_only(self):
+        # CPST: Capstone Turbine until 2021-04-21, 1-for-10 on 2019-10-22; the next
+        # holder of the ticker split later. ``close`` of CPST_20210421 is adjusted.
+        splits = nom.prepare_splits(pd.DataFrame(
+            [("CPST", "2019-10-22", 10.0, 1.0, "reverse_split"),
+             ("CPST", "2024-05-01", 1.0, 3.0, "forward_split")],
+            columns=["symbol", "date", "split_from", "split_to", "adjustment_type"]))
+        last = {"CPST_20210421": pd.Timestamp("2021-04-21"), "CPST_20210421b": pd.Timestamp("2021-04-21"),
+                "CPST_20190101": pd.Timestamp("2018-12-31"), "CPST": pd.Timestamp("2026-11-02")}
+
+        def factor(symbol, day, **kwargs):
+            return nom.nominal_factor([symbol], [day], splits, last_bars=last, **kwargs)[0]
+
+        self.assertAlmostEqual(factor("CPST_20210421", "2019-10-21"), 0.1)
+        self.assertEqual(factor("CPST_20210421", "2019-10-22"), 1.0)   # not the 3-for-1 of 2024
+        self.assertAlmostEqual(factor("CPST_20210421b", "2019-10-21"), 0.1)
+        self.assertEqual(factor("CPST_20190101", "2018-12-31"), 1.0)   # stopped before the split
+        self.assertAlmostEqual(factor("CPST", "2024-04-30"), 3.0)
+        # the rule of 0.2.2, by name only
+        self.assertEqual(factor("CPST_20210421", "2019-10-21", by_instrument=False), 1.0)
+
     def test_load_last_bars_reads_the_prices_once(self):
         nom._LAST_BAR_MEMO.clear()
         try:

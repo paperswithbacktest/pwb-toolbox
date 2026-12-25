@@ -5,6 +5,10 @@ with 0.1.56.
 
 ## Unreleased
 
+- Fix: `nominal=True` and `nominal_factor` apply to a dated series (`CPST_20210421`, an earlier holder of a reused
+  ticker) the splits its ticker had while it traded. They were left out, so its nominal price was the split-adjusted
+  one: 205 series in the prices of 2026-12-08. Price filters on a universe that holds such series change for them.
+
 ## 0.2.23 (2026-12-25)
 
 - Fix: a dated name asked for with a suffix (`"AMR_20120104.STK"`) next to its bare ticker (`"AMR.STK"`) is
