@@ -85,7 +85,7 @@ after their last row. A symbol without any price keeps every ratio.
 The earlier holders of a reused ticker (``<TICKER>_<YYYYMMDD>``, see
 ``pwb.datasets``) take the ratios the table files under the bare ticker, up to
 the day in their name, the last one they traded; later ratios are the next
-holder's. Until 0.2.22 they got none, on purpose: ``close`` still showed the
+holder's. Until 0.2.23 they got none, on purpose: ``close`` still showed the
 jump of 172 of the 208 ratios dated inside such a series. The prices published
 on 2026-12-08 are adjusted for them: of 252 ratios inside 205 dated series, 250
 no longer show in ``close``, the other two being stock dividends of 1 %.
