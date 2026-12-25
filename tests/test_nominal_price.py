@@ -223,7 +223,8 @@ class InstrumentTest(unittest.TestCase):
             [("CPST", "2019-10-22", 10.0, 1.0, "reverse_split"),
              ("CPST", "2024-05-01", 1.0, 3.0, "forward_split")],
             columns=["symbol", "date", "split_from", "split_to", "adjustment_type"]))
-        last = {"CPST_20210421": pd.Timestamp("2021-04-21"), "CPST": pd.Timestamp("2026-11-02")}
+        last = {"CPST_20210421": pd.Timestamp("2021-04-21"), "CPST_20210421b": pd.Timestamp("2021-04-21"),
+                "CPST_20190101": pd.Timestamp("2018-12-31"), "CPST": pd.Timestamp("2026-11-02")}
 
         def factor(symbol, day, **kwargs):
             return nom.nominal_factor([symbol], [day], splits, last_bars=last, **kwargs)[0]
