@@ -82,16 +82,21 @@ universe) it is loaded separately, and only for the symbols that have a ratio
 after their last row. A symbol without any price keeps every ratio.
 ``by_instrument=False`` gives the factor of 0.2.2.
 
+The earlier holders of a reused ticker (``<TICKER>_<YYYYMMDD>``, see
+``pwb.datasets``) take the ratios the table files under the bare ticker, up to
+the day in their name, the last one they traded; later ratios are the next
+holder's. Until 0.2.22 they got none, on purpose: ``close`` still showed the
+jump of 172 of the 208 ratios dated inside such a series. The prices published
+on 2026-12-08 are adjusted for them: of 252 ratios inside 205 dated series, 250
+no longer show in ``close``, the other two being stock dividends of 1 %.
+``by_instrument=False`` still gives them no ratio, as in 0.2.2.
+
 Limits
 ------
 * A ticker stitched inside the prices themselves (one bare series made of two
   companies, no ``_YYYYMMDD`` name) cannot be told apart by its bars: AREN is
   one series from 1996 carrying PetroGas's 1-for-100 of 2016, and Arena
   Group's own 1-for-22 of 2022 is not in the split table.
-* The earlier holders of a reused ticker (``<TICKER>_<YYYYMMDD>``, see
-  ``pwb.datasets``) get no ratio: the table names the bare ticker only. That
-  is left as it is on purpose: on 208 ratios dated inside such a series, 172
-  show the full jump in ``close`` (the series is not adjusted for them).
 * On bare series, 1 929 of 5 832 ratios dated inside the series show the jump
   in ``close`` too (series published unadjusted by their source): the
   factor is not right on the rows before them.
@@ -100,6 +105,8 @@ Limits
 """
 
 from __future__ import annotations
+
+import re
 
 import numpy as np
 import pandas as pd
@@ -114,6 +121,10 @@ SPLIT_AFTER_LAST_BAR_DAYS = 0
 #: Last bar of each symbol read so far in this process (``NaT``: no price).
 _LAST_BAR_MEMO: dict = {}
 _LAST_BAR_GENERATION = None
+
+#: ``AMR_20120104``: an earlier holder of a reused ticker, named after the last
+#: day it traded (``b`` added when two end on the same day).
+_DATED_NAME = re.compile(r"^(?P<ticker>.+)_(?P<day>\d{8})b*$")
 
 #: The price columns a nominal copy is made of, and the name of each copy.
 NOMINAL_COLUMNS = {
@@ -270,6 +281,7 @@ def nominal_factor(symbols, dates, splits: pd.DataFrame | None = None, *, distri
     }
     rows = pd.Series(np.arange(len(symbols))).groupby(symbols).indices
     if by_instrument:
+        by_symbol = _with_dated_names(by_symbol, rows)
         by_symbol = _own_splits(by_symbol, rows, dates, last_bars, after_last_bar_days)
     for symbol, idx in rows.items():
         found = by_symbol.get(symbol)
@@ -280,6 +292,22 @@ def nominal_factor(symbols, dates, splits: pd.DataFrame | None = None, *, distri
         tail = np.append(np.cumprod(ratios[::-1])[::-1], 1.0)
         k = np.searchsorted(split_dates, dates[idx], side="right")
         out[idx] = tail[k]
+    return out
+
+
+def _with_dated_names(by_symbol: dict, symbols) -> dict:
+    """``by_symbol`` with, for each dated name of ``symbols``, its ticker's
+    ratios dated no later than the day in the name."""
+    out = dict(by_symbol)
+    for symbol in symbols:
+        match = None if symbol in by_symbol else _DATED_NAME.match(str(symbol))
+        found = by_symbol.get(match.group("ticker")) if match else None
+        day = pd.to_datetime(match.group("day"), format="%Y%m%d", errors="coerce") if found else pd.NaT
+        if pd.isna(day):
+            continue
+        keep = found[0] <= np.datetime64(day, "ns")
+        if keep.any():
+            out[symbol] = (found[0][keep], found[1][keep])
     return out
 
 
