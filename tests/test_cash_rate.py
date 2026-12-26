@@ -292,14 +292,6 @@ class Settings(unittest.TestCase):
         self.assertEqual(payload["rate"], "constant")
         self.assertGreater(payload["total"], 0)
 
-    def test_futures_path_refuses_an_explicit_rate(self):
-        with self.assertRaises(ValueError):
-            be.run_strategy(
-                indicator_cls=None, indicator_kwargs={}, strategy_cls=Idle, strategy_kwargs={},
-                symbols=[], start_date="2020-01-01", cash=100_000.0, futures=["CL"],
-                cash_rate="tbill",
-            )
-
 
 @unittest.skipIf(pwb_engine.name() != "tradewind", "the margin account is Tradewind's")
 class RegT(unittest.TestCase):

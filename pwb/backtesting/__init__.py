@@ -56,6 +56,7 @@ from .option_costs import (
     option_volume_tier,
 )
 from .cash_flows import samebook_reinvested, SAMEBOOK_REFERENCE
+from .cash_interest import CashInterest
 from .backtest_engine import (
     run_strategy,
     generate_sensitivity_results,

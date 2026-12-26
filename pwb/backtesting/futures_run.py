@@ -226,6 +226,7 @@ class _FuturesLegs:
     a root's signal feed into contracts held by that root's ``Roller``."""
 
     _pwb_legs: dict = {}        # {root: {"chain", "spec", "feed", "rule"}}, set per run
+    _pwb_cash_rate = None       # what ``run_strategy(cash_rate=)`` resolved to, set per run
 
     def _tw_before_init(self):
         super()._tw_before_init()
@@ -237,6 +238,12 @@ class _FuturesLegs:
         self._pwb_rollers = None
         # the strategy's add_cash flows and the same-book cost marks (``cash_flows``)
         _cash_flows.install(self)
+        # the bill on the account's cash (``cash_rate``), or None
+        self._pwb_interest = None
+        if self._pwb_cash_rate is not None:
+            from .cash_interest import CashInterest
+
+            self._pwb_interest = CashInterest(self._pwb_cash_rate)
         # the largest initial margin posted and gross notional, with the NAV of that bar
         self._pwb_exposure = {"max_margin": 0.0, "max_margin_to_nav": 0.0, "max_margin_date": None,
                               "max_notional": 0.0, "max_notional_to_nav": 0.0,
@@ -369,12 +376,16 @@ class _FuturesLegs:
 
     # -- each bar, after the card's own ``next`` ------------------------------------------------
     def next(self):
+        if self._pwb_interest is not None:
+            self._pwb_interest.step(self)
         self._pwb_record_exposure()
         super().next()
         _cash_flows.mark(self)
         self._pwb_futures_step()
 
     def prenext(self):
+        if self._pwb_interest is not None:
+            self._pwb_interest.step(self)
         super().prenext()
         _cash_flows.mark(self)
 
@@ -666,7 +677,7 @@ def _add_other_symbols(engine, symbols, pivot, sessions, start, enable_impact, e
 
 def run_futures_strategy(indicator_cls, indicator_kwargs, strategy_cls, strategy_kwargs, symbols, start_date,
                          cash, futures, futures_options=None, cerebro_kwargs=None, enable_impact=False,
-                         extend=True):
+                         extend=True, cash_rate=None):
     """The futures path of ``run_strategy`` (see the module docstring)."""
     from ..engine import is_tradewind
 
@@ -700,7 +711,7 @@ def run_futures_strategy(indicator_cls, indicator_kwargs, strategy_cls, strategy
     legs = _add_futures_legs(engine, roots, daily, table, sessions, options, held)
     other = _add_other_symbols(engine, symbols, pivot, sessions, start, enable_impact, extend) if symbols else {}
     cls = type(strategy_cls.__name__, (_FuturesLegs, strategy_cls),
-               {"_pwb_legs": legs, "__module__": strategy_cls.__module__})
+               {"_pwb_legs": legs, "_pwb_cash_rate": cash_rate, "__module__": strategy_cls.__module__})
     engine.addstrategy(cls, total_days=len(sessions), indicator_cls=indicator_cls,
                        indicator_kwargs=indicator_kwargs, **(strategy_kwargs or {}))
     from .backtest_engine import FundingAudit
@@ -769,6 +780,15 @@ def run_futures_strategy(indicator_cls, indicator_kwargs, strategy_cls, strategy
                            "input_revisions": _revisions.read_log(),
                            "dataset_pins": _revisions.pin_report()}
     _revisions.clear_log()
+    paid = strategy._pwb_interest
+    strategy.run_report["cash_interest"] = None if paid is None else {
+        "rate": "series" if isinstance(cash_rate, pd.Series) else "tbill" if isinstance(cash_rate, str) else "constant",
+        "account": "futures", "accrual": "annual rate / 252 per weekday bar, the rate of the bar's date",
+        "total": float(paid.total), "start_nav_share": float(paid.total) / cash if cash else None,
+        "bars": paid.bars, "first": paid.first, "last": paid.last,
+    }
+    if paid is not None:
+        print(f"Cash interest: {paid.total:,.0f} on the account's cash, margins included")
     print("Futures: " + ", ".join(
         f"{r} {report['contracts'][r]} contracts, {report['rolls'].get(r, 0)} rolls, fees {fees[r]:,.0f}"
         f" (rolls {roll_fees.get(r, 0.0):,.0f})" for r in legs)

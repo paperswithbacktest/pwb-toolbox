@@ -3,7 +3,7 @@
 The default is ``"default"``: ``PWB_CASH_RATE`` in the environment, else ``"tbill"``. The way back
 is ``cash_rate=None`` (or ``0``, ``"none"``, ``False``, or ``PWB_CASH_RATE=none``): the NAV of
 0.2.14, bit for bit. The default steps aside for a strategy that credits the rate itself with
-``add_cash`` (the cash would be paid twice) and for the futures path. ``conftest.py`` sets
+``add_cash`` (the cash would be paid twice). ``conftest.py`` sets
 ``PWB_CASH_RATE=none`` for the suite; each test here removes it and patches the bill series.
 """
 
@@ -280,30 +280,62 @@ class DeclaredCostsKeepTheRate(unittest.TestCase):
             self.assertTrue(be._credits_cash_itself(DeclaredCosts))
 
 
+class DepositsOnBar20(Idle):
+    """Books 1,000 on the 20th bar, nothing before."""
+
+    def next(self):
+        super().next()
+        if len(self) == 20:
+            self.broker.add_cash(1_000.0)
+
+
+class FromTheFirstMove(unittest.TestCase):
+    def test_flat_before_the_first_move_then_paid(self):
+        with _no_env():
+            start = _nav(_run(DepositsOnBar20, cash_rate="tbill"))
+            moved = _nav(_run(DepositsOnBar20, cash_rate="tbill", cash_rate_from="first_move"))
+            off = _nav(_run(DepositsOnBar20, cash_rate=None))
+        first = int(np.argmax(off != off[0]))
+        self.assertTrue((moved[:first] == 100_000.0).all())
+        self.assertGreater(start[first - 1], 100_000.0)
+        self.assertTrue((np.diff(moved[first:]) > 0).all())
+        np.testing.assert_allclose(  # then the same growth as an account paid all along
+            moved[first + 1:] / moved[first], start[first + 1:] / start[first], rtol=1e-9)
+
+    def test_an_account_that_never_moves_earns_nothing(self):
+        with _no_env():
+            nav = _nav(_run(Idle, cash_rate="tbill", cash_rate_from="first_move"))
+        self.assertTrue((nav == 100_000.0).all())
+
+    def test_an_unknown_value_is_refused(self):
+        with _no_env(), self.assertRaises(ValueError):
+            _run(Idle, cash_rate_from="later")
+
+
 class TheFuturesPath(unittest.TestCase):
-    def test_the_default_is_off_there_and_not_refused(self):
+    """The rate reaches the futures path since 0.2.25 (``test_futures_run.py`` checks the amounts)."""
+
+    def _asked(self, **kwargs):
         class Fake:
             run_report = {}
 
         with _no_env(), mock.patch(
             "pwb.backtesting.futures_run.run_futures_strategy", return_value=Fake()
-        ):
+        ) as run:
             strategy = _quiet(
                 be.run_strategy, indicator_cls=None, indicator_kwargs={}, strategy_cls=Idle,
                 strategy_kwargs={}, symbols=[], start_date="2020-01-01", cash=100_000.0,
-                futures=["CL"],
+                futures=["CL"], **kwargs,
             )
-        setting = strategy.run_report["cash_rate"]
-        self.assertIsNone(setting["resolved"])
-        self.assertEqual(setting["reason_off"], "futures path")
+        return run.call_args.kwargs.get("cash_rate"), strategy.run_report["cash_rate"]
 
-    def test_an_explicit_value_is_still_refused(self):
-        with _no_env(), self.assertRaises(ValueError):
-            be.run_strategy(
-                indicator_cls=None, indicator_kwargs={}, strategy_cls=Idle, strategy_kwargs={},
-                symbols=[], start_date="2020-01-01", cash=100_000.0, futures=["CL"],
-                cash_rate="tbill",
-            )
+    def test_the_default_is_paid_there(self):
+        given, setting = self._asked()
+        self.assertEqual((given, setting["resolved"]), ("tbill", "tbill"))
+
+    def test_an_explicit_value_is_obeyed(self):
+        self.assertEqual(self._asked(cash_rate=0.03)[0], 0.03)
+        self.assertIsNone(self._asked(cash_rate=None)[0])
 
 
 if __name__ == "__main__":

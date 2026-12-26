@@ -3924,12 +3924,25 @@ def get_pricing(
         if "." in sym and sym.rsplit(".", 1)[1].upper() in SUFFIX_TO_REPO
     }
     reused = {}
+    # A list that names a dated instrument of the stock table ("AI_20201023") is written in the
+    # vocabulary of the dated universe, where the bare "AI" is the company that holds the ticker
+    # today. Resolved by window, it was replaced by the earlier holder when that one had more
+    # sessions, and the recent company could never be bought.
+    every_dated = {name for names in dated.values() for name in names}
+    speaks_dated = any(
+        name in every_dated and mapping.get(name) == SUFFIX_TO_REPO["STK"]
+        for name in requested - (pit_added - explicit)  # what the caller wrote itself
+    )
 
     def _reuse_candidates(bare, repo_filter=None):
         """Bare ticker plus its dated names, grouped by repository; False if none."""
         names = [n for n in dated.get(bare, []) if n not in requested]
         if not names:
             return False
+        if speaks_dated and mapping.get(bare) is not None and (
+            repo_filter is None or mapping.get(bare) == repo_filter
+        ):
+            return False  # the bare name is the instrument the index lists under it
         picked = []
         for name in [bare] + names:
             repo_full = mapping.get(name) if name != bare or repo_filter is None else repo_filter
