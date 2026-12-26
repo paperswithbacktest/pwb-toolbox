@@ -85,6 +85,17 @@ class ReusedTickerTest(unittest.TestCase):
             prices = ds.get_pricing(symbols, fields=["close"], start_date=start, end_date=end)
         return prices, out.getvalue()
 
+    def test_a_list_with_dated_names_reads_the_bare_ones_as_the_index_does(self):
+        """AmSouth has 800 sessions in the window and Academy Sports 330; a caller who names
+        Facebook ``FB_20220609`` speaks the dated vocabulary, where ``ASO`` is Academy."""
+        def first_close(symbols):
+            frame, _ = self._pricing(symbols, "2003-01-01", "2021-12-31")
+            name = next(c for c in frame.columns.get_level_values(0) if str(c).startswith("ASO"))
+            return float(frame[name]["close"].dropna().iloc[0])
+        self.assertEqual(first_close(["ASO"]), 30.0)
+        self.assertEqual(first_close(["ASO", "FB_20220609"]), 60.0)
+        self.assertEqual(first_close(["ASO.STK", "FB_20220609.STK"]), 60.0)
+
     def test_fb_in_2015_is_facebook(self):
         prices, log = self._pricing(["FB"], "2015-01-01", "2015-12-31")
         fb = prices["FB"]["close"].dropna()

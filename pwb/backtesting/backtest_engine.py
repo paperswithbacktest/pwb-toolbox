@@ -3251,7 +3251,8 @@ def run_strategy(
     ``run_report["cash_rate"]`` says so), so the rate is not counted twice; a strategy whose
     calls all say ``kind="cost"`` is paid. Passing
     ``cash_rate="tbill"`` pays it anyway, which counts it twice. On the futures path the
-    default is off (the journal says so); an explicit value is refused there.
+    rate is paid since 0.2.25 on the account's cash, margins included: a contract costs no money
+    (``pwb.backtesting.CashInterest``, for a strategy that builds its own engine).
     ``run_report["cash_rate"]`` journals what was asked (``given``, ``source``), what ran
     (``resolved``) and why not (``reason_off``). ``"tbill"``: the
     3-month Treasury bill of ``sharpe_excess`` (``load_short_rate``: the
@@ -3339,7 +3340,7 @@ def run_strategy(
     )
     # ``cash_rate`` left at its default: the rate of the environment or of ``CASH_RATE``, and
     # the harness steps aside where it would be wrong (a strategy that credits the rate
-    # itself, the futures path). Passed explicitly, the value is obeyed.
+    # itself). Passed explicitly, the value is obeyed.
     cash_rate_defaulted = isinstance(cash_rate, str) and cash_rate.strip().lower() == CASH_RATE_DEFAULT
     cash_rate_asked = not cash_rate_defaulted
     cash_rate, cash_rate_short_rebate, cash_rate_debit_spread_bps = _cash_rate_setting(
@@ -3381,19 +3382,11 @@ def run_strategy(
     if futures:
         from .futures_run import run_futures_strategy
 
-        if cash_rate is not None:
-            if cash_rate_asked:
-                raise ValueError("cash_rate is not applied on the futures path (futures=...)")
-            # the default (or PWB_CASH_RATE): off here, said once in the journal
-            cash_rate_setting.update(resolved=None, reason_off="futures path")
-            if cash_rate_setting["source"] == "environment":
-                print("Cash interest: PWB_CASH_RATE is not applied on the futures path")
-            cash_rate = None
-
         strategy = run_futures_strategy(
             indicator_cls, indicator_kwargs, strategy_cls, strategy_kwargs, symbols, start_date,
             cash, futures, futures_options=futures_options, cerebro_kwargs=cerebro_kwargs,
             enable_impact=enable_impact, **({} if extend else {"extend": False}),
+            **({} if cash_rate is None else {"cash_rate": cash_rate}),
         )
         # the contracts post their own margins; the exposure rule is not applied here
         journal = {"rule": exposure_rule}

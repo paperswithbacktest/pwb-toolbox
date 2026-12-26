@@ -298,7 +298,10 @@ Two cases where the default steps aside, and says so in `run_report["cash_rate"]
   `cash_rate="tbill"` pays it anyway. A strategy whose every call says `kind="cost"` is paid
   (a financing charge on borrowed cash is interest, not a cost: do not declare it so). Passing `"tbill"` on a strategy that credits the rate
   itself counts it twice.
-- **The futures path** (`futures=`): off by default; an explicit `cash_rate` is refused.
+
+The futures path (`futures=`) is paid since 0.2.25, on the account's cash, margins included. A strategy that
+builds its own engine pays it with `pwb.backtesting.CashInterest`: `self.interest = CashInterest()` in
+`__init__`, `self.interest.step(self)` first in `next`.
 
 The accrual is per session bar (rate / 252), as `sharpe_excess` charges it: a calendar with
 more sessions than the US one earns a little more than the annual rate, a sparser one
