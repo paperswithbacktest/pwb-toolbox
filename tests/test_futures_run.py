@@ -160,6 +160,46 @@ def test_the_cash_of_a_futures_account_earns_the_rate():
     assert res["on"]["total"] > 10_000 and res["on"]["rate"] == "constant"
 
 
+FROZEN_SCRIPT = SCRIPT.split("class Card(")[0] + r"""
+import warnings
+from pwb.backtesting import futures_run
+
+# the other symbol is quoted a quarter longer than the futures, past the June contract's last day
+later = pd.bdate_range("2020-01-02", "2020-07-31")
+pivot = pd.concat({"SPY": pd.DataFrame({f: 300.0 for f in ("open", "high", "low", "close", "volume")}, index=later)},
+                  axis=1)
+futures_run._other_pivot = lambda *a, **k: pivot
+
+
+class Holder(pwb_bt.BaseStrategy):
+    params = (("indicator_cls", None), ("indicator_kwargs", {}))
+
+    def next(self):
+        super().next()
+        if len(self) == 5:
+            self.order_target_percent(self.getdatabyname("GC"), 0.5)
+        self.held = self.getposition(self.getdatabyname("GC")).size
+
+
+with warnings.catch_warnings(record=True) as seen:
+    warnings.simplefilter("always")
+    s = pwb_bt.run_strategy(None, {}, Holder, {}, ["SPY"], "1990-01-01", 1_000_000.0, futures=["GC"])
+print(json.dumps({"last": str(s.log_data[-1]["date"])[:10], "held": s.held,
+                  "warned": [str(w.message) for w in seen if "futures prices end" in str(w.message)]}))
+"""
+
+
+@pytest.mark.skipif(not _tradewind_has_cycles(), reason="needs tradewind.futures with liquid cycles")
+def test_a_mixed_run_stops_at_the_last_futures_price():
+    env = dict(os.environ, PWB_ENGINE="tradewind", PWB_BACKTEST_ENGINE="tradewind", PWB_CHECKS="0")
+    out = subprocess.run([sys.executable, "-c", FROZEN_SCRIPT], capture_output=True, text=True, env=env, timeout=120)
+    assert out.returncode == 0, out.stderr[-3000:]
+    res = json.loads(out.stdout.strip().splitlines()[-1])
+    # used to raise FutureExpiryError on 2020-06-26, the June contract having no price since April
+    assert res["last"] == "2020-04-30" and res["held"] == 3
+    assert len(res["warned"]) == 1 and "2020-04-30" in res["warned"][0]
+
+
 RANKS_SCRIPT = r"""
 import json
 import pandas as pd

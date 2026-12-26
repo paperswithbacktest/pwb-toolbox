@@ -5,6 +5,12 @@ with 0.1.56.
 
 ## Unreleased
 
+## 0.2.26 (2026-12-26)
+
+- Fix: `run_strategy(symbols, futures=...)` stops at the last futures price, with a warning. It ran on to the last
+  price of the other symbols: the contracts kept a stale price, were never rolled, and the run failed on their last
+  trading date (`FutureExpiryError`).
+
 ## 0.2.25 (2026-12-26)
 
 - `run_strategy(futures=...)` pays the short rate on the account's cash, margins included, at the default
