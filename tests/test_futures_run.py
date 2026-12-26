@@ -129,6 +129,37 @@ def test_a_standard_card_trades_contracts_through_run_strategy():
     assert res["positions"] == {"GC": 0}
 
 
+INTEREST_SCRIPT = SCRIPT.split("s = pwb_bt.run_strategy(")[0] + r"""
+def navs(rate):
+    s = pwb_bt.run_strategy(None, {}, Card, {}, [], "1990-01-01", 1_000_000.0, futures=["GC"], cash_rate=rate)
+    return s, [row["value"] for row in s.log_data], max(s.sizes)
+
+bare, without, size0 = navs(None)
+paid, with_rate, size1 = navs(0.0504)
+print(json.dumps({"without": without, "with": with_rate, "sizes": [size0, size1],
+                  "off": bare.run_report["cash_interest"], "on": paid.run_report["cash_interest"]}))
+"""
+
+
+@pytest.mark.skipif(not _tradewind_has_cycles(), reason="needs tradewind.futures with liquid cycles")
+def test_the_cash_of_a_futures_account_earns_the_rate():
+    env = dict(os.environ, PWB_ENGINE="tradewind", PWB_BACKTEST_ENGINE="tradewind", PWB_CHECKS="0")
+    out = subprocess.run([sys.executable, "-c", INTEREST_SCRIPT], capture_output=True, text=True, env=env, timeout=120)
+    assert out.returncode == 0, out.stderr[-3000:]
+    res = json.loads(out.stdout.strip().splitlines()[-1])
+    assert res["sizes"] == [3, 3]       # the same contracts, so the same trading profit
+    assert res["off"] is None
+    # each close: the money of the previous one earns 0.0504 / 252, margins included
+    # nothing before the first fill, then
+    moved = next(i for i, v in enumerate(res["without"]) if v != 1_000_000.0)
+    assert res["with"][:moved + 1] == res["without"][:moved + 1]
+    nav = res["with"][moved]
+    for before, after, expected in zip(res["without"][moved:], res["without"][moved + 1:], res["with"][moved + 1:]):
+        nav = nav * (1 + 0.0002) + after - before
+        assert expected == pytest.approx(nav, abs=0.05)
+    assert res["on"]["total"] > 10_000 and res["on"]["rate"] == "constant"
+
+
 RANKS_SCRIPT = r"""
 import json
 import pandas as pd
