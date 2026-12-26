@@ -11,6 +11,9 @@ with 0.1.56.
   `cash_rate`. A futures position costs no money, so the collateral earns the bill; the path paid nothing and
   its Sharpe ratio above the short rate was too low. `cash_rate=None` gives the former run. An explicit value
   is obeyed there instead of refused.
+- New: `run_strategy(cash_rate_from="first_move")` pays the interest from the first close at which the account has
+  left its starting cash, so years without a position stay flat. The default (`"start"`) is unchanged; the futures
+  path always pays from the first move.
 - New: `pwb.backtesting.CashInterest`, the same payment for a strategy that builds its own engine.
 - Fix: in a list that names dated instruments (`["AI", "FB_20220609"]`), a bare ticker is the company the index
   lists under it today. It was resolved by window, so an earlier holder of the ticker with more sessions replaced

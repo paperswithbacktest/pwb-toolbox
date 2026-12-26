@@ -280,6 +280,38 @@ class DeclaredCostsKeepTheRate(unittest.TestCase):
             self.assertTrue(be._credits_cash_itself(DeclaredCosts))
 
 
+class DepositsOnBar20(Idle):
+    """Books 1,000 on the 20th bar, nothing before."""
+
+    def next(self):
+        super().next()
+        if len(self) == 20:
+            self.broker.add_cash(1_000.0)
+
+
+class FromTheFirstMove(unittest.TestCase):
+    def test_flat_before_the_first_move_then_paid(self):
+        with _no_env():
+            start = _nav(_run(DepositsOnBar20, cash_rate="tbill"))
+            moved = _nav(_run(DepositsOnBar20, cash_rate="tbill", cash_rate_from="first_move"))
+            off = _nav(_run(DepositsOnBar20, cash_rate=None))
+        first = int(np.argmax(off != off[0]))
+        self.assertTrue((moved[:first] == 100_000.0).all())
+        self.assertGreater(start[first - 1], 100_000.0)
+        self.assertTrue((np.diff(moved[first:]) > 0).all())
+        np.testing.assert_allclose(  # then the same growth as an account paid all along
+            moved[first + 1:] / moved[first], start[first + 1:] / start[first], rtol=1e-9)
+
+    def test_an_account_that_never_moves_earns_nothing(self):
+        with _no_env():
+            nav = _nav(_run(Idle, cash_rate="tbill", cash_rate_from="first_move"))
+        self.assertTrue((nav == 100_000.0).all())
+
+    def test_an_unknown_value_is_refused(self):
+        with _no_env(), self.assertRaises(ValueError):
+            _run(Idle, cash_rate_from="later")
+
+
 class TheFuturesPath(unittest.TestCase):
     """The rate reaches the futures path since 0.2.25 (``test_futures_run.py`` checks the amounts)."""
 

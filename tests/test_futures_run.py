@@ -150,8 +150,11 @@ def test_the_cash_of_a_futures_account_earns_the_rate():
     assert res["sizes"] == [3, 3]       # the same contracts, so the same trading profit
     assert res["off"] is None
     # each close: the money of the previous one earns 0.0504 / 252, margins included
-    nav = res["with"][0]
-    for before, after, expected in zip(res["without"], res["without"][1:], res["with"][1:]):
+    # nothing before the first fill, then
+    moved = next(i for i, v in enumerate(res["without"]) if v != 1_000_000.0)
+    assert res["with"][:moved + 1] == res["without"][:moved + 1]
+    nav = res["with"][moved]
+    for before, after, expected in zip(res["without"][moved:], res["without"][moved + 1:], res["with"][moved + 1:]):
         nav = nav * (1 + 0.0002) + after - before
         assert expected == pytest.approx(nav, abs=0.05)
     assert res["on"]["total"] > 10_000 and res["on"]["rate"] == "constant"

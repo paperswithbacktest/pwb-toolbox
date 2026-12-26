@@ -32,6 +32,10 @@ class CashInterest:
     The cash is the account value less the value of the positions that are bought with money
     (stocks, ETFs); futures are settled daily and hold no money. Short sale proceeds are in it, and
     a negative cash pays the rate.
+
+    Nothing is paid until the account's value has left its starting cash, that is until the
+    strategy has traded: the NAV stays flat before, and years without data are not measured as
+    years in cash.
     """
 
     def __init__(self, rate=None):
@@ -56,6 +60,8 @@ class CashInterest:
         self.bars = 0
         self.first = self.last = None
         self._state = None
+        self._start = None      # the account's value at the first bar, until it moves
+        self._moved = False
 
     def rate_on(self, day) -> float:
         """The rate accrued on ``day``."""
@@ -103,6 +109,13 @@ class CashInterest:
         day = self._day(strategy)
         if day is None:
             return 0.0
+        if not self._moved:
+            value = float(strategy.broker.getvalue())
+            if self._start is None:
+                self._start = value
+            self._moved = value != self._start
+            if not self._moved:
+                return 0.0
         paid = 0.0
         if self._state is not None:
             previous, cash = self._state

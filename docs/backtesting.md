@@ -301,7 +301,9 @@ Two cases where the default steps aside, and says so in `run_report["cash_rate"]
 
 The futures path (`futures=`) is paid since 0.2.25, on the account's cash, margins included. A strategy that
 builds its own engine pays it with `pwb.backtesting.CashInterest`: `self.interest = CashInterest()` in
-`__init__`, `self.interest.step(self)` first in `next`.
+`__init__`, `self.interest.step(self)` first in `next`. Both pay from the account's first move. Elsewhere,
+`cash_rate_from="first_move"` does the same: a book whose data start late stays flat until its first trade,
+instead of being measured on years of idle cash.
 
 The accrual is per session bar (rate / 252), as `sharpe_excess` charges it: a calendar with
 more sessions than the US one earns a little more than the annual rate, a sparser one

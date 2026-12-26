@@ -1629,6 +1629,8 @@ def _with_exposure_cap(
             self._pwb_bar_orders = (None, {})  # (bar, {name: [orders the strategy sent on it]})
             self._pwb_same_bar_rec = _same_bar_record()
             self._pwb_ci_state = None  # (date, money cash, shorts' value) at the last close
+            # ``cash_rate_from="first_move"``: nothing is paid before the account moves
+            self._pwb_ci_waits = cash_interest is not None and cash_interest["wait_for"] is not None
             self.cash_interest = _interest_ledger() if cash_interest is not None else None
             self._pwb_ruin = None  # the ruin record, once the NAV is at or below zero
             self._pwb_ruin_seen = 0  # NAV points of log_data already read
@@ -2160,6 +2162,10 @@ def _with_exposure_cap(
 
         def _pwb_interest_state(self):
             """Record the money cash and the shorts' value at this bar's close."""
+            if self._pwb_ci_waits:
+                if float(self.broker.getvalue()) == cash_interest["wait_for"]:
+                    return  # nothing traded or booked yet: the interest has not started
+                self._pwb_ci_waits = False
             cash = float(self.broker.getcash()) + _pending_cash(self.broker)
             cash -= float(self._pwb_ms_marked or 0.0)  # the "hold" marks are value, not money
             shorts = 0.0
@@ -2903,6 +2909,7 @@ def run_strategy(
     cash_rate=CASH_RATE_DEFAULT,
     cash_rate_short_rebate=None,
     cash_rate_debit_spread_bps=None,
+    cash_rate_from=None,
     ruin_stop=None,
     book=None,
     gross_exposure_cap=None,
@@ -3281,9 +3288,12 @@ def run_strategy(
     ``short_rebate``, ``debit_spread_bps``, ``account``, ``total``,
     ``credit_cash``, ``credit_short``, ``debit``, ``start_nav_share``,
     ``bars``, ``first``, ``last``, ``mean_annual_rate`` and ``by_year``;
-    printed on one ``Cash interest:`` line. Not on the futures path: refused
-    when passed there, ignored with a notice when it comes from the
-    environment. The accrual is per session bar, as ``sharpe_excess`` charges
+    printed on one ``Cash interest:`` line. ``cash_rate_from`` (0.2.25): ``"start"``
+    (the default) pays from the first bar; ``"first_move"`` pays from the first
+    close at which the account's value has left its starting cash, that is once
+    the strategy has traded or booked something. The NAV then stays flat before,
+    and years without data are not measured as years in cash. The futures path
+    always pays from the first move. The accrual is per session bar, as ``sharpe_excess`` charges
     the bill: a year of US sessions (about 252) earns the annual rate, a
     calendar with every weekday (about 261) about 3.6 % more, a sparse one less
     -- the excess return over the bill stays zero either way.
@@ -3379,6 +3389,9 @@ def run_strategy(
         )
         if futures:
             raise ValueError("decision_time applies to stocks and ETFs, not to futures")
+    if cash_rate_from not in (None, "start", "first_move"):
+        raise ValueError(f"cash_rate_from={cash_rate_from!r}: 'start' or 'first_move'")
+    cash_rate_setting["from"] = "first_move" if futures else (cash_rate_from or "start")
     if futures:
         from .futures_run import run_futures_strategy
 
@@ -3668,6 +3681,7 @@ def run_strategy(
             "spreads": dict(zip(bar_days, map(float, bar_spreads))),
             "rebate": cash_rate_short_rebate,
             "reg_t": account == "reg_t",
+            "wait_for": float(cash) if cash_rate_from == "first_move" else None,
         }
 
     def attempt(cap, schedule, stop=False):
