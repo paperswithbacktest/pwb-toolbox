@@ -74,6 +74,7 @@ from __future__ import annotations
 import datetime as _dt
 
 import math
+import warnings
 
 import pandas as pd
 
@@ -706,6 +707,14 @@ def run_futures_strategy(indicator_cls, indicator_kwargs, strategy_cls, strategy
     pivot = _other_pivot(symbols, start, options["end"], extend) if symbols else None
     sessions = pd.DatetimeIndex(sorted(set(pd.to_datetime(table["date"]))))
     if pivot is not None:
+        # No session after the last futures price: past it a contract keeps a stale price, is never
+        # rolled (no volume) and stops the run on its last trading date.
+        last = sessions.max()
+        late = pivot.index[pivot.index > last]
+        if len(late):
+            warnings.warn(f"futures prices end on {last.date()}: the run stops there, {len(late)} later "
+                          f"session(s) of the other symbols are left out", stacklevel=2)
+            pivot = pivot[pivot.index <= last]
         sessions = sessions.union(pivot.index)
     sessions = sessions[sessions >= start]
     legs = _add_futures_legs(engine, roots, daily, table, sessions, options, held)
