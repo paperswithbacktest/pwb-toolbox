@@ -5,6 +5,22 @@ with 0.1.56.
 
 ## Unreleased
 
+- `load_dataset` reads every published layout. A dataset of one table loads whatever its files are called
+  (`Commodities-Monthly-CropReports`, `Commodities-Weekly-EnergyInventories`, `Portfolios-Monthly-AnomalyReturns`,
+  where only the latest `releases/<id>/` is read). A dataset of several tables is read with `split=` (`"daily"`,
+  `"holdings"`, `"themes"`, `"legacy/futures_only"`); without it, `SeveralTablesError` names them.
+  `dataset_tables(path)` lists them. `split="contracts"` and `"open_interest"` load the small tables of
+  `Options-Daily-Price`.
+- Shards appended next to the numbered ones (`data/train-append-*`) are read: four `Stocks-Weekly-GovernmentContracts*`
+  datasets gain their recent rows. Their publication dates are in `split="provenance"`.
+- Rows without a `symbol` are still left out, now with a `MissingSymbolWarning` that counts them;
+  `keep_missing_symbols=True` returns them. A table where no row has a symbol
+  (`Stocks-Weekly-ClinicalTrialRegistry`, `Stocks-Weekly-CFPBComplaintRegistry`) is returned whole instead of empty.
+- `Stocks-Daily-SecurityMaster` without `split` still returns its three tables in one frame, with a
+  `MixedTablesWarning`; `split="data"`, `"price-series"` or `"security-entities"` reads one.
+- Fix: through the API, `split="legacy/futures_only"` returned every table of the dataset instead of the one named.
+- `start`/`end` bound the download of tables stored as one file per day (`themes/2024/2024-03-15.parquet`).
+
 ## 0.2.26 (2026-12-26)
 
 - Fix: `run_strategy(symbols, futures=...)` stops at the last futures price, with a warning. It ran on to the last
