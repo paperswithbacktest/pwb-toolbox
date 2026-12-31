@@ -43,6 +43,33 @@ df = pwb_ds.load_dataset(
 )
 ```
 
+### Datasets of several tables: `split`
+
+Some datasets hold several tables. `dataset_tables` lists them without downloading anything, and `split`
+chooses one. Without `split`, such a dataset raises `SeveralTablesError`, which names the tables.
+
+```python
+pwb_ds.dataset_tables("Futures-Daily-Price")  # {"continuous": 1, "contracts": 1, "daily": 1}
+pwb_ds.load_dataset("Futures-Daily-Price", split="daily")
+pwb_ds.load_dataset("Futures-Weekly-CommitmentsOfTraders", split="legacy/futures_only")
+pwb_ds.load_dataset("All-Daily-GlobalEvents", split="themes", start="2024-03-01", end="2024-03-31")
+# One quarter of a large table: the beginning of a file name is a split too.
+pwb_ds.load_dataset("Funds-Monthly-Holdings", split="holdings/2024q1", columns=["cusip"])
+```
+
+`Stocks-Daily-SecurityMaster` is the exception: without `split` it returns its three tables in one frame, as it
+always has, with a `MixedTablesWarning`. Read `split="data"` for the tickers alone.
+
+### Rows without a symbol: `keep_missing_symbols`
+
+A row that matches no ticker (a company that never listed, a filing before the ticker is known) is left out by
+default, and a `MissingSymbolWarning` says how many were. `keep_missing_symbols=True` returns them, with `None` in
+`symbol`. A table where no row has a symbol, such as `Stocks-Weekly-ClinicalTrialRegistry`, is always returned whole.
+
+```python
+pwb_ds.load_dataset("Stocks-Yearly-10KTextChange", keep_missing_symbols=True)  # identified by `cik`
+```
+
 ### Which price: `adjust` and `nominal`
 
 `Stocks-Daily-Price` has no raw price: its `close` and `adj_close` are both

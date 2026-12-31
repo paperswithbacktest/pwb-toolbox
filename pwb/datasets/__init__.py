@@ -8,7 +8,7 @@ import re
 import tempfile
 import threading
 import time
-from urllib.parse import parse_qsl, urlparse
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlparse
 import warnings
 
 from huggingface_hub import HfApi, get_token, hf_hub_download
@@ -21,8 +21,10 @@ import requests
 from tqdm import tqdm
 
 from . import generations as _generations
+from . import layout as _layout
 from . import prepared_cache as _prepared
 from . import revisions as _revisions
+from .layout import MixedTablesWarning, SeveralTablesError  # noqa: F401  (re-exported)
 from .revisions import DatasetRevisionError  # noqa: F401  (re-exported)
 from . import session_lag as _session_lag
 from .nominal import (  # noqa: F401  (re-exported)
@@ -61,7 +63,7 @@ def _symbols_overlap(cell, symbol_set) -> bool:
     return any(symbol in symbol_set for symbol in cell)
 
 
-def _read_one_parquet(source, symbols=None, columns=None, window=None) -> pd.DataFrame:
+def _read_one_parquet(source, symbols=None, columns=None, window=None, keep_missing_symbols=False) -> pd.DataFrame:
     """Read a single parquet source, pushing the symbol filter down when possible.
 
     ``source`` is a local path (``str``) or a file-like object. When ``symbols``
@@ -78,6 +80,8 @@ def _read_one_parquet(source, symbols=None, columns=None, window=None) -> pd.Dat
     column when there is none, in the same pushed-down read. Arrow filters the
     rows before pandas sees them, so only matching rows of the selected
     columns are ever converted.
+
+    ``keep_missing_symbols`` keeps the rows whose ``symbol`` is null.
     """
     filters = []
     read_columns = None
@@ -98,7 +102,7 @@ def _read_one_parquet(source, symbols=None, columns=None, window=None) -> pd.Dat
         symbol_set = set(symbols)
         df = df[df["symbols"].apply(lambda cell: _symbols_overlap(cell, symbol_set))]
 
-    return _normalise_symbol(df)
+    return _normalise_symbol(df, keep_missing_symbols)
 
 
 #: Columns every bounded read keeps, whatever ``columns=`` asks for: without
@@ -231,7 +235,22 @@ class _Window:
         return out
 
 
-def _normalise_symbol(df: pd.DataFrame) -> pd.DataFrame:
+class MissingSymbolWarning(UserWarning):
+    """Rows without a ``symbol`` were left out of a table."""
+
+
+#: ``[rows]`` left out for want of a symbol by the ``load_dataset`` call in
+#: progress, which sets it; ``None`` outside of one.
+_MISSING_SYMBOLS: ContextVar = ContextVar("pwb_missing_symbols", default=None)
+
+
+def _count_missing(rows: int) -> None:
+    counter = _MISSING_SYMBOLS.get()
+    if counter is not None:
+        counter[0] += rows
+
+
+def _normalise_symbol(df: pd.DataFrame, keep_missing: bool = False) -> pd.DataFrame:
     """``symbol`` as plain ``object`` strings, and no row without one.
 
     The contract of every PWB feed has been an ``object`` symbol column, and
@@ -245,14 +264,20 @@ def _normalise_symbol(df: pd.DataFrame) -> pd.DataFrame:
     ``Stocks-Daily-Price`` was rebuilt as monthly shards on 2026-10-11.
 
     The feed is fixed upstream, but a reader must not depend on how a shard
-    was written. A row without a symbol is unusable and is dropped.
+    was written. A row without a symbol is dropped, and counted for the warning
+    of ``load_dataset``; with ``keep_missing`` it stays, with ``None``.
     """
     if "symbol" not in df.columns:
         return df
     symbol = df["symbol"]
     if symbol.dtype != object or symbol.isna().any():
         keep = symbol.notna()
+        if keep_missing:
+            df = df.copy()
+            df["symbol"] = symbol.astype(object).where(keep, None)
+            return df
         if not keep.all():
+            _count_missing(int((~keep).sum()))
             df = df[keep]
         df = df.copy()
         df["symbol"] = df["symbol"].astype(object)
@@ -342,6 +367,7 @@ class _ReadMemo:
     def __init__(self):
         self._entries = OrderedDict()  # key -> [frame, nbytes, generation]
         self._by_file = defaultdict(set)  # (file, columns, window) -> {key}
+        self.missing = {}  # key -> rows the read left out for want of a symbol
         self._lock = threading.Lock()
         self.nbytes = 0
         self.generation = 0
@@ -352,6 +378,7 @@ class _ReadMemo:
         with self._lock:
             self._entries.clear()
             self._by_file.clear()
+            self.missing.clear()
             self.nbytes = 0
             self.hits = self.misses = 0
 
@@ -393,7 +420,7 @@ class _ReadMemo:
                 return entry[0], wanted
         return None
 
-    def put(self, key, frame, generation, budget):
+    def put(self, key, frame, generation, budget, missing=0):
         size = _frame_bytes(frame)
         with self._lock:
             if key in self._entries or size > budget:
@@ -409,9 +436,12 @@ class _ReadMemo:
             self._entries[key] = [frame, size, generation]
             self._by_file[(key[0], key[2], key[3])].add(key)
             self.nbytes += size
+            if missing:
+                self.missing[key] = missing
 
     def _drop(self, key):
         frame, size, _ = self._entries.pop(key)
+        self.missing.pop(key, None)
         group = self._by_file.get((key[0], key[2], key[3]))
         if group is not None:
             group.discard(key)
@@ -468,6 +498,7 @@ def _read_piece(path, symbols, columns, window, generation, budget) -> tuple[pd.
     )
     hit = _READ_MEMO.get(key, generation)
     if hit is not None:
+        _count_missing(_READ_MEMO.missing.get(key, 0))
         return hit, True
     if _SUPERSET_READS.get():
         found = _READ_MEMO.get_superset(key, generation)
@@ -476,8 +507,14 @@ def _read_piece(path, symbols, columns, window, generation, budget) -> tuple[pd.
             sub = frame[frame["symbol"].isin(wanted)].reset_index(drop=True)
             return sub, False
     _READ_MEMO.misses += 1
-    frame = _read_one_parquet(path, symbols, columns, window)
-    _READ_MEMO.put(key, frame, generation, budget)
+    counter = [0]
+    token = _MISSING_SYMBOLS.set(counter)
+    try:
+        frame = _read_one_parquet(path, symbols, columns, window)
+    finally:
+        _MISSING_SYMBOLS.reset(token)
+    _count_missing(counter[0])
+    _READ_MEMO.put(key, frame, generation, budget, counter[0])
     return frame, True
 
 
@@ -489,18 +526,22 @@ _UNMEMOISED_DATASET: ContextVar = ContextVar("pwb_unmemoised_dataset", default=N
 
 
 def _read_parquet_files(paths: list[str], desc: str, symbols=None, columns=None, window=None,
-                        memo=True) -> pd.DataFrame:
+                        memo=True, keep_missing_symbols=False) -> pd.DataFrame:
     if not paths:
         raise ValueError("No parquet files provided.")
 
-    budget = _read_memo_budget() if memo else 0
+    # A read that keeps the rows without a symbol is not what the memo holds.
+    budget = _read_memo_budget() if memo and not keep_missing_symbols else 0
+    keep = {"keep_missing_symbols": True} if keep_missing_symbols else {}
     generation = _READ_MEMO.next_generation()
     iterator = tqdm(paths, desc=desc, unit="file") if len(paths) > 1 else paths
     frames = []
     stored = False
     for path in iterator:
         if isinstance(path, str) and path.startswith(("http://", "https://")):
-            frames.append(_read_one_parquet(BytesIO(_http_get(path)), symbols, columns, window))
+            frames.append(_read_one_parquet(BytesIO(_http_get(path)), symbols, columns, window, **keep))
+        elif keep:
+            frames.append(_read_one_parquet(path, symbols, columns, window, **keep))
         else:
             frame, stored = _read_piece(path, symbols, columns, window, generation, budget)
             frames.append(frame)
@@ -509,16 +550,65 @@ def _read_parquet_files(paths: list[str], desc: str, symbols=None, columns=None,
     return frames[0].copy() if stored else frames[0]
 
 
+class _Shards(list):
+    """The local copies of a table's shards; ``whole``: the window dropped none."""
+
+    whole = False
+
+
+def _without_any_symbol(source) -> bool:
+    """True when no row of a shard has a ``symbol``."""
+    if hasattr(source, "seek"):
+        source.seek(0)
+    if "symbol" not in pq.read_schema(source).names:
+        return False
+    if hasattr(source, "seek"):
+        source.seek(0)
+    column = pq.read_table(source, columns=["symbol"])["symbol"]
+    return column.null_count == len(column)
+
+
+def _read_shards(dataset_name: str, sources: list, symbols=None, columns=None, window=None,
+                 keep_missing_symbols=False) -> pd.DataFrame:
+    """One table from its shards.
+
+    A row without a symbol is left out, unless ``keep_missing_symbols``. In a
+    table where no row has one (a registry whose ``symbol`` is reserved for a
+    later matching) that would leave nothing: its rows are all kept.
+    """
+    kwargs = dict(desc=f"Load {dataset_name}", symbols=symbols, columns=columns, window=window,
+                  memo=_UNMEMOISED_DATASET.get() != dataset_name)
+    if keep_missing_symbols:
+        return _read_parquet_files(sources, keep_missing_symbols=True, **kwargs)
+    counter = [0]
+    token = _MISSING_SYMBOLS.set(counter)
+    try:
+        df = _read_parquet_files(sources, **kwargs)
+    finally:
+        _MISSING_SYMBOLS.reset(token)
+    if (counter[0] and df.empty and not symbols and getattr(sources, "whole", False)
+            and all(_without_any_symbol(source) for source in sources)):
+        for source in sources:
+            if hasattr(source, "seek"):
+                source.seek(0)
+        return _read_parquet_files(sources, keep_missing_symbols=True, **kwargs)
+    _count_missing(counter[0])
+    return df
+
+
 # A shard named after the period it holds: ``train-2024``, ``train-2024-01``,
 # ``train-2024-01-15``. The minute datasets are monthly (``data/train-YYYY-MM.parquet``).
 _PERIOD_SHARD = re.compile(r"(?:^|/)(?P<split>[^/]+?)-(?P<period>\d{4}(?:-\d{2}){0,2})\.parquet$")
+
+# One file per day in a directory per year: ``themes/2024/2024-03-15.parquet``.
+_DAY_SHARD = re.compile(r"(?:^|/)(?P<year>\d{4})/(?P<period>(?P=year)-\d{2}-\d{2})\.parquet$")
 
 
 def _shard_period(name: str):
     """``(first instant, first instant after)`` of the period a shard is named
     after, or ``None`` when its name carries none. ``name`` may be a URL."""
     path = name.split("?", 1)[0]
-    match = _PERIOD_SHARD.search(path)
+    match = _PERIOD_SHARD.search(path) or _DAY_SHARD.search(path)
     if not match:
         return None
     period = match.group("period")
@@ -787,7 +877,7 @@ def _api_file_path(url: str, dataset_name: str):
     for a file of the Hub's converted index (``/parquet/...``)."""
     parsed = urlparse(url)
     prefix = f"/v1/datasets/{dataset_name}/"
-    path = parsed.path[len(prefix):] if parsed.path.startswith(prefix) else None
+    path = unquote(parsed.path[len(prefix):]) if parsed.path.startswith(prefix) else None
     if path is not None and path.startswith("parquet/"):
         path = None
     revision = dict(parse_qsl(parsed.query)).get("revision")
@@ -1226,7 +1316,7 @@ def _api_rows_fetch(dataset_name: str, params: dict, pwb_api_key: str):
 
 
 def _load_rows_from_pwb(dataset_name: str, split: str, pwb_api_key: str, symbols=None,
-                        columns=None, window=None) -> pd.DataFrame:
+                        columns=None, window=None, keep_missing_symbols=False) -> pd.DataFrame:
     """The rows of ``dataset_name`` through ``/v1/data/{dataset}/rows``."""
     window = _loader_window(window)
     params = {"split": split}
@@ -1256,9 +1346,7 @@ def _load_rows_from_pwb(dataset_name: str, split: str, pwb_api_key: str, symbols
     if pin is None:  # a pinned read must not stand for the dataset's latest commit
         _API_INDEXES[dataset_name] = (revision, {}) if revision else None
     _prepared.note_revision("api", dataset_name, revision)
-    return _read_parquet_files([source], desc=f"Load {dataset_name}", symbols=symbols,
-                               columns=columns, window=_row_window(window),
-                               memo=_UNMEMOISED_DATASET.get() != dataset_name)
+    return _read_shards(dataset_name, [source], symbols, columns, _row_window(window), keep_missing_symbols)
 
 
 def _hub_token():
@@ -1329,37 +1417,37 @@ def _warn_hub_after_api(dataset_name: str, exc: Exception, hf_token) -> None:
 
 
 def _load_dataset_from_pwb(dataset_name: str, split: str, pwb_api_key: str, symbols=None,
-                           columns=None, window=None) -> pd.DataFrame:
+                           columns=None, window=None, keep_missing_symbols=False) -> pd.DataFrame:
+    # Passed on only when asked for, as in ``load_dataset``.
+    extra = {"keep_missing_symbols": True} if keep_missing_symbols else {}
     return _hub_after_api(
         dataset_name,
-        lambda: _load_from_api(dataset_name, split, pwb_api_key, symbols, columns, window),
-        lambda token: _load_dataset_from_hf(dataset_name, split, token, symbols, columns, window),
+        lambda: _load_from_api(dataset_name, split, pwb_api_key, symbols, columns, window, **extra),
+        lambda token: _load_dataset_from_hf(dataset_name, split, token, symbols, columns, window, **extra),
     )
 
 
 def _load_from_api(dataset_name: str, split: str, pwb_api_key: str, symbols=None,
-                   columns=None, window=None) -> pd.DataFrame:
+                   columns=None, window=None, **extra) -> pd.DataFrame:
     # A free account's showcase key reads filtered rows, never shards (see
     # ``_load_rows_from_pwb``). Learnt from the API's first refusal, then
     # remembered for the process.
     if _API_ACCESS.get(_key_id(pwb_api_key)) == "showcase":
-        return _load_rows_from_pwb(dataset_name, split, pwb_api_key, symbols, columns, window)
+        return _load_rows_from_pwb(dataset_name, split, pwb_api_key, symbols, columns, window, **extra)
     try:
-        return _load_shards_from_pwb(dataset_name, split, pwb_api_key, symbols, columns, window)
+        return _load_shards_from_pwb(dataset_name, split, pwb_api_key, symbols, columns, window, **extra)
     except ShowcaseOnlyError:
         _API_ACCESS[_key_id(pwb_api_key)] = "showcase"
-        return _load_rows_from_pwb(dataset_name, split, pwb_api_key, symbols, columns, window)
+        return _load_rows_from_pwb(dataset_name, split, pwb_api_key, symbols, columns, window, **extra)
 
 
 def _load_shards_from_pwb(dataset_name: str, split: str, pwb_api_key: str, symbols=None,
-                          columns=None, window=None) -> pd.DataFrame:
+                          columns=None, window=None, keep_missing_symbols=False) -> pd.DataFrame:
     window = _loader_window(window)
     sources = _pwb_shard_sources(dataset_name, split, pwb_api_key, window)
     if not sources:
         return _empty_frame(columns)
-    return _read_parquet_files(sources, desc=f"Load {dataset_name}", symbols=symbols,
-                               columns=columns, window=_row_window(window),
-                               memo=_UNMEMOISED_DATASET.get() != dataset_name)
+    return _read_shards(dataset_name, sources, symbols, columns, _row_window(window), keep_missing_symbols)
 
 
 def _pwb_shard_sources(dataset_name: str, split: str, pwb_api_key: str, window) -> list:
@@ -1385,11 +1473,56 @@ def _pwb_shard_sources(dataset_name: str, split: str, pwb_api_key: str, window) 
     if not files:
         raise ValueError(f"No files available for dataset '{dataset_name}' and split '{split}'")
 
+    files = _api_select(dataset_name, split, files, index)
     files = _api_current_generation(dataset_name, split, files)
-    files = _shards_in_window(files, window, dataset_name)
-    if not files:
+    picked = _shards_in_window(files, window, dataset_name)
+    if not picked:
         return []
-    return _api_fetch_all(dataset_name, files, index, root)
+    shards = _Shards(_api_fetch_all(dataset_name, picked, index, root))
+    shards.whole = len(picked) == len(files)
+    return shards
+
+
+def _api_select(dataset_name: str, split: str, urls: list, index) -> list:
+    """The API's file list, brought to the files the Hub route reads.
+
+    The API looks for the split in the file names and lists every Parquet file
+    when none carries it, so a table named by its directory
+    (``split="legacy/futures_only"``) came back with all the others. The names
+    come from the Hub's metadata (``index``), else from the list itself. The
+    default split of a dataset of several tables keeps the API's list.
+    """
+    paths = [_api_file_path(url, dataset_name)[0] for url in urls]
+    named = None not in paths
+    if index is not None:
+        repo_files = sorted(index[1])
+    elif named:
+        repo_files = sorted(paths)
+    else:
+        return urls
+    default = split == _layout.DEFAULT_SPLIT
+    try:
+        wanted = _select_files(dataset_name, repo_files, split)
+    except SeveralTablesError as exc:
+        _warn_mixed_tables(dataset_name, exc.tables)
+        return urls
+    if default:
+        everything = [f for f in repo_files if f.endswith(".parquet")]
+        if set(wanted) == set(_list_hf_split_parquet_files(repo_files, split) or everything):
+            return urls
+    if named:
+        # A list of the current generation only is a part of ``wanted``.
+        if set(paths) == set(wanted) or (_generations.has_generations(paths) and set(paths) < set(wanted)):
+            return urls
+        if set(wanted) <= set(paths):
+            by_path = dict(zip(paths, urls))
+            return [by_path[path] for path in wanted]
+    if index is None:
+        return urls
+    first = urlparse(urls[0])
+    query = {**dict(parse_qsl(first.query)), "revision": index[0]}
+    prefix = f"/v1/datasets/{dataset_name}/"
+    return [first._replace(path=prefix + quote(path, safe="/+="), query=urlencode(query)).geturl() for path in wanted]
 
 
 def _api_current_generation(dataset_name: str, split: str, urls: list) -> list:
@@ -1433,6 +1566,25 @@ def _list_hf_split_parquet_files(repo_files: list[str], split: str) -> list[str]
 
     # Fallback for unusual naming conventions.
     return sorted([f for f in repo_files if f.endswith(".parquet") and f"/{split}" in f])
+
+
+def _warn_mixed_tables(dataset_name: str, names: list) -> None:
+    warnings.warn(
+        f"{dataset_name} holds several tables ({', '.join(names)}) and this read puts them in one frame; "
+        f"pass split= to read one, e.g. split={names[0]!r}.",
+        MixedTablesWarning,
+        stacklevel=3,
+    )
+
+
+def _select_files(dataset_name: str, repo_files: list, split: str) -> list:
+    """The Parquet files of ``split``: see :mod:`pwb.datasets.layout`."""
+    files = _layout.select(dataset_name, repo_files, split, _list_hf_split_parquet_files)
+    if split == _layout.DEFAULT_SPLIT:
+        names = _layout.mixed(repo_files, files)
+        if names:
+            _warn_mixed_tables(dataset_name, names)
+    return files if _generations.ALL_GENERATIONS.get() else _layout.latest_release(files)
 
 
 _HUB_SNAPSHOTS: dict = {}
@@ -1640,32 +1792,29 @@ def _hub_snapshot(repo_id: str, hf_token: str):
 
 
 def _load_dataset_from_hf(dataset_name: str, split: str, hf_token: str, symbols=None,
-                          columns=None, window=None) -> pd.DataFrame:
+                          columns=None, window=None, keep_missing_symbols=False) -> pd.DataFrame:
     window = _loader_window(window)
     local_files = _hf_shard_sources(dataset_name, split, hf_token, window)
     if not local_files:
         return _empty_frame(columns)
-    return _read_parquet_files(local_files, desc=f"Load {dataset_name}", symbols=symbols,
-                               columns=columns, window=_row_window(window),
-                               memo=_UNMEMOISED_DATASET.get() != dataset_name)
+    return _read_shards(dataset_name, local_files, symbols, columns, _row_window(window), keep_missing_symbols)
 
 
 def _hf_shard_sources(dataset_name: str, split: str, hf_token: str, window) -> list:
     """The Hub cache's copies of the shards ``window`` needs (all without one), downloaded if missing."""
     repo_id = f"paperswithbacktest/{dataset_name}"
     sha, repo_files = _hub_snapshot(repo_id, hf_token)
-    parquet_files = _list_hf_split_parquet_files(repo_files, split)
-    if not parquet_files:
-        raise ValueError(f"No parquet files found for split '{split}' in dataset '{repo_id}'.")
+    parquet_files = _select_files(dataset_name, repo_files, split)
     parquet_files = _hub_current_generation(dataset_name, split, hf_token, sha, parquet_files)
     # Only the shards of the window are downloaded: a month of 1-minute stock
     # bars is ~350 MB, the whole table ~75 GB.
+    listed = len(parquet_files)
     parquet_files = _shards_in_window(parquet_files, window, dataset_name)
     if not parquet_files:
         return []
 
     iterator = tqdm(parquet_files, desc=f"HF {dataset_name}", unit="file") if len(parquet_files) > 1 else parquet_files
-    local_files = [
+    local_files = _Shards(
         hf_hub_download(
             repo_id=repo_id,
             repo_type="dataset",
@@ -1674,7 +1823,8 @@ def _hf_shard_sources(dataset_name: str, split: str, hf_token: str, window) -> l
             token=hf_token,
         )
         for file_name in iterator
-    ]
+    )
+    local_files.whole = len(parquet_files) == listed
     return local_files
 
 
@@ -2555,6 +2705,19 @@ def _warn_unbounded_minute(name: str, symbols) -> None:
     )
 
 
+def dataset_tables(path) -> dict:
+    """``{table: number of files}`` of a dataset: the values ``split=`` takes.
+
+    Read from the file list on the Hub; nothing is downloaded.
+    """
+    name = str(path).strip().removeprefix("paperswithbacktest/")
+    index = _api_file_index(name)
+    files = sorted(index[1]) if index is not None else _hub_snapshot(f"paperswithbacktest/{name}", _hub_token())[1]
+    if not _generations.ALL_GENERATIONS.get():
+        files = _layout.latest_release(files)
+    return {table: len(paths) for table, paths in _layout.tables(files).items()}
+
+
 def _load_dataset_uncacheable(arguments) -> bool:
     """The ``load_dataset`` calls the prepared-data cache leaves alone."""
     name = str(arguments.get("path")).strip().rsplit("/", 1)[-1]
@@ -2582,6 +2745,7 @@ def load_dataset(
     split="train",
     nominal=False,
     all_generations=False,
+    keep_missing_symbols=False,
 ):
     """Load a PWB dataset as a pandas DataFrame.
 
@@ -2631,7 +2795,14 @@ def load_dataset(
         materialises the other columns. An unknown column is an error.
 
     split : str, optional
-        Named table to read. Most datasets use ``"train"``.
+        The table to read, for a dataset that holds several: ``"daily"``,
+        ``"contracts"`` or ``"continuous"`` of ``Futures-Daily-Price``,
+        ``"legacy/futures_only"`` of ``Futures-Weekly-CommitmentsOfTraders``.
+        ``dataset_tables(path)`` lists them. Without it, a dataset of one table
+        is read whatever its files are called, and a dataset of several raises
+        ``SeveralTablesError`` with their names. ``Stocks-Daily-SecurityMaster``
+        still returns its three tables in one frame, with a
+        ``MixedTablesWarning``; ``split="data"`` reads the tickers alone.
     nominal : bool, optional
         ``Stocks-Daily-Price`` only: add ``nominal_open``, ``nominal_high``,
         ``nominal_low`` and ``nominal_close``, the prices the stock traded at
@@ -2648,6 +2819,12 @@ def load_dataset(
         belongs to, told apart by the ``vintage`` column. Point-in-time reads
         do not need it (``known_at`` is in each generation); it is for
         comparing builds. To replay one build, pin the dataset revision.
+    keep_missing_symbols : bool, optional
+        Rows without a ``symbol`` (a filing matched to no ticker, a bond, a
+        private company) are left out by default, with a
+        ``MissingSymbolWarning`` that counts them. ``True`` returns them, with
+        ``None`` as symbol. A table where no row has a symbol is always
+        returned whole. A ``symbols`` filter excludes them in either case.
 
     Without ``start``, ``end`` and ``columns`` the behaviour is unchanged. A
     minute dataset loaded without ``start``/``end`` still loads, but warns
@@ -2658,7 +2835,10 @@ def load_dataset(
                             start="2024-01-01", end="2024-03-31",
                             columns=["adj_open", "adj_close", "volume"])
     """
-    if str(path).strip().rsplit("/", 1)[-1].lower() == "options-daily-price":
+    if str(path).strip().rsplit("/", 1)[-1].lower() == "options-daily-price" and (
+        # its small tables, ``contracts`` and ``open_interest``, are loaded by name
+        not re.fullmatch(r"[a-z_]+", str(split)) or _layout.DEFAULT_SPLIT.startswith(str(split))
+    ):
         # ~560 M rows, ~20 GB: this function downloads every shard before it
         # filters, which is how Stocks-1Min-Price filled a disk on 2026-11-05.
         # Compared without case: the Hub resolves "options-daily-price" to the
@@ -2699,6 +2879,8 @@ def load_dataset(
     if window is not None:
         bounds["window"] = window
         shard_window = None
+    if keep_missing_symbols:
+        bounds["keep_missing_symbols"] = True
 
     # Resolve the symbol filter up front (on a copy, so the caller's list is
     # never mutated) so it can be pushed down to the per-shard parquet reads
@@ -2724,6 +2906,8 @@ def load_dataset(
     # ignores it reads every shard, and ``get_pricing`` cuts the dates anyway.
     loader_token = _LOADER_SHARD_WINDOW.set(shard_window)
     generations_token = _generations.ALL_GENERATIONS.set(bool(all_generations))
+    missing = [0]
+    missing_token = _MISSING_SYMBOLS.set(missing)
     try:
         if pwb_api_key and not use_hf:
             df = _load_dataset_from_pwb(path, split=split, pwb_api_key=pwb_api_key, symbols=read_filter, **bounds)
@@ -2733,8 +2917,17 @@ def load_dataset(
                 raise ValueError("Set PWB_API_KEY or HF_ACCESS_TOKEN to load datasets.")
             df = _load_dataset_from_hf(path, split=split, hf_token=hf_token, symbols=read_filter, **bounds)
     finally:
+        _MISSING_SYMBOLS.reset(missing_token)
         _generations.ALL_GENERATIONS.reset(generations_token)
         _LOADER_SHARD_WINDOW.reset(loader_token)
+
+    if missing[0] and symbol_filter is None:
+        warnings.warn(
+            f"{path}: {missing[0]:,} of the {missing[0] + len(df):,} rows read have no symbol and are left "
+            "out; pass keep_missing_symbols=True to get them.",
+            MissingSymbolWarning,
+            stacklevel=4,  # past the prepared-data cache and the session lag
+        )
 
     if "date" in df.columns:
         df["date"] = pd.to_datetime(df["date"]).dt.date
