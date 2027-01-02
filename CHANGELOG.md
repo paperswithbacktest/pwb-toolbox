@@ -11,6 +11,11 @@ with 0.1.56.
   call that passed one of the ten with `missing="nan"` or `"spot"` now gets a rate.
 - New: `run_strategy(fx_carry=True)` pays the short rate of the currencies held in spot pairs. The dollar side is
   counted once, by `cash_rate` when it is on and by `fx_carry` otherwise. Off by default: no result changes.
+- **Changes results.** `run_strategy` adds a platform commission to the half-spread of crypto names, 18 bp a side
+  by default (the first tier of Interactive Brokers' crypto schedule). It charged the half-spread alone.
+  `crypto_commission_bps=` sets it, `crypto_commission_bps=0` or `PWB_CRYPTO_COMMISSION_BPS=0` gives the former run.
+  Nothing is added to a commission passed in `broker_kwargs`; one the strategy sets with `broker.setcommission` is
+  compared with the total and the higher is paid. `run_report["crypto_commission"]` says what was added.
 - `load_dataset` reads every published layout. A dataset of one table loads whatever its files are called
   (`Commodities-Monthly-CropReports`, `Commodities-Weekly-EnergyInventories`, `Portfolios-Monthly-AnomalyReturns`,
   where only the latest `releases/<id>/` is read). A dataset of several tables is read with `split=` (`"daily"`,

@@ -955,9 +955,9 @@ def get_cost_schedules(
 
 
 class SpreadImpactCommission(bt.CommInfoBase):
-    """Half-spread always, Kyle impact only when explicitly enabled.
+    """Half-spread always, the venue's fee on crypto, Kyle impact only when explicitly enabled.
 
-    ``cost = notional * half_spread + book_avg_factor * lambda_bps *
+    ``cost = notional * (half_spread + platform_fee) + book_avg_factor * lambda_bps *
     (notional / 1e6) * notional / 1e4``
 
     The second term is the average price concession from walking a linear book
@@ -977,6 +977,9 @@ class SpreadImpactCommission(bt.CommInfoBase):
         ("half_spread", FALLBACK_HALF_SPREAD),
         ("lambda_bps", 0.0),
         ("book_avg_factor", 0.5),
+        # What the trading venue bills on top of the spread, as a share of the
+        # notional (``run_strategy(crypto_commission_bps=...)``); 0 elsewhere.
+        ("platform_fee", 0.0),
         # ``{year: (half_spread, lambda_bps)}`` plus the feed to read the bar's
         # year from. With both set the rate follows the calendar instead of
         # being frozen at the backtest's start -- see ``get_cost_schedules``.
@@ -993,9 +996,10 @@ class SpreadImpactCommission(bt.CommInfoBase):
         self._rates = (self.p.half_spread, self.p.lambda_bps)
         # What the strategy itself asked for through ``broker.setcommission``
         # (see ``backtest_engine._strategy_commission_floor``). A strategy can
-        # only make the fill dearer: the measured half-spread is the floor of
-        # the rate, and a per-unit fee is charged when it costs more than the
-        # spread on the same fill.
+        # only make the fill dearer: the measured half-spread (plus the platform
+        # fee, when there is one) is the floor of the rate, and a per-unit fee is
+        # charged when it costs more than that on the same fill. The strategy's
+        # rate is compared with the total, never added to it.
         self.floor_perc = 0.0
         self.floor_fixed = 0.0
 
@@ -1022,7 +1026,7 @@ class SpreadImpactCommission(bt.CommInfoBase):
     def _getcommission(self, size, price, pseudoexec):
         half_spread, lambda_bps = self._rates_now()
         notional = abs(size) * price
-        cost = notional * max(half_spread, self.floor_perc)
+        cost = notional * max(half_spread + self.p.platform_fee, self.floor_perc)
         if self.floor_fixed > 0:
             cost = max(cost, abs(size) * self.floor_fixed)
         if lambda_bps > 0:
@@ -1031,10 +1035,11 @@ class SpreadImpactCommission(bt.CommInfoBase):
         return cost
 
     def measured_rates(self):
-        """Every half-spread this scheme can charge, across its schedule."""
+        """Every rate this scheme can charge, across its schedule: half-spread plus platform fee."""
+        fee = self.p.platform_fee
         if self.p.schedule:
-            return [hs for hs, _ in self.p.schedule.values()]
-        return [self.p.half_spread]
+            return [hs + fee for hs, _ in self.p.schedule.values()]
+        return [self.p.half_spread + fee]
 
 
 def load_lambda_params(repo_id: str = COST_PARAMS_REPO) -> dict:
