@@ -22,6 +22,10 @@ quote. The lists are not one ladder: USD, GBP, JPY, CAD, IDR and RUB go 3M, 1M,
 6M, 1Y; EUR goes DE3M, DE6M, DE1Y, DE1M, then the French 3M, 1M, 6M, 1Y; BRL and
 INR 3M, 6M, 1Y; and **AUD, CNY and KRW have only a 1-year yield**.
 
+CHF, SEK, NOK, NZD, DKK, MXN, PLN, CZK, HUF and ILS have no bill yield there. Their rate
+is the 3-month interbank rate of ``All-Monthly-InterestRates``, a **monthly average**
+(:data:`MONTHLY_RATE_SOURCES`), see "Monthly rates" below.
+
 Tenors therefore differ between currencies and, for one currency, over time.
 A 1-year yield carries a term premium a 3-month bill does not, and that premium
 enters the carry: AUD against USD is a 1-year rate against a 3-month one. Every
@@ -38,8 +42,28 @@ or before it only:
 2. the last such value at most ``max_stale_days`` calendar days old (default 10);
 3. the first source of the list that has one.
 
-These are market closes, published the day they are dated and never revised,
+The daily quotes are market closes, published the day they are dated and never revised,
 so a rate dated ``t`` is known at the close of ``t``.
+
+Monthly rates
+-------------
+``All-Monthly-InterestRates`` gives one average per month, dated at the month end. Its
+``known_at`` is the day the table was collected, not the day a figure came out, so the
+publication is replaced by a fixed rule: **the average of month M is used from the first
+day of month M+2** (:data:`PUBLICATION_LAG_MONTHS`), one full month after M has ended.
+The average of January is read from 1 March. It is the latest vintage: a later revision
+of an old month, if any, is in it.
+
+* A value holds until the next month's is due, plus ``max_stale_days``. Past that, the next
+  series of the list answers, or the rate is missing.
+* CHF reads the overnight average before its 3-month rate starts (July 1999), from January
+  1989: earlier months are noisy (0 % to 6 % from one month to the next).
+* HUF reads the overnight average in the 28 months its 3-month rate lacks (2004-2007...). An
+  exact zero in a 3-month average is a missing value (HUF, July 2021).
+* MXN starts in January 1997. The overnight series goes back to 1975, but runs about 2.5
+  points under the 3-month rate when both exist: it is another kind of rate.
+* These are interbank rates, against the Treasury bill of the dollar: the bank credit
+  premium (about 0.35 % a year on average in dollars since 1982) enters the carry.
 
 Point-in-time rule of the returns
 ---------------------------------
@@ -68,10 +92,9 @@ to get the paper's excess return: a position of value ``V`` at ``t`` is owed
 
 Pairs and bonds without a rate
 ------------------------------
-No 3M, 1M, 6M or 1Y yield exists in the catalogue for CHF, SEK, NOK, NZD, DKK,
-MXN, SGD, HKD, PLN, HUF, CZK, TRY, ILS, THB, MYR, PHP, TWD, COP, CLP... (their
-markets have a 10-year yield at best, and a 10-year yield is not a deposit rate:
-it carries the term premium). ``missing`` decides:
+No short rate exists in the catalogue for SGD, HKD, TRY, THB, MYR, PHP, TWD, COP,
+CLP... (their markets have a 10-year yield at best, and a 10-year yield is not a
+deposit rate: it carries the term premium). ``missing`` decides:
 
 * ``"raise"`` (default): ``ValueError`` naming them -- nothing is substituted
   without the caller saying so;
@@ -102,9 +125,13 @@ import pandas as pd
 
 BONDS_DATASET = "Bonds-Daily-Price"
 FOREX_DATASET = "Forex-Daily-Price"
+MONTHLY_RATES_DATASET = "All-Monthly-InterestRates"
 
 #: Quotes older than this many calendar days are not a rate for the date.
 MAX_STALE_DAYS = 10
+
+#: The average of month M is used from the first day of month M + this number.
+PUBLICATION_LAG_MONTHS = 2
 
 #: Day count of the accrual.
 DAYS_PER_YEAR = 365.0
@@ -128,6 +155,30 @@ CURRENCY_RATE_SOURCES = {
     "RUB": ("RU3M", "RU1M", "RU6M", "RU1Y"),
     "ZAR": ("ZA3M",),
 }
+
+#: Series of ``All-Monthly-InterestRates`` for the currencies without a bill yield in
+#: ``Bonds-Daily-Price``, in order of preference (see "Monthly rates" above). The
+#: currencies of :data:`CURRENCY_RATE_SOURCES` do not read them.
+MONTHLY_RATE_SOURCES = {
+    "CHF": ("CHE_3_MONTH", "CHE_OVERNIGHT"),
+    "SEK": ("SWE_3_MONTH",),
+    "NOK": ("NOR_3_MONTH",),
+    "NZD": ("NZL_3_MONTH",),
+    "DKK": ("DNK_3_MONTH",),
+    "MXN": ("MEX_3_MONTH",),
+    "PLN": ("POL_3_MONTH",),
+    "CZK": ("CZE_3_MONTH",),
+    "HUF": ("HUN_3_MONTH", "HUN_OVERNIGHT"),
+    "ILS": ("ISR_3_MONTH",),
+}
+
+#: First month read of a monthly series whose early values are not a usable rate.
+MONTHLY_FIRST_MONTH = {"CHE_OVERNIGHT": "1989-01-31"}
+
+#: Every currency with a short rate.
+COVERED_CURRENCIES = tuple(sorted({**CURRENCY_RATE_SOURCES, **MONTHLY_RATE_SOURCES}))
+
+_MONTHLY_SYMBOLS = frozenset(s for names in MONTHLY_RATE_SOURCES.values() for s in names)
 
 #: Short-rate series for each country code of ``Bonds-Daily-Price`` (the local
 #: cash rate of its bonds). A country of the euro area without a series of its
@@ -186,9 +237,42 @@ def _padded_start(start, max_stale_days):
     return (pd.Timestamp(start) - pd.Timedelta(days=int(max_stale_days) + 30)).date().isoformat()
 
 
+def _monthly_quotes(symbols, start, end, max_stale_days):
+    """``{symbol: Series}`` of monthly averages in decimals, indexed by the day each is used from."""
+    if start is not None:
+        # the first date may read the month the publication lag and the tolerance reach back to
+        start = pd.Timestamp(start) - pd.DateOffset(months=PUBLICATION_LAG_MONTHS + 2)
+        start = (start - pd.Timedelta(days=int(max_stale_days))).date().isoformat()
+    raw = _load(MONTHLY_RATES_DATASET, symbols, start, end)
+    out = {}
+    if raw is None or raw.empty:
+        return out
+    raw = raw[["symbol", "date", "rate"]].copy()
+    raw["date"] = _ns_dates(raw["date"]).values
+    raw["rate"] = pd.to_numeric(raw["rate"], errors="coerce")
+    for sym, g in raw.dropna(subset=["rate"]).groupby("symbol"):
+        s = g.drop_duplicates("date", keep="last").set_index("date")["rate"].sort_index()
+        if sym in MONTHLY_FIRST_MONTH:
+            s = s[s.index >= pd.Timestamp(MONTHLY_FIRST_MONTH[sym])]
+        if str(sym).endswith("_3_MONTH"):
+            s = s[s != 0.0]
+        known = (s.index.to_period("M") + PUBLICATION_LAG_MONTHS).to_timestamp()
+        s.index = pd.DatetimeIndex(known).astype("datetime64[ns]")
+        if end is not None:
+            s = s[s.index <= pd.Timestamp(end)]
+        if len(s):
+            out[str(sym)] = s / 100.0
+    return out
+
+
 def _quotes(symbols, start, end, max_stale_days):
     """``{symbol: Series}`` of PIT-cleaned yields in decimals, indexed by date."""
     symbols = sorted(set(symbols))
+    monthly = [s for s in symbols if s in _MONTHLY_SYMBOLS]
+    if monthly:
+        daily = [s for s in symbols if s not in _MONTHLY_SYMBOLS]
+        return {**_quotes(daily, start, end, max_stale_days),
+                **_monthly_quotes(monthly, start, end, max_stale_days)}
     if not symbols:
         return {}
     raw = _load(BONDS_DATASET, symbols, _padded_start(start, max_stale_days), end,
@@ -233,7 +317,7 @@ def _sources_for(key):
     """Rate sources for a currency (``"JPY"``) or a country code (``"JP"``)."""
     key = str(key).upper()
     if len(key) == 3:
-        return CURRENCY_RATE_SOURCES.get(key, ())
+        return CURRENCY_RATE_SOURCES.get(key) or MONTHLY_RATE_SOURCES.get(key, ())
     if len(key) == 2:
         return COUNTRY_RATE_SOURCES.get(key, ())
     raise ValueError(f"{key!r}: expected a currency (USD, JPY...) or a country code (US, JP...)")
@@ -246,7 +330,9 @@ def _rate_on(key, dates, quotes, max_stale_days):
     for sym in _sources_for(key):
         if sym not in quotes:
             continue
-        v = _asof(quotes[sym], dates, max_stale_days)
+        # a monthly average stands until the next one is due
+        stale = max_stale_days + 31 if sym in _MONTHLY_SYMBOLS else max_stale_days
+        v = _asof(quotes[sym], dates, stale)
         fill = rate.isna() & v.notna()
         rate[fill] = v[fill]
         source[fill] = sym
@@ -257,6 +343,19 @@ def _rate_on(key, dates, quotes, max_stale_days):
         rate[fill] = euro[0][fill]
         source[fill] = euro[1][fill]
     return rate, source
+
+
+def rates_on(keys, dates, *, max_stale_days=MAX_STALE_DAYS):
+    """``{key: (rates, sources)}``: the short rate known at the close of each of ``dates``.
+
+    What :func:`short_rates` reads, on a calendar the caller gives (the bars of a backtest).
+    """
+    dates = pd.DatetimeIndex(dates)
+    keys = list(dict.fromkeys(str(k).upper() for k in keys))
+    if not len(dates) or not keys:
+        return {}
+    quotes = _quotes(_needed(keys), dates[0], dates[-1], max_stale_days)
+    return {k: _rate_on(k, dates, quotes, max_stale_days) for k in keys}
 
 
 def _needed(keys):
@@ -287,26 +386,34 @@ def short_rates(keys, start=None, end=None, *, max_stale_days=MAX_STALE_DAYS,
     start, end : date-like, optional
         Window of the dates returned.
     max_stale_days : int
-        Oldest quote accepted for a date, in calendar days.
+        Oldest quote accepted for a date, in calendar days (a monthly average: this many
+        days after the next one is due).
     return_sources : bool
         Also return the frame of the series each value was read from.
 
     Returns
     -------
-    DataFrame indexed by date (every date one of the sources was quoted), one
-    column per key; with ``return_sources``, ``(rates, sources)``.
+    DataFrame indexed by date (every date one of the sources was quoted, and every
+    weekday a monthly source covers), one column per key; with ``return_sources``, ``(rates, sources)``.
     """
     keys = [keys] if isinstance(keys, str) else list(keys)
     keys = list(dict.fromkeys(str(k).upper() for k in keys))
     unknown = [k for k in keys if not _has_sources(k)]
     if unknown:
         raise ValueError(
-            f"no short-rate series in {BONDS_DATASET} for {unknown}; "
-            f"currencies covered: {sorted(CURRENCY_RATE_SOURCES)}, "
+            f"no short-rate series in {BONDS_DATASET} or {MONTHLY_RATES_DATASET} for {unknown}; "
+            f"currencies covered: {list(COVERED_CURRENCIES)}, "
             f"countries: {sorted(set(COUNTRY_RATE_SOURCES) | set(EURO_ADOPTION))}")
     quotes = _quotes(_needed(keys), start, end, max_stale_days)
-    dates = sorted(set().union(*[set(q.index) for q in quotes.values()])) if quotes else []
-    dates = pd.DatetimeIndex(dates, name="date")
+    dates = set()
+    for sym, q in quotes.items():
+        if sym in _MONTHLY_SYMBOLS:  # a rate for every weekday, not one date a month
+            last = min(q.index[-1] + pd.Timedelta(days=int(max_stale_days) + 31),
+                       pd.Timestamp.today().normalize())
+            dates.update(pd.bdate_range(q.index[0], last))
+        else:
+            dates.update(q.index)
+    dates = pd.DatetimeIndex(sorted(dates), name="date")
     if start is not None:
         dates = dates[dates >= pd.Timestamp(start)]
     if end is not None:
@@ -392,11 +499,11 @@ def fx_carry_return(pairs, start=None, end=None, *, frequency="D", missing="rais
     ccys = list(dict.fromkeys(_currency_of(p) for p in pairs))
     if "USD" in ccys:
         raise ValueError("USD against itself has no excess return")
-    unknown = [c for c in ccys if c not in CURRENCY_RATE_SOURCES]
+    unknown = [c for c in ccys if c not in COVERED_CURRENCIES]
     if unknown and missing == "raise":
         raise ValueError(
-            f"no short rate in {BONDS_DATASET} for {unknown} (covered: "
-            f"{sorted(CURRENCY_RATE_SOURCES)}); pass missing='nan' to leave their carry "
+            f"no short rate in {BONDS_DATASET} or {MONTHLY_RATES_DATASET} for {unknown} (covered: "
+            f"{list(COVERED_CURRENCIES)}); pass missing='nan' to leave their carry "
             "NaN, or missing='spot' to give them none")
 
     symbols = [f"{c}USD" for c in ccys]
@@ -407,7 +514,7 @@ def fx_carry_return(pairs, start=None, end=None, *, frequency="D", missing="rais
     fx = fx.dropna(subset=["close"])
     fx = fx[fx["close"] > 0]
 
-    keys = ["USD"] + [c for c in ccys if c in CURRENCY_RATE_SOURCES]
+    keys = ["USD"] + [c for c in ccys if c in COVERED_CURRENCIES]
     quotes = _quotes(_needed(keys), start, end, max_stale_days)
 
     frames = []
@@ -419,7 +526,7 @@ def fx_carry_return(pairs, start=None, end=None, *, frequency="D", missing="rais
             continue
         dates = s.index
         r_usd, src_usd = _rate_on("USD", dates, quotes, max_stale_days)
-        if c in CURRENCY_RATE_SOURCES:
+        if c in COVERED_CURRENCIES:
             r_for, src_for = _rate_on(c, dates, quotes, max_stale_days)
         else:
             r_for = pd.Series(np.nan, index=dates)
@@ -430,7 +537,7 @@ def fx_carry_return(pairs, start=None, end=None, *, frequency="D", missing="rais
         spot = growth - 1.0
         carry = growth * r_for * tau - r_usd * tau
         carry = carry.where(spot.notna())
-        carry = _apply_missing(carry.iloc[:-1], sym, missing, c not in CURRENCY_RATE_SOURCES)
+        carry = _apply_missing(carry.iloc[:-1], sym, missing, c not in COVERED_CURRENCIES)
         out = pd.DataFrame({
             "date": dates[1:],
             "symbol": sym,

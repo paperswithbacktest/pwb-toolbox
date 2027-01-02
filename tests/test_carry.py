@@ -27,8 +27,9 @@ def _rows(symbol, dates, values):
 class FakeHub:
     """``load_dataset`` over two in-memory tables; records the calls."""
 
-    def __init__(self, bonds, forex):
-        self.tables = {"Bonds-Daily-Price": bonds, "Forex-Daily-Price": forex}
+    def __init__(self, bonds, forex, monthly=None):
+        self.tables = {"Bonds-Daily-Price": bonds, "Forex-Daily-Price": forex,
+                       "All-Monthly-InterestRates": monthly}
         self.calls = []
 
     def __call__(self, path, symbols=None, start=None, end=None, rate_to_price=True, **kw):
@@ -43,8 +44,15 @@ class FakeHub:
         return df.copy()
 
 
-def _hub(bonds, forex):
-    return mock.patch.object(pwb_ds, "load_dataset", FakeHub(bonds, forex))
+def _hub(bonds, forex, monthly=None):
+    return mock.patch.object(pwb_ds, "load_dataset", FakeHub(bonds, forex, monthly))
+
+
+def _monthly(symbol, first, rates):
+    """Rows of the monthly table as published: month-end dates as text, rates in percent."""
+    dates = pd.period_range(first, periods=len(rates), freq="M").to_timestamp("M").normalize()
+    return pd.DataFrame({"symbol": symbol, "date": dates, "rate": rates,
+                         "known_at": pd.Timestamp("2026-12-29", tz="UTC"), "status": "A"})
 
 
 MONTH_ENDS = ["2020-01-31", "2020-02-28", "2020-03-31", "2020-04-30"]
@@ -144,17 +152,17 @@ class PointInTime(unittest.TestCase):
 class MissingRates(unittest.TestCase):
     def setUp(self):
         self.bonds = _rows("US3M", MONTH_ENDS, [2.0] * 4)
-        self.forex = pd.concat([_rows("CHFUSD", MONTH_ENDS, [1.0, 1.01, 1.02, 1.03])])
+        self.forex = pd.concat([_rows("SGDUSD", MONTH_ENDS, [1.0, 1.01, 1.02, 1.03])])
 
     def test_raise_by_default_and_names_the_currency(self):
         with _hub(self.bonds, self.forex):
             with self.assertRaises(ValueError) as ctx:
-                pwb_ds.fx_carry_return("USDCHF")
-        self.assertIn("CHF", str(ctx.exception))
+                pwb_ds.fx_carry_return("USDSGD")
+        self.assertIn("SGD", str(ctx.exception))
 
     def test_nan_leaves_the_total_empty(self):
         with _hub(self.bonds, self.forex):
-            out = pwb_ds.fx_carry_return("USDCHF", frequency="M", missing="nan")
+            out = pwb_ds.fx_carry_return("USDSGD", frequency="M", missing="nan")
         self.assertTrue(out["carry"].isna().all())
         self.assertTrue(out["total_return"].isna().all())
         self.assertTrue(out["spot_return"].notna().all())
@@ -163,7 +171,7 @@ class MissingRates(unittest.TestCase):
         with _hub(self.bonds, self.forex):
             with warnings.catch_warnings(record=True) as caught:
                 warnings.simplefilter("always")
-                out = pwb_ds.fx_carry_return("USDCHF", frequency="M", missing="spot")
+                out = pwb_ds.fx_carry_return("USDSGD", frequency="M", missing="spot")
         self.assertTrue((out["carry"] == 0.0).all())
         np.testing.assert_allclose(out["total_return"], out["spot_return"])
         self.assertTrue(any(issubclass(w.category, carry.CarryRateWarning) for w in caught))
@@ -174,7 +182,78 @@ class MissingRates(unittest.TestCase):
         with self.assertRaises(ValueError):
             pwb_ds.fx_carry_return("EURGBP")
         with self.assertRaises(ValueError):
-            pwb_ds.short_rates("CHF")
+            pwb_ds.short_rates("SGD")
+
+
+class MonthlyRates(unittest.TestCase):
+    """CHF, SEK, NOK... read monthly averages, two calendar months after the month they measure."""
+
+    NO_BONDS = _rows("US3M", MONTH_ENDS, [2.0] * 4).iloc[:0]
+    NO_FOREX = _rows("SEKUSD", MONTH_ENDS, [0.1] * 4)
+
+    def _rates(self, key, monthly, **kwargs):
+        with _hub(self.NO_BONDS, self.NO_FOREX, monthly):
+            return pwb_ds.short_rates(key, return_sources=True, **kwargs)
+
+    def test_a_month_is_used_from_the_first_day_of_the_second_month_after(self):
+        rates, _ = self._rates("SEK", _monthly("SWE_3_MONTH", "2020-01", [1.0, 2.0, 3.0]))
+        sek = rates["SEK"]
+        self.assertEqual(sek.index[0], pd.Timestamp("2020-03-02"))  # January, never before March
+        self.assertAlmostEqual(sek["2020-03-31"], 0.01)
+        self.assertAlmostEqual(sek["2020-04-01"], 0.02)
+        self.assertAlmostEqual(sek["2020-04-30"], 0.02)
+        self.assertAlmostEqual(sek["2020-05-01"], 0.03)
+
+    def test_the_future_does_not_change_the_past(self):
+        short = _monthly("SWE_3_MONTH", "2020-01", [1.0, 2.0, 3.0])
+        long = _monthly("SWE_3_MONTH", "2020-01", [1.0, 2.0, 3.0, 99.0, 99.0])
+        a, _ = self._rates("SEK", short, end="2020-05-29")
+        b, _ = self._rates("SEK", long, end="2020-05-29")
+        pd.testing.assert_frame_equal(a, b)
+
+    def test_a_late_start_reads_the_same_rates(self):
+        table = _monthly("SWE_3_MONTH", "2019-01", [float(i) for i in range(1, 25)])
+        whole, _ = self._rates("SEK", table)
+        late, _ = self._rates("SEK", table, start="2020-06-10")
+        pd.testing.assert_frame_equal(late, whole["2020-06-10":])
+
+    def test_the_last_month_expires(self):
+        rates, _ = self._rates("SEK", _monthly("SWE_3_MONTH", "2020-01", [1.0]))
+        # used from 1 March, replaced on 1 April, ten days of grace
+        self.assertEqual(rates["SEK"].last_valid_index(), pd.Timestamp("2020-04-10"))
+
+    def test_gaps_and_a_zero_average_read_the_next_series(self):
+        three = _monthly("HUN_3_MONTH", "2021-04", [0.9, 0.9, 0.95, 0.0, 1.4, 1.6])
+        night = _monthly("HUN_OVERNIGHT", "2021-04", [0.6, 0.6, 0.7, 0.8, 1.1, 1.3])
+        rates, src = self._rates("HUF", pd.concat([three, night]))
+        # July 2021 (zero) is due on 1 September: June stands ten more days, then the overnight
+        self.assertEqual(src["HUF"]["2021-09-10"], "HUN_3_MONTH")
+        self.assertEqual(src["HUF"]["2021-09-13"], "HUN_OVERNIGHT")
+        self.assertAlmostEqual(rates["HUF"]["2021-09-13"], 0.008)
+        self.assertEqual(src["HUF"]["2021-10-01"], "HUN_3_MONTH")
+
+    def test_the_noisy_swiss_overnight_years_are_left_out(self):
+        rates, _ = self._rates("CHF", _monthly("CHE_OVERNIGHT", "1988-11", [3.0, 4.0, 5.0]))
+        self.assertEqual(rates.index[0], pd.Timestamp("1989-03-01"))
+        self.assertAlmostEqual(rates["CHF"].iloc[0], 0.05)
+
+    def test_carry_against_the_dollar_names_both_series(self):
+        dates = pd.to_datetime(["2020-03-31", "2020-04-30", "2020-05-29"])
+        bonds = _rows("US3M", dates, [2.0] * 3)
+        forex = _rows("SEKUSD", dates, [0.1] * 3)
+        with _hub(bonds, forex, _monthly("SWE_3_MONTH", "2020-01", [6.0, 8.0, 8.0])):
+            out = pwb_ds.fx_carry_return("USDSEK", frequency="M")
+        self.assertAlmostEqual(out["carry"].iloc[0], (0.06 - 0.02) * 30 / 365, places=12)
+        self.assertAlmostEqual(out["carry"].iloc[1], (0.08 - 0.02) * 29 / 365, places=12)
+        self.assertEqual(set(out["source_foreign"]), {"SWE_3_MONTH"})
+
+    def test_the_other_currencies_never_read_the_monthly_table(self):
+        bonds = pd.concat([_rows("US3M", MONTH_ENDS, [2.0] * 4), _rows("AU1Y", MONTH_ENDS, [6.0] * 4)])
+        with _hub(bonds, _rows("AUDUSD", MONTH_ENDS, [0.7] * 4)) as hub:
+            pwb_ds.fx_carry_return("AUDUSD", frequency="M")
+            pwb_ds.short_rates(sorted(carry.CURRENCY_RATE_SOURCES))
+        self.assertNotIn("All-Monthly-InterestRates", {c["path"] for c in hub.calls})
+        self.assertFalse(set(carry.CURRENCY_RATE_SOURCES) & set(carry.MONTHLY_RATE_SOURCES))
 
 
 class Bonds(unittest.TestCase):
