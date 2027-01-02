@@ -58,7 +58,7 @@ def _apply_broker_kwargs(broker: bt.BrokerBase, kwargs: dict) -> None:
 
 def _apply_per_symbol_commissions(
     broker, symbols, start_date, enable_impact=False, feeds=None, end_date=None,
-    active_years=None, period_years=None, extend=True,
+    active_years=None, period_years=None, extend=True, crypto_fee=0.0,
 ) -> None:
     """Charge each symbol its own spread, for the years actually being traded.
 
@@ -92,6 +92,9 @@ def _apply_per_symbol_commissions(
     being bridged across a hole in the prices -- see ``get_cost_schedules``. A
     year without a bar is charged the floor, and how many symbols that touches
     is printed with the rest.
+
+    ``crypto_fee`` -- the platform's commission on the crypto names, a share of the
+    notional added to their half-spread (``CRYPTO_COMMISSION_BPS``).
     """
     priced = list(feeds) if feeds else list(symbols)
     # Resolved from ``symbols``, not ``priced``: the suffix that says which
@@ -124,6 +127,7 @@ def _apply_per_symbol_commissions(
         and any(y not in active_years[symbol] for y in span_years)
     )
 
+    crypto = {s for s in summary if currencies.get(s) == "Cryptocurrencies-Daily-Price"}
     schemes = {}
     for symbol, cost in summary.items():
         schedule = schedules.get(symbol)
@@ -140,6 +144,7 @@ def _apply_per_symbol_commissions(
             lambda_bps=lambdas.get((symbol, cost.year or year), 0.0),
             schedule=paired,
             data=(feeds or {}).get(symbol),
+            platform_fee=crypto_fee if symbol in crypto else 0.0,
         )
         # Where the rate came from (measured, extrapolated, roll, default):
         # what the ``costs`` check reads.
@@ -159,8 +164,27 @@ def _apply_per_symbol_commissions(
         f"Commissions: {len(rates)} symbols, {span}, "
         f"{np.median(rates) * 1e4:.1f} bp median at {year}, "
         f"{min(rates) * 1e4:.1f}-{max(rates) * 1e4:.1f} bp range ({detail})"
+        + (
+            f"; plus a {crypto_fee * 1e4:g} bp platform commission on {len(crypto)} crypto"
+            if crypto and crypto_fee else ""
+        )
     )
     return schemes
+
+
+def _crypto_commission_setting(bps) -> dict:
+    """``{"bps", "source"}`` for ``run_strategy(crypto_commission_bps=...)``, checked."""
+    source = "argument"
+    if bps is None:
+        bps = os.getenv("PWB_CRYPTO_COMMISSION_BPS", "")
+        source = "environment" if bps else "default"
+        bps = bps or CRYPTO_COMMISSION_BPS
+    bps = float(bps)
+    if not np.isfinite(bps) or bps < 0:
+        raise ValueError(
+            f"crypto_commission_bps={bps!r}: basis points of the traded value per side, 0 or more"
+        )
+    return {"bps": bps, "source": source}
 
 
 # ``broker.setcommission``'s positional order, the same on both engines.
@@ -184,6 +208,9 @@ def _strategy_commission_floor(broker, schemes: dict) -> dict:
     * A percentage scheme (``commtype`` ``COMM_PERC``, or ``None`` with no
       ``margin``) becomes a floor on the rate: each name pays
       ``max(measured half-spread of the year, requested rate)`` on every fill.
+      On crypto the half-spread comes with the platform's commission
+      (``CRYPTO_COMMISSION_BPS``): the request is compared with their sum, so a
+      commission is never counted twice.
       A request of 0, or below the measured spread, changes nothing.
     * A per-unit scheme (``COMM_FIXED``, or ``None`` with a ``margin``) is
       compared fill by fill: the fill pays ``max(spread cost, fee x |size|)``.
@@ -349,6 +376,15 @@ EXPOSURE_EXAMPLES = 5
 MARGIN_RATES_DATASET = "All-Daily-Rates"
 MARGIN_BENCHMARK_COLUMNS = {"USD": "effective_fed_funds_rate", "EUR": "ea_estr"}
 _margin_benchmarks_cache = {}
+
+# What a crypto platform bills on each fill, in basis points of the traded value, on top
+# of the half-spread; see ``run_strategy``. 18 bp is the first tier of Interactive Brokers'
+# crypto schedule (0.18 % up to USD 100,000 a month; its USD 1.75 minimum per order is not
+# modelled). Kraken Pro's first tier was 40 bp maker and 80 bp taker on 2 January 2027, and
+# reached 22/38 bp at USD 10,000 a month; the papers often take 10 bp. 0 is every release up
+# to 0.2.26. ``PWB_CRYPTO_COMMISSION_BPS`` in the environment overrides the default for a
+# whole campaign.
+CRYPTO_COMMISSION_BPS = 18.0
 
 # Annual cost of borrowing the shares a book is short, in basis points of
 # their value; see ``run_strategy``. 0 charges nothing, as every release before
@@ -3051,6 +3087,7 @@ def run_strategy(
     exposure_rule=None,
     whole_units=None,
     fx_carry=None,
+    crypto_commission_bps=None,
 ):
     """Run a tactical asset allocation strategy with Backtrader (or Tradewind).
 
@@ -3449,6 +3486,16 @@ def run_strategy(
     printed on one ``FX carry:`` line. A strategy that already credits its currencies with
     ``add_cash`` must not turn it on: a warning says so, and the environment variable leaves
     such a strategy alone. Refused with ``futures=``, whose prices hold the differential.
+    **Commission on crypto.** ``crypto_commission_bps`` (default ``CRYPTO_COMMISSION_BPS``,
+    18; ``PWB_CRYPTO_COMMISSION_BPS`` in the environment): what the platform bills on every
+    fill of a name of ``Cryptocurrencies-Daily-Price``, each side, in basis points of the
+    traded value, added to the measured half-spread. ``0`` charges the half-spread alone, the
+    run of 0.2.26 bit for bit. Not added to a commission the caller sets
+    (``broker_kwargs={"commission": x}``, charged as is); a commission the strategy sets
+    with ``broker.setcommission`` is compared with half-spread + platform commission and the
+    higher of the two is paid, never their sum. ``run_report["crypto_commission"]`` holds
+    ``bps``, ``source`` ("argument", "environment" or "default") and ``symbols``, the number
+    of names it was added to.
     **Ruin** (0.2.13). ``ruin_stop`` (default ``RUIN_STOP``, on;
     ``PWB_RUIN_STOP=0`` in the environment switches it off) closes the account
     on the first bar whose NAV -- the point the strategy logs, the broker's
@@ -3545,6 +3592,7 @@ def run_strategy(
     if cash_rate_from not in (None, "start", "first_move"):
         raise ValueError(f"cash_rate_from={cash_rate_from!r}: 'start' or 'first_move'")
     cash_rate_setting["from"] = "first_move" if futures else (cash_rate_from or "start")
+    crypto_commission = _crypto_commission_setting(crypto_commission_bps)
     if futures:
         from .futures_run import run_futures_strategy
 
@@ -3553,6 +3601,7 @@ def run_strategy(
             cash, futures, futures_options=futures_options, cerebro_kwargs=cerebro_kwargs,
             enable_impact=enable_impact, **({} if extend else {"extend": False}),
             **({} if cash_rate is None else {"cash_rate": cash_rate}),
+            crypto_fee=crypto_commission["bps"] / 1e4,
         )
         # the contracts post their own margins; the exposure rule is not applied here
         journal = {"rule": exposure_rule}
@@ -3566,6 +3615,9 @@ def run_strategy(
         if isinstance(report, dict):
             report["exposure_rule"] = journal
             report["cash_rate"] = cash_rate_setting
+            report["crypto_commission"] = {
+                **crypto_commission, "symbols": getattr(strategy, "crypto_fee_symbols", 0)
+            }
         return strategy
     if not 0 < max_leverage <= 1:
         raise ValueError(
@@ -3917,6 +3969,7 @@ def run_strategy(
                 active_years=active_years,
                 period_years=pricing_kwargs.get("period_years"),
                 **({} if extend else {"extend": False}),
+                crypto_fee=crypto_commission["bps"] / 1e4,
             )
         else:
             schemes = None
@@ -4083,6 +4136,12 @@ def run_strategy(
                 dict(as_published.funding_audit) if as_published is not strategy else None
             ),
             "commission_policy": getattr(strategy, "commission_policy", None),
+            "crypto_commission": {
+                **crypto_commission,
+                "symbols": sum(
+                    1 for scheme in (strategy.cost_schemes or {}).values() if scheme.p.platform_fee
+                ),
+            },
             "membership": {
                 "pit_exit": pit_exit,
                 "refused_orders": sum(

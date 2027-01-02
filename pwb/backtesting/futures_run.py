@@ -654,7 +654,8 @@ def _other_pivot(symbols, start, end, extend=True):
     return pivot[pivot.index >= start]
 
 
-def _add_other_symbols(engine, symbols, pivot, sessions, start, enable_impact, extend=True):
+def _add_other_symbols(engine, symbols, pivot, sessions, start, enable_impact, extend=True,
+                       crypto_fee=0.0):
     """The non-futures symbols, charged as ``run_strategy`` charges them."""
     from .backtest_engine import _apply_per_symbol_commissions
     from .feeds import ArrayPandasData
@@ -670,15 +671,17 @@ def _add_other_symbols(engine, symbols, pivot, sessions, start, enable_impact, e
         data = ArrayPandasData(dataname=frame)
         engine.adddata(data, name=symbol)
         feeds[symbol] = data
-    _apply_per_symbol_commissions(engine.broker, symbols, start.strftime("%Y-%m-%d"),
-                                  enable_impact=enable_impact, feeds=feeds, end_date=sessions.max(),
-                                  active_years=active_years, **({} if extend else {"extend": False}))
-    return feeds
+    schemes = _apply_per_symbol_commissions(
+        engine.broker, symbols, start.strftime("%Y-%m-%d"), enable_impact=enable_impact, feeds=feeds,
+        end_date=sessions.max(), active_years=active_years, **({} if extend else {"extend": False}),
+        crypto_fee=crypto_fee,
+    )
+    return feeds, sum(1 for scheme in schemes.values() if scheme.p.platform_fee)
 
 
 def run_futures_strategy(indicator_cls, indicator_kwargs, strategy_cls, strategy_kwargs, symbols, start_date,
                          cash, futures, futures_options=None, cerebro_kwargs=None, enable_impact=False,
-                         extend=True, cash_rate=None):
+                         extend=True, cash_rate=None, crypto_fee=0.0):
     """The futures path of ``run_strategy`` (see the module docstring)."""
     from ..engine import is_tradewind
 
@@ -718,7 +721,10 @@ def run_futures_strategy(indicator_cls, indicator_kwargs, strategy_cls, strategy
         sessions = sessions.union(pivot.index)
     sessions = sessions[sessions >= start]
     legs = _add_futures_legs(engine, roots, daily, table, sessions, options, held)
-    other = _add_other_symbols(engine, symbols, pivot, sessions, start, enable_impact, extend) if symbols else {}
+    other, crypto_fee_symbols = (
+        _add_other_symbols(engine, symbols, pivot, sessions, start, enable_impact, extend, crypto_fee)
+        if symbols else ({}, 0)
+    )
     cls = type(strategy_cls.__name__, (_FuturesLegs, strategy_cls),
                {"_pwb_legs": legs, "_pwb_cash_rate": cash_rate, "__module__": strategy_cls.__module__})
     engine.addstrategy(cls, total_days=len(sessions), indicator_cls=indicator_cls,
@@ -783,6 +789,7 @@ def run_futures_strategy(indicator_cls, indicator_kwargs, strategy_cls, strategy
               "pending_at_end": 0.0, "short_names": 0, "day_count": "ACT/365",
               "note": "futures pay no borrow fee"}
     strategy.borrow_cost = 0.0
+    strategy.crypto_fee_symbols = crypto_fee_symbols
     strategy.run_report = {"futures": report, "underfunded": False, "exposure_cap": 1.0, "attempts": 1,
                            "funding": funding, "margin": margin, "borrow": borrow,
                            "cash_flows": cash_flows, "same_book": same_book, "extend": bool(extend),

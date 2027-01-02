@@ -677,6 +677,32 @@ What was applied is in `strategy.run_report["commission_policy"]` and on one
 `Commission policy: {...}` line. `run_strategy(broker_kwargs={"commission": x})` still
 replaces the measured schemes altogether.
 
+### Commission on crypto: `crypto_commission_bps`
+
+A crypto platform bills a commission on top of the spread. `run_strategy(...,
+crypto_commission_bps=18)` adds it to the half-spread of every name of
+`Cryptocurrencies-Daily-Price`, on each side, as a share of the traded value. The default
+is 18 basis points; releases up to 0.2.26 charged none.
+
+| platform, 2 January 2027 | first tier | further tiers |
+|---|---|---|
+| [Interactive Brokers](https://www.interactivebrokers.com/en/pricing/commissions-cryptocurrencies.php) | 0.18 % up to USD 100,000 a month, USD 1.75 minimum per order (at most 1 % of the trade) | 0.15 % to USD 1,000,000, 0.12 % above |
+| [Kraken Pro](https://www.kraken.com/pro/fees) | 0.40 % maker, 0.80 % taker | 0.22 % / 0.38 % from USD 10,000 a month, 0.12 % / 0.25 % from USD 100,000, 0.06 % / 0.18 % from USD 1,000,000 |
+
+The Kraken rates were read on its page. The Interactive Brokers page refuses automated reading: its
+rates come from the text a search engine quotes, so check them there. 18 bp is the ordinary client of the cheaper of the two. The minimum per order is not
+modelled: it matters below USD 1,000 an order. Many papers take 10 bp: pass the paper's own
+figure to reproduce it.
+
+- `crypto_commission_bps=0`, or `PWB_CRYPTO_COMMISSION_BPS=0` in the environment for a whole
+  campaign, is the way back: the run of 0.2.26 bit for bit.
+- A commission given in `broker_kwargs` is charged as is, with nothing added.
+- A commission the strategy sets with `broker.setcommission` is compared with half-spread +
+  platform commission, and the higher of the two is paid, never their sum.
+
+`strategy.run_report["crypto_commission"]` holds `bps`, `source` and the number of `symbols`
+it was added to.
+
 ### Replaying a run: dataset revisions
 
 A dataset of the Hub is a git repository, and each republication a commit. A card archived
