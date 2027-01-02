@@ -5,6 +5,12 @@ with 0.1.56.
 
 ## Unreleased
 
+- `fx_carry_return` and `short_rates` cover ten more currencies: CHF, SEK, NOK, NZD, DKK, MXN, PLN, CZK, HUF and ILS,
+  from the 3-month interbank averages of `All-Monthly-InterestRates`. The average of a month is used two calendar
+  months after that month starts, so no future figure is read. The thirteen currencies already covered are unchanged. A
+  call that passed one of the ten with `missing="nan"` or `"spot"` now gets a rate.
+- New: `run_strategy(fx_carry=True)` pays the short rate of the currencies held in spot pairs. The dollar side is
+  counted once, by `cash_rate` when it is on and by `fx_carry` otherwise. Off by default: no result changes.
 - `load_dataset` reads every published layout. A dataset of one table loads whatever its files are called
   (`Commodities-Monthly-CropReports`, `Commodities-Weekly-EnergyInventories`, `Portfolios-Monthly-AnomalyReturns`,
   where only the latest `releases/<id>/` is read). A dataset of several tables is read with `split=` (`"daily"`,

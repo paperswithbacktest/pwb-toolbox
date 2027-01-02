@@ -158,7 +158,9 @@ excess of the local cash rate for a bond. These functions rebuild it from the sh
 of `Bonds-Daily-Price`, each currency reading the first series of its own list with a fresh
 quote: USD, GBP, JPY, CAD, IDR, RUB 3M, 1M, 6M, 1Y; EUR German 3M, 6M, 1Y, 1M, then French
 3M, 1M, 6M, 1Y; BRL, INR 3M, 6M, 1Y; ZAR 3M only; **AUD, CNY and KRW 1Y only**
-(`CURRENCY_RATE_SOURCES`, `COUNTRY_RATE_SOURCES`).
+(`CURRENCY_RATE_SOURCES`, `COUNTRY_RATE_SOURCES`). CHF, SEK, NOK, NZD, DKK, MXN, PLN, CZK, HUF
+and ILS have no bill yield there and read a 3-month interbank rate, a monthly average of
+`All-Monthly-InterestRates` (`MONTHLY_RATE_SOURCES`).
 
 ```python
 from pwb.datasets import fx_carry_return, bond_excess_return, short_rates
@@ -173,6 +175,25 @@ bond_excess_return(["IT10Y", "US10Y"], frequency="M")          # excess over the
   quoted at `t` (ACT/365). Each quote is the median of itself and the two before it, so a
   one-day bad print never becomes the rate, and a quote older than `max_stale_days` (10) is
   no rate.
+- **Monthly averages are used late.** That table says when it was collected, not when each
+  figure came out. So the average of month M is used from the first day of month M+2 (January
+  from 1 March), until the next one is due plus `max_stale_days`. It is the latest vintage.
+
+  | currency | series | first day used | note |
+  |---|---|---|---|
+  | CHF | 3-month; overnight before | 1989-03-01 | overnight until 1999-08; noisy before 1989, left out |
+  | SEK | 3-month | 1982-03-01 | |
+  | NOK | 3-month | 1979-03-01 | |
+  | NZD | 3-month | 1974-02-01 | |
+  | DKK | 3-month | 1987-03-01 | the pair starts in 2009 |
+  | MXN | 3-month | 1997-03-01 | the overnight series runs about 2.5 points lower, not used |
+  | PLN | 3-month | 1991-08-01 | |
+  | CZK | 3-month | 1993-03-01 | the pair starts in 2010 |
+  | HUF | 3-month; overnight in its gaps | 1991-03-01 | 28 months missing, one zero |
+  | ILS | 3-month | 1992-03-01 | |
+
+  An interbank rate holds a bank credit premium a Treasury bill does not: about 0.35 point on
+  average in dollars since 1982. It enters the carry of these ten against the dollar bill.
 - **Mixed tenors.** A 1-year yield carries a term premium a 3-month bill does not, and it
   enters the carry (AUD against USD is a 1-year rate against a 3-month one). Each row says
   which series each rate came from: `source_foreign` and `source_usd` in `fx_carry_return`,
@@ -183,8 +204,8 @@ bond_excess_return(["IT10Y", "US10Y"], frequency="M")          # excess over the
 - **Formula.** Currency: `S'/S * (1 + r_foreign tau) - (1 + r_usd tau)`; `carry` is that minus
   the spot return, the credit a spot backtest is owed. Bond: the zero held from `t` to `t'`
   (`(1 + y)^T / (1 + y')^(T - tau) - 1`) minus the local rate times `tau`.
-- **No rate.** CHF, SEK, NOK, NZD, DKK, MXN, SGD and most emerging currencies have no bill
-  yield in the catalogue. `missing="raise"` (default) names them, `"nan"` leaves their carry
+- **No rate.** SGD, HKD, TRY, THB and most other emerging currencies have no short rate in the
+  catalogue. `missing="raise"` (default) names them, `"nan"` leaves their carry
   NaN, `"spot"` gives them none and warns (`CarryRateWarning`).
 
 ## Datasets with several generations: `all_generations`

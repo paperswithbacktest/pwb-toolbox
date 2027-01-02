@@ -327,6 +327,39 @@ again; without the option, pass the book's mean net exposure as `exposure`.
 Once an account is closed by the ruin stop (below), its cash earns nothing more: the
 frozen NAV stays the ruin bar's.
 
+### Interest on spot currencies: `fx_carry`
+
+A pair of `Forex-Daily-Price` is a spot price: a backtest that holds it books the price change
+only, when the holder of a currency also earns its short rate and pays the dollar's.
+`run_strategy(..., fx_carry=True)` pays it; it is **off by default** (`PWB_FX_CARRY=1` in the
+environment turns it on for a campaign).
+
+Each bar, before the strategy's `next`, every currency position held at the previous close
+earns the foreign short rate known at that close (`pwb.datasets.carry`), over the calendar days
+since (ACT/365); a short position owes it. The dollar side is counted once:
+
+| `cash_rate` | what `fx_carry` pays | dollar side |
+|---|---|---|
+| on (the default) | the foreign interest | the cash the position spent or raised, through `cash_rate` |
+| off | the whole differential, the `carry` of `fx_carry_return` | charged by `fx_carry` |
+
+The interest lands in the NAV of the bar; it is neither a cost nor a flow of the strategy. A pair
+without a rate on a bar is paid nothing: read `uncovered` and `unpaid_bars` before trusting a run,
+and keep such a currency out of the book.
+
+A strategy that credits its currencies with `broker.add_cash` must drop that code first: with
+`fx_carry=True` the interest would be counted twice, and a warning says so (the environment
+variable leaves such a strategy alone). Moving from one to the other, the amounts are the same; they
+reach the NAV one bar earlier, since an `add_cash` booked in `next` lands on the next bar. Refused
+with `futures=`: the price of a currency future holds the differential.
+
+```python
+strategy.run_report["fx_carry"]
+# {"total": ..., "foreign": ..., "dollar": 0.0, "dollar_side": "cash_rate", "start_nav_share": ...,
+#  "by_symbol": {"AUDUSD": ...}, "sources": {"AUDUSD": ["AU1Y"]}, "uncovered": [],
+#  "unpaid_bars": {}, "first": "...", "last": "...", "day_count": "ACT/365", "setting": {...}}
+```
+
 ### Ruin: an account at or below zero is closed
 
 A book that loses more than its capital -- a short leg through a squeeze, an

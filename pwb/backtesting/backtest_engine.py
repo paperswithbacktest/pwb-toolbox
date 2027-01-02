@@ -384,6 +384,10 @@ CASH_RATE_DEFAULT = "default"
 CASH_RATE_SHORT_REBATE = 1.0
 # Spread above the bill rate a negative cash balance pays, in basis points a year.
 CASH_RATE_DEBIT_SPREAD_BPS = 0.0
+# Interest on spot currency positions; see ``run_strategy``. Off by default: a position
+# in ``Forex-Daily-Price`` earns its price change only, as in every release before.
+# ``PWB_FX_CARRY=1`` in the environment turns it on for a whole campaign.
+FX_CARRY = False
 # Stop a run whose account is ruined: the first bar whose NAV (the point the
 # strategy logs, ``broker.getvalue()`` at that bar's close) is zero or less
 # closes the account there; see ``run_strategy``. ``PWB_RUIN_STOP=0`` in the
@@ -1445,7 +1449,7 @@ def _with_exposure_cap(
     strategy_cls, cap: float = 1.0, schedule=None, membership=None, guard=None,
     pit_exit="liquidate", real_prices=None, short_borrow_bps=0.0,
     first_bar=None, unlisted=None, cash_interest=None, ruin_stop=False,
-    limits=None, exposure_log=None,
+    limits=None, exposure_log=None, fx_interest=None,
 ):
     """Subclass ``strategy_cls`` to scale, and record, every target it asks for.
 
@@ -1535,6 +1539,14 @@ def _with_exposure_cap(
     short proceeds funded (``max(0, -F) - max(0, -C)``) is charged here. The
     amount is booked with ``add_cash`` and landed at once (``_get_value``, as
     ``_pwb_accrue``), so the NAV the bar logs carries it.
+
+    ``fx_interest`` -- ``None`` (nothing is credited, bit for bit the run
+    without it), or what ``_fx_interest_plan`` returns: the short rates known at
+    each bar's close, per currency feed. At the start of each bar, after the
+    interest on the cash, each currency position held at the previous close is
+    paid the foreign rate of that close over the calendar days since
+    (``_pwb_fx_pay``), and charged the dollar rate when the cash is not
+    (``fx_interest["dollar"]``). Landed at once, as the interest on the cash.
 
     **Ruin.** After the strategy's ``next`` (or ``prenext``) and the harness's
     own end-of-bar work, the NAV point the bar logged (``log_data[-1]``, else
@@ -1632,6 +1644,8 @@ def _with_exposure_cap(
             # ``cash_rate_from="first_move"``: nothing is paid before the account moves
             self._pwb_ci_waits = cash_interest is not None and cash_interest["wait_for"] is not None
             self.cash_interest = _interest_ledger() if cash_interest is not None else None
+            self._pwb_fx_state = None  # (date, [(name, data, size, close)]) at the last close
+            self.fx_interest = _fx_ledger() if fx_interest is not None else None
             self._pwb_ruin = None  # the ruin record, once the NAV is at or below zero
             self._pwb_ruin_seen = 0  # NAV points of log_data already read
             self._pwb_ruin_last = None  # the NAV read on the previous bar
@@ -2175,11 +2189,51 @@ def _with_exposure_cap(
                     shorts -= size * self._pwb_mark_price(name, data)
             self._pwb_ci_state = (self.datas[0].datetime.date(0), cash, shorts)
 
+        # -- interest on currency positions ------------------------------------------
+        def _pwb_fx_pay(self):
+            """Pay the interval since the last close on the currencies held there (``fx_interest``)."""
+            if self._pwb_fx_state is None:
+                return
+            day = self.datas[0].datetime.date(0)
+            prev, held = self._pwb_fx_state
+            if day == prev:
+                return
+            tau = (day - prev).days / fx_interest["days_per_year"]
+            total = 0.0
+            for name, data, size, close in held:
+                foreign, usd = fx_interest["rates"].get(name, {}).get(prev, (None, None))
+                now = float(data.close[0])
+                if foreign is None or not np.isfinite(now):
+                    self.fx_interest["unpaid"][name] = self.fx_interest["unpaid"].get(name, 0) + 1
+                    continue
+                # a deposit in the currency: its interest is worth the spot of the day it is paid
+                earned = size * now * foreign * tau
+                owed = -size * close * usd * tau if fx_interest["dollar"] else 0.0
+                _fx_book(self.fx_interest, name, day, earned, owed)
+                total += earned + owed
+            if total:
+                _land_alone(self.broker, total)
+
+        def _pwb_fx_record(self):
+            """Record the currency positions at this bar's close."""
+            held = []
+            for data in self.datas:
+                name = getattr(data, "_name", None)
+                if name not in fx_interest["names"]:
+                    continue
+                size = self.getposition(data).size
+                close = float(data.close[0])
+                if size and np.isfinite(close):
+                    held.append((name, data, size, close))
+            self._pwb_fx_state = (self.datas[0].datetime.date(0), held)
+
         def _pwb_before_bar(self):
             if real_prices is not None and self.datas:
                 self._pwb_accrue()
             if cash_interest is not None and self.datas:
                 self._pwb_interest()
+            if fx_interest is not None and self.datas:
+                self._pwb_fx_pay()
 
         def _pwb_after_bar(self):
             self._pwb_cap_close_bar()
@@ -2191,6 +2245,8 @@ def _with_exposure_cap(
                 self._pwb_borrow()
             if cash_interest is not None and self.datas:
                 self._pwb_interest_state()
+            if fx_interest is not None and self.datas:
+                self._pwb_fx_record()
 
         # -- exposure limits ------------------------------------------------------
         def _pwb_xl_enforce(self):
@@ -2539,6 +2595,84 @@ def _land_alone(broker, amount) -> None:
     queue = broker._cash_addition  # an engine may rebind it when it lands
     for item in saved:
         queue.append(item)
+
+
+def _fx_carry_setting(fx_carry, strategy_cls, futures):
+    """``(on, journal)`` for ``run_strategy(fx_carry=...)``: what was asked, what runs and why not."""
+    given = fx_carry is not None
+    if not given:
+        fx_carry = os.getenv("PWB_FX_CARRY", "") or FX_CARRY
+    if isinstance(fx_carry, str):
+        key = fx_carry.strip().lower()
+        if key not in ("1", "true", "yes", "on", "0", "false", "no", "off", "none"):
+            raise ValueError(f"fx_carry={fx_carry!r}: True or False")
+        fx_carry = key in ("1", "true", "yes", "on")
+    elif not isinstance(fx_carry, (bool, np.bool_)):
+        raise TypeError(f"fx_carry={fx_carry!r}: True or False")
+    on, reason = bool(fx_carry), None
+    if on and futures:
+        if given:
+            raise ValueError(
+                "fx_carry applies to spot currencies, not to futures: the price of a currency "
+                "future already holds the interest differential"
+            )
+        on, reason = False, "futures path"
+    if on and _credits_cash_itself(strategy_cls):
+        if given:
+            print(
+                "Warning: fx_carry=True and the strategy moves cash itself with add_cash: if that "
+                "is interest on its currencies, it is now counted twice"
+            )
+        else:
+            on, reason = False, "the strategy credits cash itself with add_cash"
+            print(f"FX carry: not paid by the harness, {reason} (pass fx_carry=True to pay it anyway)")
+    return on, {"given": "argument" if given else "default", "on": on, "reason_off": reason}
+
+
+def _fx_interest_plan(names, trading_days, dollar) -> dict:
+    """The rates ``_pwb_fx_pay`` reads: ``{feed: {date: (foreign, dollar)}}``, both known at
+    that date's close. ``names``: the currency feeds. One without a rate series, or not quoted
+    in dollars (``EURGBP``), is listed under ``uncovered`` and is paid nothing."""
+    from ..datasets import carry as _carry
+
+    names = sorted(names)
+    currency = {
+        name: name[:3].upper() for name in names
+        if len(name) == 6 and name[3:].upper() == "USD" and name[:3].upper() in _carry.COVERED_CURRENCIES
+    }
+    days = pd.DatetimeIndex(trading_days)
+    table = _carry.rates_on(["USD"] + sorted(set(currency.values())), days) if currency else {}
+    dates = [d.date() for d in days]
+    rates, sources = {}, {}
+    for name, ccy in currency.items():
+        foreign, source = table[ccy]
+        rates[name] = {
+            day: (float(f), float(u))
+            for day, f, u in zip(dates, foreign.to_numpy(), table["USD"][0].to_numpy())
+            # the dollar rate is needed only when the dollar side is charged here
+            if np.isfinite(f) and (np.isfinite(u) or not dollar)
+        }
+        sources[name] = sorted(set(source.dropna()))
+    return {
+        "names": frozenset(names), "rates": rates, "dollar": bool(dollar), "sources": sources,
+        "uncovered": [n for n in names if n not in currency],
+        "days_per_year": _carry.DAYS_PER_YEAR,
+    }
+
+
+def _fx_ledger() -> dict:
+    return {"total": 0.0, "foreign": 0.0, "dollar": 0.0, "first": None, "last": None,
+            "by_symbol": {}, "unpaid": {}}
+
+
+def _fx_book(ledger, name, day, earned, owed) -> None:
+    """Add one position's interest to the ledger (``run_report["fx_carry"]``)."""
+    ledger["foreign"] += earned
+    ledger["dollar"] += owed
+    ledger["total"] += earned + owed
+    ledger["by_symbol"][name] = ledger["by_symbol"].get(name, 0.0) + earned + owed
+    ledger["first"] = ledger["first"] or day.isoformat()
+    ledger["last"] = day.isoformat()
 
 
 def _interest_ledger() -> dict:
@@ -2916,6 +3050,7 @@ def run_strategy(
     net_exposure_cap=None,
     exposure_rule=None,
     whole_units=None,
+    fx_carry=None,
 ):
     """Run a tactical asset allocation strategy with Backtrader (or Tradewind).
 
@@ -3297,6 +3432,23 @@ def run_strategy(
     the bill: a year of US sessions (about 252) earns the annual rate, a
     calendar with every weekday (about 261) about 3.6 % more, a sparse one less
     -- the excess return over the bill stays zero either way.
+    **Interest on currency positions.** ``fx_carry`` (default ``FX_CARRY``, off;
+    ``PWB_FX_CARRY=1`` in the environment): a spot pair of ``Forex-Daily-Price`` earns its
+    price change only, when a holder of the currency also earns its short rate and pays the
+    dollar's. With ``fx_carry=True`` each bar, before the strategy's ``next``, pays every
+    currency position held at the previous close the foreign short rate known at that close
+    (``pwb.datasets.carry``), over the calendar days since (ACT/365), at the spot of the bar;
+    a short position owes it. The dollar side is not counted twice: with ``cash_rate`` on,
+    the cash spent on a long position (or raised by a short one) already stops earning (or
+    earns) the bill, so only the foreign side is added; with it off, the dollar short rate is
+    charged here, and the position gets the ``carry`` of ``fx_carry_return``. It lands at once
+    and is neither a cost nor a flow of the strategy. A pair without a rate on a bar is paid
+    nothing. ``run_report["fx_carry"]`` is ``None`` when off, else ``total``, ``foreign``,
+    ``dollar``, ``dollar_side`` ("cash_rate" or "fx_carry"), ``by_symbol``, ``sources``,
+    ``uncovered``, ``unpaid_bars``, ``first``, ``last``, ``start_nav_share``, ``setting``;
+    printed on one ``FX carry:`` line. A strategy that already credits its currencies with
+    ``add_cash`` must not turn it on: a warning says so, and the environment variable leaves
+    such a strategy alone. Refused with ``futures=``, whose prices hold the differential.
     **Ruin** (0.2.13). ``ruin_stop`` (default ``RUIN_STOP``, on;
     ``PWB_RUIN_STOP=0`` in the environment switches it off) closes the account
     on the first bar whose NAV -- the point the strategy logs, the broker's
@@ -3382,6 +3534,7 @@ def run_strategy(
             "Cash rate: not paid by the harness, the strategy credits cash itself "
             "with add_cash (pass cash_rate=\"tbill\" to pay it anyway)"
         )
+    fx_carry, fx_carry_setting = _fx_carry_setting(fx_carry, strategy_cls, futures)
     if decision_time is not None:
         decision_time = _decision_time.parse_decision_time(decision_time)
         decision_max_staleness = _decision_time.parse_max_staleness(
@@ -3683,6 +3836,23 @@ def run_strategy(
             "reg_t": account == "reg_t",
             "wait_for": float(cash) if cash_rate_from == "first_move" else None,
         }
+    fx_interest = None
+    if fx_carry:
+        # Read once, before the attempts. The dollar side is charged here only when the cash
+        # earns nothing: otherwise the cash a position spends already stops earning the bill.
+        fx_interest = _fx_interest_plan(
+            [
+                name for name in first_bar
+                if _checks.asset_class(name, routes, members=frozenset()) == "forex"
+            ],
+            trading_days,
+            dollar=cash_interest is None,
+        )
+        if account == "reg_t" and cash_interest is None:
+            print(
+                "Warning: fx_carry charges the dollar rate on the whole position and the Reg T "
+                "account charges the debit that funds it: pass cash_rate=\"tbill\" to count it once"
+            )
 
     def attempt(cap, schedule, stop=False):
         # Engine configuration
@@ -3711,6 +3881,7 @@ def run_strategy(
                 short_borrow_bps=short_borrow_bps,
                 first_bar=first_bar, unlisted=listing_audit, cash_interest=cash_interest,
                 ruin_stop=stop, limits=exposure_limits, exposure_log=exposure_log,
+                fx_interest=fx_interest,
             ),
             total_days=len(trading_days),
             indicator_cls=indicator_cls,
@@ -3969,6 +4140,24 @@ def run_strategy(
                     for year, row in book["by_year"].items()
                 },
             }
+        report["fx_carry"] = None
+        if fx_interest is not None:
+            book = strategy.fx_interest
+            report["fx_carry"] = {
+                "total": float(book["total"]),
+                "foreign": float(book["foreign"]),
+                "dollar": float(book["dollar"]),
+                "dollar_side": "fx_carry" if fx_interest["dollar"] else "cash_rate",
+                "start_nav_share": float(book["total"]) / cash if cash else None,
+                "by_symbol": {k: float(v) for k, v in sorted(book["by_symbol"].items())},
+                "sources": fx_interest["sources"],
+                "uncovered": fx_interest["uncovered"],
+                "unpaid_bars": dict(sorted(book["unpaid"].items())),
+                "first": book["first"],
+                "last": book["last"],
+                "day_count": "ACT/365",
+                "setting": fx_carry_setting,
+            }
         ledger = getattr(strategy, "margin_ledger", None)
         report["margin"] = (
             {"account": "reg_t", **ledger} if ledger is not None
@@ -4117,6 +4306,17 @@ def run_strategy(
                 ),
                 "short_rebate": interest["short_rebate"],
                 "debit_spread_bps": interest["debit_spread_bps"],
+            }))
+        fx = report["fx_carry"]
+        if fx is not None:
+            print("FX carry: " + json.dumps({
+                "total": round(fx["total"], 2),
+                "foreign": round(fx["foreign"], 2),
+                "dollar": round(fx["dollar"], 2),
+                "dollar_side": fx["dollar_side"],
+                "symbols": len(fx["by_symbol"]),
+                "uncovered": fx["uncovered"],
+                "unpaid_bars": sum(fx["unpaid_bars"].values()),
             }))
         flows = report["cash_flows"] or {}
         if flows.get("flows"):
